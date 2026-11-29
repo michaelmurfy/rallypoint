@@ -38,7 +38,7 @@ FROM scratch AS binary
 COPY --from=build /out/rallypoint-server /rallypoint-server
 
 # No RUN here, so the image for another CPU can be assembled without emulating it.
-FROM debian:stable-slim@sha256:fbfb4059d2127120aa05b6e6064523d2102552f0cf0026ddf0701c12f1f8f3e0
+FROM debian:stable-slim@sha256:a64d9dbf633e2a2503afac76be521dc25d9b5765150b30d31a3914d4ae969cab
 COPY --from=build /out/rallypoint-server /usr/local/bin/rallypoint-server
 COPY --from=build --chown=10001:10001 /data /data
 # Links the published GHCR package to this repository (and its public visibility and permissions).
