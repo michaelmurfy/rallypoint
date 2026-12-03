@@ -1,0 +1,183 @@
+High bridges: no dip at the ends, full speed on the deck.
+
+Units driving onto a high-bridge deck sank into the water under it for one
+cell, then popped up; driving off they floated above it and dropped. A
+column of tanks did it one after another, so the bridge looked like it bobbed
+tile by tile (Cold War, start 3). World::draw_level blended the GROUND level
+of the two cells (6 on the bank, 2 under the deck) while the 4-level deck
+lift only switched when the cell changed. It now blends the standing height
+(ground, + 4 on a deck; the next cell's layer as path_step_layer picks it).
+
+Vehicles also crossed at half speed: land_speed_mult read the water tile
+under the deck (Track 0% -> the 0.5 fallback) and saw the step from the
+bridge end as a 4-level descent. A deck cell is now Road at its standing
+height (MoveSpeedCtx::deck). The bridge overlays keep the tile land type
+(no Land=, NoUseTileLandType=false), which taken literally would stop a
+tank, so Road is a fallback, not traced in the exe. Changes play.
+
+diff --git a/engine/world.cpp b/engine/world.cpp
+index 1354847..37cd29e 100644
+--- a/engine/world.cpp
++++ b/engine/world.cpp
+@@ -805,26 +805,40 @@ double World::draw_level(const Unit& u) const {
+         }
+         return map_ ? cell_level(x, y) : 0;
+     };
++    // Blend the standing height (ground, + 4 levels on a high-bridge deck):
++    // blending the ground alone sank a unit driving onto a deck into the
++    // water under it and floated one driving off, because the deck lift only
++    // switches when the unit's cell changes.
++    const std::vector<std::uint8_t>* dk = terrain_armed() ? deck_grid(u.movement_domain) : nullptr;
++    const int c0 = dk && u.on_deck ? 4 : 0;
+     const int l0 = at(u.cell_x, u.cell_y);
+-    double vis = l0;
++    const int h0 = l0 + c0;
++    double vis = h0;
+     if (u.moving()) {
+         std::size_t pi = u.path_idx;
+         while (pi < u.path.size() && u.path[pi].x == u.cell_x && u.path[pi].y == u.cell_y) ++pi;
+         if (pi < u.path.size()) {
+-            const int l1 = at(u.path[pi].x, u.path[pi].y);
+-            if (l0 != l1) {
+-                const double seg = om::hypot(u.path[pi].x - u.cell_x, u.path[pi].y - u.cell_y);
+-                const double rem = om::hypot(u.path[pi].x - u.fx, u.path[pi].y - u.fy);
++            const int nx = u.path[pi].x, ny = u.path[pi].y;
++            const int l1 = at(nx, ny);
++            int c1 = 0;   // the next cell's layer, as path_step_layer picks it
++            if (dk && nx >= 0 && ny >= 0 && nx < grid_w_ && ny < grid_h_) {
++                const std::uint8_t v = (*dk)[static_cast<std::size_t>(ny) * grid_w_ + nx];
++                if (v == 2 || (v == 1 && l1 + 4 == h0)) c1 = 4;
++            }
++            const int h1 = l1 + c1;
++            if (h0 != h1) {
++                const double seg = om::hypot(nx - u.cell_x, ny - u.cell_y);
++                const double rem = om::hypot(nx - u.fx, ny - u.fy);
+                 double f = seg > 1e-9 ? 1.0 - rem / seg : 1.0;
+                 if (f < 0.0) f = 0.0;
+                 if (f > 1.0) f = 1.0;
+-                vis = l0 + (l1 - l0) * f;
++                vis = h0 + (h1 - h0) * f;
+             }
+         }
+     }
+-    // A deck copy adds BridgeHeight onto u.level before drawing. The blend
+-    // above is the ground; put that same lift back on.
+-    return vis + (u.level - l0);
++    // A deck copy adds BridgeHeight onto u.level before drawing, so return the
++    // ground-relative height and let that lift (= c0) go back on.
++    return vis - c0 + (u.level - l0);
+ }
+ 
+ void World::enable_subcells() {
+@@ -6296,6 +6310,7 @@ void World::step(double dt) {
+             sc.bridge_ovl = bridge_ovl_.empty() ? nullptr : &bridge_ovl_;   // W8-03-03
+             sc.ramp = &ramp_;
+             sc.level = &level_grid_;
++            sc.deck = terrain_armed() ? deck_grid(MovementDomain::Land) : nullptr;
+             sc.ore = &ore_;
+             for (int a = 0; a < 12; ++a)
+                 for (int b = 0; b < 8; ++b) sc.cost[a][b] = land_rules_.cost[a][b];
+diff --git a/engine/world.hpp b/engine/world.hpp
+index 4b49e40..09a85cc 100644
+--- a/engine/world.hpp
++++ b/engine/world.hpp
+@@ -616,6 +616,9 @@ struct MoveSpeedCtx {
+     // W8-03-03: the low-bridge overlay per cell (-1 none); an intact piece is Road.
+     const std::vector<std::int16_t>* bridge_ovl = nullptr;
+     const std::vector<std::int8_t>* level = nullptr;   // height level per cell
++    // R-210 high-bridge decks (World::deck_grid, Land): 0 none, 1 deck over
++    // land, 2 deck only. Null = no decks.
++    const std::vector<std::uint8_t>* deck = nullptr;
+     float cost[12][8] = {};                            // [LandType][SpeedType], capped at 1
+     double up[2] = {1.0, 1.0};                         // Tracked/Wheeled Uphill
+     double down[2] = {1.0, 1.0};                       // Tracked/Wheeled Downhill
+diff --git a/engine/world_loco.cpp b/engine/world_loco.cpp
+index 3653cf0..a76a2dd 100644
+--- a/engine/world_loco.cpp
++++ b/engine/world_loco.cpp
+@@ -203,6 +203,27 @@ double land_speed_mult(const MoveSpeedCtx& c, const Unit& u, int w, int h, int n
+             if (c.bridge_ovl && i < c.bridge_ovl->size() && (*c.bridge_ovl)[i] >= 0 &&
+                 !low_bridge_destroyed((*c.bridge_ovl)[i]))
+                 land = 1;
++            // On a high-bridge deck the tile under it is water or a cliff
++            // (speed 0 -> the 0.5 fallback below: half speed on every bridge).
++            // [RE-FALLBACK: the bridge overlays keep the tile land type
++            // (NoUseTileLandType=false, no Land=), which would stop a tank;
++            // the deck is driven as Road.] Heights are standing heights.
++            int cur_h = 0, nxt_h = 0;
++            bool level_known = false;
++            if (c.level) {
++                const std::size_t ci = static_cast<std::size_t>(u.cell_y) * w + u.cell_x;
++                if (u.cell_x >= 0 && u.cell_y >= 0 && u.cell_x < w && u.cell_y < h && ci < c.level->size() &&
++                    i < c.level->size()) {
++                    cur_h = (*c.level)[ci] + (c.deck && u.on_deck ? 4 : 0);
++                    nxt_h = (*c.level)[i];
++                    const std::uint8_t v = c.deck && i < c.deck->size() ? (*c.deck)[i] : 0;
++                    if (v == 2 || (v == 1 && nxt_h + 4 == cur_h)) {
++                        nxt_h += 4;
++                        land = 1;
++                    }
++                    level_known = true;
++                }
++            }
+             if (land < 0 || land > 11) land = 0;
+             int st = u.speed_type;
+             if (st < 0 || st > 7) st = u.is_naval ? 5 : 1;   // default: Track (Drive), Float (ship)
+@@ -211,14 +232,10 @@ double land_speed_mult(const MoveSpeedCtx& c, const Unit& u, int w, int h, int n
+             // Slope (UnitClass only): the next cell higher -> *Uphill, lower ->
+             // *Downhill; SpeedType Track uses the Tracked pair, every other
+             // type the Wheeled pair.
+-            if (c.level && !u.is_naval) {
+-                const std::size_t ci = static_cast<std::size_t>(u.cell_y) * w + u.cell_x;
+-                if (u.cell_x >= 0 && u.cell_y >= 0 && u.cell_x < w && u.cell_y < h && ci < c.level->size()) {
+-                    const int cur = (*c.level)[ci], nxt = (*c.level)[i];
+-                    const int k = st == 1 ? 0 : 1;
+-                    if (cur < nxt) m *= c.up[k];
+-                    else if (nxt < cur) m *= c.down[k];
+-                }
++            if (level_known && !u.is_naval) {
++                const int k = st == 1 ? 0 : 1;
++                if (cur_h < nxt_h) m *= c.up[k];
++                else if (nxt_h < cur_h) m *= c.down[k];
+             }
+             if (m == 0.0) m = 0.5;
+         }
+diff --git a/tests/test_w5_combat.cpp b/tests/test_w5_combat.cpp
+index a9e419d..3adeff2 100644
+--- a/tests/test_w5_combat.cpp
++++ b/tests/test_w5_combat.cpp
+@@ -232,3 +232,34 @@ TEST_CASE("w5 land_speed_mult: GroundType cost, slope, damage (DriveLocomotionCl
+     gi.hp = gi.max_hp = 100;
+     CHECK(land_speed_mult(c, gi, 4, 1, 1, 0) == doctest::Approx(1.0));
+ }
++
++// A high-bridge deck is driven as Road at its standing height (ground + 4):
++// the water tile under it gave a tank the 0.5 fallback (half speed on every
++// bridge) and the step from the bridge end looked like a 4-level descent.
++TEST_CASE("land_speed_mult: a high-bridge deck is Road, no slope from the bridge end") {
++    MoveSpeedCtx c;
++    c.armed = true;
++    std::vector<std::uint8_t> land = {0, 6, 6, 0};   // Clear end, Water under the deck
++    std::vector<std::int8_t> level = {6, 2, 2, 6};
++    std::vector<std::uint8_t> deck = {0, 2, 2, 0};
++    c.land = &land;
++    c.level = &level;
++    for (auto& row : c.cost)
++        for (float& v : row) v = 1.0f;
++    c.cost[6][1] = 0.0f;   // Water Track=0%
++    c.up[0] = 0.8;
++    c.down[0] = 1.2;
++    Unit tank;
++    tank.is_vehicle = true;
++    tank.land_speed_loco = true;
++    tank.speed_type = 1;
++    tank.hp = tank.max_hp = 100;
++    CHECK(land_speed_mult(c, tank, 4, 1, 1, 0) == doctest::Approx(0.5));   // no decks: the old half-speed fallback
++    c.deck = &deck;
++    CHECK(land_speed_mult(c, tank, 4, 1, 1, 0) == doctest::Approx(1.0));   // onto the deck: level road
++    tank.cell_x = 1;
++    tank.on_deck = 1;
++    CHECK(land_speed_mult(c, tank, 4, 1, 2, 0) == doctest::Approx(1.0));   // along the deck
++    tank.cell_x = 2;
++    CHECK(land_speed_mult(c, tank, 4, 1, 3, 0) == doctest::Approx(1.0));   // off at the far end
++}
