@@ -28,7 +28,7 @@
 
 #pragma once
 
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 
 #include <cstdio>
 #include <cstring>

@@ -49,14 +49,6 @@ if (NOT IS_VS6_BUILD)
         add_compile_options(/MP)
         # Enforce strict __cplusplus version
         add_compile_options(/Zc:__cplusplus)
-        # Strict IEEE float semantics (the default, stated so it is not changed by accident): multiplayer needs identical bits.
-        add_compile_options(/fp:precise)
-        # SSE2 for floats and doubles on 32-bit x86 (also the compiler's default; stated so it stays that way): the x87
-        # unit runs at the 24-bit precision the game sets, which makes doubles single precision and differ from other
-        # platforms. See DetMath::detail::DoublePrecision.
-        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
-            add_compile_options(/arch:SSE2)
-        endif()
     else()
         add_compile_options(-Wsuggest-override)
     endif()

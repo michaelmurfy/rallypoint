@@ -107,7 +107,7 @@ private:
 	static void Save_Registry_Values(HKEY key, char *path, INIClass *ini);
 
 
-	uintptr_t	Key; // holds an HKEY, which is pointer sized
+	int	Key;
 	bool	IsValid;
 
 	//

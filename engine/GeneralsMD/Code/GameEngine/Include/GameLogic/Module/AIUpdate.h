@@ -792,25 +792,6 @@ private:
 	Bool				m_isMoving;									///< True if we are in an AIInternalMoveToState.
 	Bool				m_isBlocked;
 	Bool				m_isBlockedAndStuck;				///< True if we are stuck & need to recompute path.
-
-	// Rallypoint: a computer player's unit that has a destination but does not move is helped along (see watchForStuck).
-	// Deliberately not saved: a loaded game just starts watching again.
-	UnsignedInt	m_stuckNextCheck;						///< Next frame to look at the unit's progress.
-	Coord3D			m_stuckPos;									///< Where it was at the last check.
-	UnsignedByte m_stuckChecks;							///< Checks in a row without progress.
-	UnsignedByte m_stuckStage;							///< What has been tried: 0 nothing, 1 a new path, 2 a nudge.
-	Bool m_stuckSkipWaypoint;								///< A unit on a waypoint path could not reach its waypoint: go on to the next one.
-	// Rallypoint: no route to where the unit was sent (walled off, say): see watchForNoRoute. Not saved either.
-	UnsignedInt	m_noRouteFrame;							///< Frame of the last path request that found no way to its destination (0 = none).
-	Coord3D			m_noRouteGoal;							///< Where that request wanted to go.
-	Coord3D			m_noRoutePos;								///< Where the unit was when we started counting.
-	UnsignedByte m_noRouteChecks;						///< Checks in a row standing short of that destination.
-	Bool watchForNoRoute(UnsignedInt now);
-public:
-	/// Rallypoint: asked by the waypoint-following state; true once after watchForStuck gave up on the current waypoint.
-	Bool friend_takeStuckSkipWaypoint() { Bool skip = m_stuckSkipWaypoint; m_stuckSkipWaypoint = FALSE; return skip; }
-protected:
-	void watchForStuck(UpdateSleepTime &sleep);
 	Bool				m_upgradedLocomotors;
 	Bool				m_canPathThroughUnits;			///< Can path through units.
 	Bool				m_randomlyOffsetMoodCheck;	///< If true, randomly offset the mood check rate next time, to avoid "spiking" of ai checks

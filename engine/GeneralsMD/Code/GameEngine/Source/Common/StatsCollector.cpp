@@ -216,7 +216,7 @@ void StatsCollector::incrementMoveCount()
 void StatsCollector::writeFileEnd()
 {
 	//open the file
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	FILE *f = fopen(::apple_path::normalize(m_statsFileName.str()), "a");
 #else
 	FILE *f = fopen(m_statsFileName.str(), "a");
@@ -364,7 +364,7 @@ void StatsCollector::createFileName()
 void StatsCollector::writeInitialFileInfo()
 {
 	//open the file
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	FILE *f = fopen(::apple_path::normalize(m_statsFileName.str()), "w");
 #else
 	FILE *f = fopen(m_statsFileName.str(), "w");
@@ -406,7 +406,7 @@ void StatsCollector::writeInitialFileInfo()
 void StatsCollector::writeStatInfo()
 {
 	//open the file
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	FILE *f = fopen(::apple_path::normalize(m_statsFileName.str()), "a");
 #else
 	FILE *f = fopen(m_statsFileName.str(), "a");

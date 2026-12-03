@@ -31,7 +31,6 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/Xfer.h"
-#include "detmath.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/FloatUpdate.h"
@@ -120,8 +119,8 @@ UpdateSleepTime FloatUpdate::update()
 	{
 
 		Real angle = INT_TO_REAL(TheGameLogic->getFrame());
-		Real yaw = DetMath::sin(angle * 0.0291f) * 0.05f;
-		Real pitch = DetMath::sin(angle * 0.0515f) * 0.05f;
+		Real yaw = sin(angle * 0.0291f) * 0.05f;
+		Real pitch = sin(angle * 0.0515f) * 0.05f;
 
 		Matrix3D mx = *draw->getInstanceMatrix();
 

@@ -21,10 +21,6 @@
 #include "bittype.h"
 #include <string.h>
 #include <ctype.h>
-#if defined(__GLIBC__)
-#include <wchar.h>
-#include <wctype.h>
-#endif
 
 
 // Declaration
@@ -40,12 +36,10 @@ size_t wcsnlen(const wchar_t *str, size_t maxlen);
 template<typename T> size_t strlcpy_t(T *dst, const T *src, size_t dstsize);
 template<typename T> size_t strlcat_t(T *dst, const T *src, size_t dstsize);
 
-#if !defined(__GLIBC__)
 size_t strlcpy(char *dst, const char *src, size_t dstsize);
 size_t strlcat(char *dst, const char *src, size_t dstsize);
 size_t wcslcpy(wchar_t *dst, const wchar_t *src, size_t dstsize);
 size_t wcslcat(wchar_t *dst, const wchar_t *src, size_t dstsize);
-#endif
 
 template<typename T> size_t strlmove_t(T *dst, const T *src, size_t dstsize);
 template<typename T> size_t strlmcat_t(T *dst, const T *src, size_t dstsize);
@@ -138,7 +132,6 @@ template<typename T> size_t strlcat_t(T *dst, const T *src, size_t dstsize)
 	return dstlen + srclen; // length tried to create
 }
 
-#if !defined(__GLIBC__)
 #ifndef HAVE_STRLCPY
 inline size_t strlcpy(char *dst, const char *src, size_t dstsize) { return strlcpy_t(dst, src, dstsize); }
 #endif
@@ -147,7 +140,6 @@ inline size_t strlcat(char *dst, const char *src, size_t dstsize) { return strlc
 #endif
 inline size_t wcslcpy(wchar_t *dst, const wchar_t *src, size_t dstsize) { return strlcpy_t(dst, src, dstsize); }
 inline size_t wcslcat(wchar_t *dst, const wchar_t *src, size_t dstsize) { return strlcat_t(dst, src, dstsize); }
-#endif
 
 // Templated strlmove. Prefer using this over strlcpy if dst and src overlap.
 // Moves src into dst until dstsize minus one. Always null terminates.

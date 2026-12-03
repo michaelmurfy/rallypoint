@@ -41,7 +41,6 @@
 
 #include "Common/BuildAssistant.h"
 #include "Common/FramePacer.h"
-#include "Common/WideScreen.h"
 #include "Common/GameUtility.h"
 #include "Common/GlobalData.h"
 #include "Common/Module.h"
@@ -88,9 +87,6 @@
 #include "W3DDevice/GameClient/W3DView.h"
 #include "d3dx8math.h"
 #include "W3DDevice/GameClient/W3DShaderManager.h"
-#include "W3DDevice/GameClient/W3DShockwave.h"
-#include "WW3D2/gfx_vulkan.h"
-#include "GameClient/Shockwave.h"
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
 #include "W3DDevice/GameClient/W3DCustomScene.h"
 
@@ -209,22 +205,6 @@ W3DView::~W3DView()
 }
 
 //-------------------------------------------------------------------------------------------------
-/** Sets the 3D view plane from the viewport size. Keeps world scale per pixel constant (hor+). */
-//-------------------------------------------------------------------------------------------------
-static void applyViewPlane(CameraClass *cam, Int width, Int height, Int displayWidth, Int displayHeight)
-{
-	if (!WideScreen::enabled())
-	{
-		// retail: fixed horizontal fov scaled by viewport width, vertical follows aspect
-		cam->Set_Aspect_Ratio((Real)width/(Real)height);
-		cam->Set_View_Plane((Real)width/(Real)displayWidth*DEG_TO_RADF(50.0f),-1);
-		return;
-	}
-	const WideScreen::ViewPlane p = WideScreen::viewPlane(width, height, displayHeight);
-	cam->Set_View_Plane(Vector2(-p.halfW, -p.halfH), Vector2(p.halfW, p.halfH));
-}
-
-//-------------------------------------------------------------------------------------------------
 /** Sets the height of the viewport, while maintaining original camera perspective. */
 //-------------------------------------------------------------------------------------------------
 void W3DView::setHeight(Int height)
@@ -233,7 +213,7 @@ void W3DView::setHeight(Int height)
 	View::setHeight(height);
 
 	Vector2 vMin,vMax;
-	applyViewPlane(m_3DCamera, getWidth(), height, TheDisplay->getWidth(), TheDisplay->getHeight());
+	m_3DCamera->Set_Aspect_Ratio((Real)getWidth()/(Real)height);
  	m_3DCamera->Get_Viewport(vMin,vMax);
  	vMax.Y=(Real)(m_originY+height)/(Real)TheDisplay->getHeight();
  	m_3DCamera->Set_Viewport(vMin,vMax);
@@ -253,10 +233,14 @@ void W3DView::setWidth(Int width)
 	View::setWidth(width);
 
 	Vector2 vMin,vMax;
-	applyViewPlane(m_3DCamera, width, getHeight(), TheDisplay->getWidth(), TheDisplay->getHeight());
+	m_3DCamera->Set_Aspect_Ratio((Real)width/(Real)getHeight());
  	m_3DCamera->Get_Viewport(vMin,vMax);
  	vMax.X=(Real)(m_originX+width)/(Real)TheDisplay->getWidth();
  	m_3DCamera->Set_Viewport(vMin,vMax);
+
+	//we want to maintain the same scale, so we'll need to adjust the fov.
+	//default W3D fov for full-screen is 50 degrees.
+	m_3DCamera->Set_View_Plane((Real)width/(Real)TheDisplay->getWidth()*DEG_TO_RADF(50.0f),-1);
 
 	m_cameraAreaConstraintsValid = false;
 	m_recalcCamera = true;
@@ -1893,46 +1877,6 @@ void W3DView::draw()
 		W3DDisplay::m_3DScene->doRender( m_3DCamera );
 		W3DDisplay::m_3DScene->Set_Extra_Pass_Polygon_Mode(SceneClass::EXTRA_PASS_DISABLE);
 		m_isWireFrameEnabled = m_nextWireFrameEnabled;
-	}
-
-	// Development aid for the Enhanced renderer (GENERALS_TESTFX=1): every three seconds an explosion-like event at the camera's
-	// target (a shockwave, a scorch mark and a light), so the effects can be checked without a battle. Client side only.
-	if (!skipRender && TheGameLogic && !TheGameLogic->isInShellGame() && getenv("GENERALS_TESTFX"))
-	{
-		static UnsignedInt s_next = 0;
-		static Coord3D s_pos;
-		static UnsignedInt s_lightUntil = 0;
-		const UnsignedInt now = timeGetTime();
-		if (now >= s_next)
-		{
-			static Int s_n = 0;
-			s_pos = getPosition();
-			s_pos.x += (Real)((s_n % 3) - 1) * 70.0f;
-			s_pos.y += (Real)(((s_n / 3) % 3) - 1) * 50.0f;
-			s_pos.z = TheTerrainLogic ? TheTerrainLogic->getGroundHeight(s_pos.x, s_pos.y) : 0.0f;
-			++s_n;
-			TheShockwaves.spawn(s_pos, 140.0f, 0.8f);
-			TheGameClient->addScorch(&s_pos, 22.0f, (Scorches)(s_n % 4));
-			s_next = now + 3000;
-			s_lightUntil = now + 900;
-		}
-		if (now < s_lightUntil)
-		{
-			const float k = (float)(s_lightUntil - now) / 900.0f;
-			const float where[3] = { s_pos.x, s_pos.y, s_pos.z + 25.0f };
-			const float color[3] = { 2.2f * k, 1.4f * k, 0.6f * k };
-			VkGfx_AddDynamicLight(where, color, 160.0f);
-		}
-	}
-
-	// Explosion shockwave rings, drawn over the finished 3D scene. A script view filter that renders the scene into a
-	// texture owns the picture until its own post render, so the rings are skipped while one is active.
-	if (!skipRender &&
-			!W3DShaderManager::isRenderingToTexture() &&
-			(m_viewFilterMode == FM_NULL_MODE || m_viewFilter == FT_NULL_FILTER || m_viewFilter == FT_VIEW_DEFAULT) &&
-			W3DShockwave::isActive())
-	{
-		W3DShockwave::render();
 	}
 
 	if (m_viewFilterMode &&
@@ -3805,6 +3749,7 @@ void W3DView::updateTerrain()
 		drawHeight = WorldHeightMap::LOW_ANGLE_DRAW_HEIGHT;
 	}
 
+#if defined(__APPLE__)
 	// TheSuperHackers @port Fit the terrain draw window to what the camera can
 	// actually see. The terrain is drawn as a fixed window of cells centred on
 	// the camera pivot (NORMAL = 129 cells / 1290 world units). That size is
@@ -3818,7 +3763,7 @@ void W3DView::updateTerrain()
 	// the window to cover the furthest one. setTerrainDrawSize() clamps to the
 	// map extent, so over-estimating just draws the whole (smaller) map. Sizes
 	// quantise to 32-cell tiles, so panning at a constant zoom keeps the same
-	// window (no per-frame vertex-buffer rebuild). Needed on all platforms now that wide aspect ratios see more terrain.
+	// window (no per-frame vertex-buffer rebuild). Guarded to Apple.
 	{
 		const Real groundZ = m_pos.z;
 		Real maxExtent = 0.0f;
@@ -3852,6 +3797,7 @@ void W3DView::updateTerrain()
 			drawHeight = std::max(drawHeight, computed);
 		}
 	}
+#endif
 
 	TheTerrainRenderObject->setTerrainDrawSize(drawWidth, drawHeight);
 	TheTerrainRenderObject->updateCenter(m_3DCamera, &cameraPivot, it);

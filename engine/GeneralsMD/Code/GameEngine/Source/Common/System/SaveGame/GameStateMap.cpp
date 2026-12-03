@@ -132,7 +132,7 @@ static void embedInUseMap( AsciiString map, Xfer *xfer )
 	// TheSuperHackers @port macOS — `map` is a full save-dir path built with `\`
 	// separators (getFilePathInSaveDirectory); normalise so POSIX fopen resolves
 	// the same on-disk file the rest of the save code writes. See XferSave.cpp.
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	FILE *fp = fopen( ::apple_path::normalize(map.str()), "rb" );
 #else
 	FILE *fp = fopen( map.str(), "rb" );
@@ -197,7 +197,7 @@ static void extractAndSaveMap( AsciiString mapToSave, Xfer *xfer )
 	// TheSuperHackers @port macOS — `mapToSave` is a full save-dir path built with
 	// `\` separators; normalise so the extracted scratch .map lands where the game
 	// later looks for it (else load can't find the map). See XferSave.cpp.
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	FILE *fp = fopen( ::apple_path::normalize(mapToSave.str()), "w+b" );
 #else
 	FILE *fp = fopen( mapToSave.str(), "w+b" );

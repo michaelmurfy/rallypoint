@@ -35,15 +35,6 @@ target_include_directories(core_browserdispatch INTERFACE ${CMAKE_CURRENT_BINARY
 # generated BrowserDispatch.h is never produced in the binary dir. A hand-written
 # stub lives in the source tree (EABrowserDispatch/BrowserDispatch.h); expose its
 # parent dir on the include path so "EABrowserDispatch/BrowserDispatch.h" resolves.
-if(APPLE)
+if(NOT (WIN32 OR "${CMAKE_SYSTEM}" MATCHES "Windows"))
     target_include_directories(core_browserdispatch INTERFACE ${CMAKE_CURRENT_LIST_DIR}/..)
-elseif(UNIX)
-    # Core/Libraries/Source also contains debug/debug.h. libstdc++ includes that
-    # name, so the parent directory cannot be on the -I path.
-    set(_eab_inc ${CMAKE_BINARY_DIR}/linux-includes)
-    file(MAKE_DIRECTORY ${_eab_inc})
-    if(NOT EXISTS ${_eab_inc}/EABrowserDispatch)
-        file(CREATE_LINK ${CMAKE_CURRENT_LIST_DIR} ${_eab_inc}/EABrowserDispatch SYMBOLIC)
-    endif()
-    target_include_directories(core_browserdispatch INTERFACE ${_eab_inc})
 endif()

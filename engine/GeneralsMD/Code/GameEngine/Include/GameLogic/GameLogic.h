@@ -316,8 +316,7 @@ private:
 
 	// CRC cache system -----------------------------------------------------------------------------
 	UnsignedInt	m_CRC;																			///< Cache of previous CRC value
-	typedef std::map<Int, UnsignedInt> CachedCRCMap;
-	CachedCRCMap m_cachedCRCs;															///< CRCs we've seen this frame
+	std::map<Int, UnsignedInt> m_cachedCRCs;								///< CRCs we've seen this frame
 	Bool m_shouldValidateCRCs;															///< Should we validate CRCs this frame?
 	//-----------------------------------------------------------------------------------------------
 	//Bool m_loadingScene;
@@ -413,11 +412,6 @@ private:
 	ObjectTOCEntry *findTOCEntryById( UnsignedShort id );		///< find ObjectTOC by id
 	void xferObjectTOC( Xfer *xfer );												///< save/load object TOC for current state of map
 	void prepareLogicForObjectLoad();									///< prepare engine for object data from game file
-
-#if RTS_GENERALS && defined(_MSC_VER) && _MSC_VER < 1300
-public:
-	Bool m_onUnitProducedZeroInit;
-#endif
 
 };
 

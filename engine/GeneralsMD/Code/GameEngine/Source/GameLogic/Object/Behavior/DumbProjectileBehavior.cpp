@@ -29,7 +29,6 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/BezierSegment.h"
-#include "detmath.h"
 #include "Common/GameCommon.h"
 #include "Common/GameState.h"
 #include "Common/Player.h"
@@ -173,7 +172,7 @@ static Bool calcTrajectory(
 	Real dz = end.z - start.z;
 
 	// calculating the angle is trivial.
-	angle = DetMath::atan2(dy, dx);
+	angle = atan2(dy, dx);
 
 	// calculating the pitch requires a bit more effort.
 	Real horizDistSqr = sqr(dx) + sqr(dy);
@@ -186,7 +185,7 @@ static Bool calcTrajectory(
 
 	// let's start by aiming directly for it. we know this isn't right (unless gravity
 	// is zero, which it's not) but is a good starting point...
-	Real theta = DetMath::atan2(dz, horizDist);
+	Real theta = atan2(dz, horizDist);
 	// if the angle isn't pretty shallow, we can get a better initial guess by using
 	// the code below...
 	const Real SHALLOW_ANGLE = 0.5f * PI / 180.0f;

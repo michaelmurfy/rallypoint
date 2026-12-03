@@ -65,7 +65,6 @@
 #include "GameClient/ControlBarScheme.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/Display.h"
-#include "Common/WideScreen.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/GameWindowManager.h"
@@ -3870,14 +3869,5 @@ void ControlBar::setFullViewportHeight()
 
 void ControlBar::setScaledViewportHeight()
 {
-	// Rallypoint: on a display wider than 4:3 the control bar sits in a centred 4:3 region (patch 0001), so the strips beside it
-	// hold no interface. With the shortened view they were plain black, with world text ("Building: 42%") drawn over them.
-	// The world is drawn there instead: the full-height view that -fullviewport and Control Bar Pro already use. The camera scale
-	// does not change (WideScreen::viewPlane goes by the view height), there is only more ground at the bottom. GEN_STRETCH=1 keeps retail.
-	if (WideScreen::enabled() && TheDisplay->getWidth() * 3 > TheDisplay->getHeight() * 4)
-	{
-		setFullViewportHeight();
-		return;
-	}
 	TheTacticalView->setHeight(TheDisplay->getHeight() * TheGlobalData->m_viewportHeightScale);
 }

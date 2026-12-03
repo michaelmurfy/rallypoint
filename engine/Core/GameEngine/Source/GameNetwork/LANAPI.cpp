@@ -30,8 +30,6 @@
 #include "Common/GameState.h"
 #include "Common/Registry.h"
 #include "GameNetwork/LANAPI.h"
-#include "GameNetwork/RelayWire.h"
-#include "GameNetwork/LANWire.h"
 #include "GameNetwork/networkutil.h"
 #include "Common/GlobalData.h"
 #include "Common/RandomValue.h"
@@ -79,8 +77,7 @@ LANAPI::LANAPI() : m_transport(nullptr)
 	m_name = L""; // safe default?
 	m_pendingAction = ACT_NONE;
 	m_expiration = 0;
-	// Relay mode: the only address this game has is the virtual IP the relay gave this client.
-	m_localIP = RelayWire::config().on ? RelayWire::config().vip : 0;
+	m_localIP = 0;
 	m_inLobby = true;
 	m_isInLANMenu = TRUE;
 	m_currentGame = nullptr;
@@ -102,8 +99,6 @@ void LANAPI::init()
 {
 	m_gameStartTime = 0;
 	m_gameStartSeconds = 0;
-	if (RelayWire::config().on)
-		m_localIP = RelayWire::config().vip; // never an adapter address, even before the lobby picks one
 	m_transport->reset();
 	m_transport->init(m_localIP, lobbyPort);
 	m_transport->allowBroadcasts(true);
@@ -184,87 +179,11 @@ void LANAPI::reset()
 
 }
 
-// In-memory LANMessage <-> wire layout (16-bit characters). Only the variant for the message type is converted.
-template <class D, class S>
-static void lanConvert(D &d, const S &s)
-{
-	memset(&d, 0, sizeof(d));
-	d.messageType = (typename D::Type)(int)s.messageType;
-	LANWire::text(d.name, ARRAY_SIZE(d.name), s.name, ARRAY_SIZE(s.name));
-	memcpy(d.userName, s.userName, sizeof(d.userName));
-	memcpy(d.hostName, s.hostName, sizeof(d.hostName));
-#define LAN_TEXT(v, f) LANWire::text(d.v.f, ARRAY_SIZE(d.v.f), s.v.f, ARRAY_SIZE(s.v.f))
-	switch (s.messageType)
-	{
-	case S::MSG_GAME_ANNOUNCE:
-		LAN_TEXT(GameInfo, gameName);
-		d.GameInfo.inProgress = s.GameInfo.inProgress;
-		memcpy(d.GameInfo.options, s.GameInfo.options, sizeof(d.GameInfo.options));
-		d.GameInfo.isDirectConnect = s.GameInfo.isDirectConnect;
-		break;
-	case S::MSG_REQUEST_GAME_INFO:
-		d.PlayerInfo.ip = s.PlayerInfo.ip;
-		LAN_TEXT(PlayerInfo, playerName);
-		break;
-	case S::MSG_REQUEST_JOIN:
-		d.GameToJoin.gameIP = s.GameToJoin.gameIP;
-		d.GameToJoin.exeCRC = s.GameToJoin.exeCRC;
-		d.GameToJoin.iniCRC = s.GameToJoin.iniCRC;
-		memcpy(d.GameToJoin.serial, s.GameToJoin.serial, sizeof(d.GameToJoin.serial));
-		break;
-	case S::MSG_JOIN_ACCEPT:
-		LAN_TEXT(GameJoined, gameName);
-		d.GameJoined.gameIP = s.GameJoined.gameIP;
-		d.GameJoined.playerIP = s.GameJoined.playerIP;
-		d.GameJoined.slotPosition = s.GameJoined.slotPosition;
-		break;
-	case S::MSG_JOIN_DENY:
-		LAN_TEXT(GameNotJoined, gameName);
-		d.GameNotJoined.gameIP = s.GameNotJoined.gameIP;
-		d.GameNotJoined.playerIP = s.GameNotJoined.playerIP;
-		d.GameNotJoined.reason = s.GameNotJoined.reason;
-		break;
-	case S::MSG_REQUEST_GAME_LEAVE:
-		LAN_TEXT(GameToLeave, gameName);
-		break;
-	case S::MSG_SET_ACCEPT:
-		LAN_TEXT(Accept, gameName);
-		d.Accept.isAccepted = s.Accept.isAccepted;
-		break;
-	case S::MSG_MAP_AVAILABILITY:
-		LAN_TEXT(MapStatus, gameName);
-		d.MapStatus.mapCRC = s.MapStatus.mapCRC;
-		d.MapStatus.hasMap = s.MapStatus.hasMap;
-		break;
-	case S::MSG_CHAT:
-		LAN_TEXT(Chat, gameName);
-		d.Chat.chatType = s.Chat.chatType;
-		LAN_TEXT(Chat, message);
-		break;
-	case S::MSG_GAME_START_TIMER:
-		d.StartTimer.seconds = s.StartTimer.seconds;
-		break;
-	case S::MSG_GAME_OPTIONS:
-		memcpy(d.GameOptions.options, s.GameOptions.options, sizeof(d.GameOptions.options));
-		break;
-	default:
-		break; // no payload beyond the header fields
-	}
-#undef LAN_TEXT
-}
-
 void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip /* = 0 */)
-{
-	LANWireMessage wire;
-	lanConvert(wire, *msg);
-	sendWire(&wire, ip);
-}
-
-void LANAPI::sendWire(LANWireMessage *msg, UnsignedInt ip)
 {
 	if (ip != 0)
 	{
-		m_transport->queueSend(ip, lobbyPort, (unsigned char *)msg, sizeof(LANWireMessage) /*, 0, 0 */);
+		m_transport->queueSend(ip, lobbyPort, (unsigned char *)msg, sizeof(LANMessage) /*, 0, 0 */);
 	}
 	else if ((m_currentGame != nullptr) && (m_currentGame->getIsDirectConnect()))
 	{
@@ -274,14 +193,14 @@ void LANAPI::sendWire(LANWireMessage *msg, UnsignedInt ip)
 			if (i != localSlot) {
 				GameSlot *slot = m_currentGame->getSlot(i);
 				if ((slot != nullptr) && (slot->isHuman())) {
-					m_transport->queueSend(slot->getIP(), lobbyPort, (unsigned char *)msg, sizeof(LANWireMessage) /*, 0, 0 */);
+					m_transport->queueSend(slot->getIP(), lobbyPort, (unsigned char *)msg, sizeof(LANMessage) /*, 0, 0 */);
 				}
 			}
 		}
 	}
 	else
 	{
-		m_transport->queueSend(m_broadcastAddr, lobbyPort, (unsigned char *)msg, sizeof(LANWireMessage) /*, 0, 0 */);
+		m_transport->queueSend(m_broadcastAddr, lobbyPort, (unsigned char *)msg, sizeof(LANMessage) /*, 0, 0 */);
 	}
 }
 
@@ -357,7 +276,7 @@ void LANAPI::checkMOTD()
 		UnsignedInt newMOTDCRC = 0;
 		AsciiString asciiMOTD;
 		char buf[4096];
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 		FILE *fp = fopen(::apple_path::normalize(TheGlobalData->m_MOTDPath.str()), "r");
 #else
 		FILE *fp = fopen(TheGlobalData->m_MOTDPath.str(), "r");
@@ -439,14 +358,7 @@ void LANAPI::update()
 				continue;
 			}
 
-			// Packets arrive in the wire layout (16-bit characters); work on a native copy. A short packet is
-			// zero-padded, never read past its end.
-			LANWireMessage wire;
-			memset(&wire, 0, sizeof(wire));
-			memcpy(&wire, m_transport->m_inBuffer[i].data, min((size_t)m_transport->m_inBuffer[i].length, sizeof(wire)));
-			LANMessage nativeMsg;
-			lanConvert(nativeMsg, wire);
-			LANMessage *msg = &nativeMsg;
+			LANMessage *msg = (LANMessage *)(m_transport->m_inBuffer[i].data);
 			//DEBUG_LOG(("LAN message type %s from %ls (%s@%s)", GetMessageTypeString(msg->messageType).str(),
 			//	msg->name, msg->userName, msg->hostName));
 			switch (msg->messageType)
@@ -1354,8 +1266,7 @@ void LANAPI::addPlayer( LANPlayer *player )
 Bool LANAPI::SetLocalIP( UnsignedInt localIP )
 {
 	Bool retval = TRUE;
-	// Relay mode: we are only reachable at the virtual IP the relay assigned, whatever adapter was picked.
-	m_localIP = RelayWire::config().on ? RelayWire::config().vip : localIP;
+	m_localIP = localIP;
 
 	m_transport->reset();
 	retval = m_transport->init(m_localIP, lobbyPort);

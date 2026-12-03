@@ -89,10 +89,6 @@
 #include "W3DDevice/GameClient/W3DCustomScene.h"
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
-#include "Common/OptionPreferences.h"
-#include "Common/FileSystem.h"
-#include "WW3D2/gfx_vulkan.h"
-#include "Common/CRCDebug.h"
 #include "W3DDevice/GameClient/BaseHeightMap.h"
 
 #include "W3DDevice/GameClient/HeightMap.h"
@@ -192,17 +188,8 @@ void BaseHeightMapRenderObjClass::drawScorches()
 	DX8Wrapper::Set_Shader(ShaderClass::_PresetAlphaShader);
 
 	DX8Wrapper::Set_Texture(0,m_scorchTexture);
-	if (m_scorchHeightTexture) {
-		// Enhanced renderer: stage 1 holds the height of the marks, lit as shallow craters
-		DX8Wrapper::Set_Texture(1,m_scorchHeightTexture);
-		VkGfx_ScorchRelief(m_scorchRelief);
-	}
 	if (Is_Hidden() == 0) {
 		DX8Wrapper::Draw_Triangles(	0,m_curNumScorchIndices/3, 0,	m_curNumScorchVertices);
-	}
-	if (m_scorchHeightTexture) {
-		VkGfx_ScorchRelief(0.0f);
-		DX8Wrapper::Set_Texture(1,nullptr);
 	}
 }
 #endif
@@ -304,8 +291,6 @@ BaseHeightMapRenderObjClass::BaseHeightMapRenderObjClass()
 	m_vertexScorch = nullptr;
 	m_indexScorch = nullptr;
 	m_scorchTexture = nullptr;
-	m_scorchHeightTexture = nullptr;
-	m_scorchRelief = 0.0f;
 	clearAllScorches();
 	m_shroud = nullptr;
 #endif
@@ -893,48 +878,6 @@ Real BaseHeightMapRenderObjClass::getHeightMapHeight(Real x, Real y, Coord3D* no
 
 	float height;
 
-	// Rallypoint: sync-log detail for a height that differs between machines. Once per game, a fingerprint of the logic
-	// height map (size, border, a hash of every height), and then the inputs of the first few off-map lookups.
-	{
-		static const void *loggedFor = nullptr;
-		static int offMapLogged = 0;
-		// only count a game's lookups once its logic is running and the sync log is on (the map is also read while loading)
-		const Bool logging = TheGameLogic && TheGameLogic->isInGame() && TheCRCFirstFrameToLog >= 0;
-		if (!logging)
-		{
-			// nothing
-		}
-		else if (loggedFor != logicHeightMap)
-		{
-			loggedFor = logicHeightMap;
-			offMapLogged = 0;
-			UnsignedInt h = 2166136261u;
-			const UnsignedByte *d = logicHeightMap->getDataPtr();
-			const Int n = logicHeightMap->getXExtent() * logicHeightMap->getYExtent();
-			for (Int k = 0; k < n; k++)
-				h = (h ^ d[k]) * 16777619u;
-			addCRCDebugLineNoCounter("HeightMap: extent %d x %d, border %d, hash %08X, is client map %d", logicHeightMap->getXExtent(), logicHeightMap->getYExtent(), logicHeightMap->getBorderSizeInline(), h, (int)(logicHeightMap == m_map));
-			// The sync log keeps only the last 64000 lines of a frame, which drops this; engine.log keeps it.
-			fprintf(stderr, "[sync-hm] height map: extent %d x %d, border %d, hash %08X, is client map %d, first bytes %u %u %u %u\n", logicHeightMap->getXExtent(), logicHeightMap->getYExtent(), logicHeightMap->getBorderSizeInline(), h, (int)(logicHeightMap == m_map), d[0], d[1], d[2], d[3]);
-		}
-		if (logging && offMapLogged < 6)
-		{
-			const Real inv = 1.0f / MAP_XY_FACTOR;
-			Real fx2 = x * inv, fy2 = y * inv;
-			Int ix2 = fast_float2long_round(FAST_REAL_FLOOR(fx2)) + logicHeightMap->getBorderSizeInline();
-			Int iy2 = fast_float2long_round(FAST_REAL_FLOOR(fy2)) + logicHeightMap->getBorderSizeInline();
-			if (ix2 > (logicHeightMap->getXExtent()-3) || iy2 > (logicHeightMap->getYExtent()-3) || iy2 < 1 || ix2 < 1)
-			{
-				offMapLogged++;
-				UnsignedInt xb, yb;
-				memcpy(&xb, &x, 4);
-				memcpy(&yb, &y, 4);
-				addCRCDebugLineNoCounter("HeightMap off-map lookup: x %08X y %08X ix %d iy %d", xb, yb, ix2, iy2); // client calls may add lines too, so no counter
-				fprintf(stderr, "[sync-hm] off-map lookup: x %08X y %08X ix %d iy %d clipped byte %u\n", xb, yb, ix2, iy2, (unsigned)logicHeightMap->getDataPtr()[(ix2 < 0 ? 0 : ix2 > logicHeightMap->getXExtent()-1 ? logicHeightMap->getXExtent()-1 : ix2) + (iy2 < 0 ? 0 : iy2 > logicHeightMap->getYExtent()-1 ? logicHeightMap->getYExtent()-1 : iy2) * logicHeightMap->getXExtent()]);
-			}
-		}
-	}
-
 	//	3-----2
 	//  |    /|
 	//  |  /  |
@@ -970,14 +913,7 @@ Real BaseHeightMapRenderObjClass::getHeightMapHeight(Real x, Real y, Coord3D* no
 			normal->y = 0.0f;
 			normal->z = 1.0f;
 		}
-		// Rallypoint: clamp into the *logic* height map, as the rest of this function does. getClipHeight() reads m_map, the
-		// client's copy, which differs with the screen (widescreen terrain draw size), so two players got different heights
-		// here for objects placed off the map, and their games went out of sync at frame 0.
-		Int cx = ix, cy = iy;
-		const Int xMax = xExtent - 1, yMax = logicHeightMap->getYExtent() - 1;
-		if (cx < 0) cx = 0; else if (cx > xMax) cx = xMax;
-		if (cy < 0) cy = 0; else if (cy > yMax) cy = yMax;
-		return logicHeightMap->getDataPtr()[cx + cy*xExtent] * MAP_HEIGHT_SCALE;
+		return getClipHeight(ix, iy) * MAP_HEIGHT_SCALE;
 	}
 
 	const UnsignedByte* data = logicHeightMap->getDataPtr();
@@ -1494,7 +1430,7 @@ RenderObjClass *	 BaseHeightMapRenderObjClass::Clone() const
 //=============================================================================
 void BaseHeightMapRenderObjClass::loadRoadsAndBridges(W3DTerrainLogic *pTerrainLogic, Bool saveGame)
 {
-	if (DX8Wrapper::_Get_D3D_Device8() && (DX8Wrapper::Raw_Test_Cooperative_Level()) != D3D_OK)
+	if (DX8Wrapper::_Get_D3D_Device8() && (DX8Wrapper::_Get_D3D_Device8()->TestCooperativeLevel()) != D3D_OK)
 		return;	//device not ready to render anything
 
 #ifdef DO_ROADS
@@ -1924,7 +1860,6 @@ void BaseHeightMapRenderObjClass::freeScorchBuffers()
 	REF_PTR_RELEASE(m_vertexScorch);
 	REF_PTR_RELEASE(m_indexScorch);
 	REF_PTR_RELEASE(m_scorchTexture);
-	REF_PTR_RELEASE(m_scorchHeightTexture);
 }
 
 //=============================================================================
@@ -1937,19 +1872,6 @@ void BaseHeightMapRenderObjClass::allocateScorchBuffers()
 	m_vertexScorch=NEW_REF(DX8VertexBufferClass,(DX8_FVF_XYZDUV1,MAX_SCORCH_VERTEX,DX8VertexBufferClass::USAGE_DEFAULT));
 	m_indexScorch=NEW_REF(DX8IndexBufferClass,(MAX_SCORCH_INDEX));
 	m_scorchTexture=NEW ScorchTextureClass;
-	// Enhanced renderer: the generated scorch atlas (the engine's assets folder, GEN_ASSETS) comes with a height map, and the marks
-	// are lit as shallow craters. ScorchRelief = no in the launcher or Options.ini turns it off; ScorchReliefStrength scales it.
-	if (VkGfx_NativeActive() && getenv("GEN_ASSETS"))
-	{
-		AsciiString path;
-		path.format("%s/Art/Textures/exscorch01_h.dds", getenv("GEN_ASSETS"));
-		OptionPreferences prefs;
-		AsciiString v;
-		const Bool wanted = !prefs.getGraphicsSetting("ScorchRelief", v) || stricmp(v.str(), "no") != 0;
-		m_scorchRelief = prefs.getGraphicsSetting("ScorchReliefStrength", v) ? (Real)atof(v.str()) : 1.0f;
-		if (wanted && m_scorchRelief > 0.0f && TheFileSystem->doesFileExist(path.str()))
-			m_scorchHeightTexture = NEW TextureClass("EXScorch01_h.tga", "EXScorch01_h.tga", MIP_LEVELS_ALL);
-	}
 	m_scorchesInBuffer = 0; // If we just allocated the buffers, we got no scorches in the buffer.
 	m_curNumScorchVertices=0;
 	m_curNumScorchIndices=0;
@@ -2548,10 +2470,10 @@ void BaseHeightMapRenderObjClass::renderShoreLines(CameraClass *pCamera)
 	DX8Wrapper::Set_Material(vmat);
 	REF_PTR_RELEASE(vmat);
 	DX8Wrapper::Set_Texture(0,m_destAlphaTexture);
-	DX8Wrapper::Set_Transform(GFX_TS_WORLD,Matrix3D(true));
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,Matrix3D(true));
 	//Enabled writes to destination alpha only
-	DX8Wrapper::Set_DX8_Render_State(GFX_RS_COLORWRITEENABLE,GFX_COLORWRITEENABLE_ALPHA);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(0,  GFX_TSS_TEXCOORDINDEX, 0);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_ALPHA);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0,  D3DTSS_TEXCOORDINDEX, 0);
 
 
 	while (j != m_numShoreLineTiles)
@@ -2565,7 +2487,7 @@ void BaseHeightMapRenderObjClass::renderShoreLines(CameraClass *pCamera)
 			DynamicIBAccessClass::WriteLockClass lockib(&ib_access);
 			UnsignedShort *ib=lockib.Get_Index_Array();
 			if (!ib || !vb)
-			{	DX8Wrapper::Set_DX8_Render_State(GFX_RS_COLORWRITEENABLE,GFX_COLORWRITEENABLE_BLUE|GFX_COLORWRITEENABLE_GREEN|GFX_COLORWRITEENABLE_RED);
+			{	DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_BLUE|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_RED);
 				return;
 			}
 
@@ -2673,7 +2595,7 @@ void BaseHeightMapRenderObjClass::renderShoreLines(CameraClass *pCamera)
 	}
 
 	//Disable writes to destination alpha
-	DX8Wrapper::Set_DX8_Render_State(GFX_RS_COLORWRITEENABLE,GFX_COLORWRITEENABLE_BLUE|GFX_COLORWRITEENABLE_GREEN|GFX_COLORWRITEENABLE_RED);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_BLUE|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_RED);
 	ShaderClass::Invalidate();
 }
 
@@ -2732,10 +2654,10 @@ void BaseHeightMapRenderObjClass::renderShoreLinesSorted(CameraClass *pCamera)
 	DX8Wrapper::Set_Material(vmat);
 	REF_PTR_RELEASE(vmat);
 	DX8Wrapper::Set_Texture(0,m_destAlphaTexture);
-	DX8Wrapper::Set_Transform(GFX_TS_WORLD,Matrix3D(true));
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,Matrix3D(true));
 	//Enabled writes to destination alpha only
-	DX8Wrapper::Set_DX8_Render_State(GFX_RS_COLORWRITEENABLE,GFX_COLORWRITEENABLE_ALPHA);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(0,  GFX_TSS_TEXCOORDINDEX, 0);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_ALPHA);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0,  D3DTSS_TEXCOORDINDEX, 0);
 
 	Bool isDone=FALSE;
 	Int lastRenderedTile=0;
@@ -2751,7 +2673,7 @@ void BaseHeightMapRenderObjClass::renderShoreLinesSorted(CameraClass *pCamera)
 			DynamicIBAccessClass::WriteLockClass lockib(&ib_access);
 			UnsignedShort *ib=lockib.Get_Index_Array();
 			if (!ib || !vb)
-			{	DX8Wrapper::Set_DX8_Render_State(GFX_RS_COLORWRITEENABLE,GFX_COLORWRITEENABLE_BLUE|GFX_COLORWRITEENABLE_GREEN|GFX_COLORWRITEENABLE_RED);
+			{	DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_BLUE|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_RED);
 				return;
 			}
 
@@ -3013,7 +2935,7 @@ flushVertexBuffer1:
 	}
 
 	//Disable writes to destination alpha
-	DX8Wrapper::Set_DX8_Render_State(GFX_RS_COLORWRITEENABLE,GFX_COLORWRITEENABLE_BLUE|GFX_COLORWRITEENABLE_GREEN|GFX_COLORWRITEENABLE_RED);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_BLUE|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_RED);
 	ShaderClass::Invalidate();
 }
 
@@ -3033,7 +2955,7 @@ void BaseHeightMapRenderObjClass::renderTrees(CameraClass * camera)
 	if (m_map==nullptr) return;
 	if (Scene==nullptr) return;
 	if (m_treeBuffer) {
-		DX8Wrapper::Set_Transform(GFX_TS_WORLD,Transform);
+		DX8Wrapper::Set_Transform(D3DTS_WORLD,Transform);
 		DX8Wrapper::Set_Material(m_vertexMaterialClass);
 		RTS3DScene *pMyScene = (RTS3DScene *)Scene;
 		RefRenderObjListIterator pDynamicLightsIterator(pMyScene->getDynamicLights());
@@ -3079,6 +3001,5 @@ void BaseHeightMapRenderObjClass::loadPostProcess()
 //=============================================================================
 Bool BaseHeightMapRenderObjClass::useCloud()
 {
-	// the native Vulkan renderer draws its own moving cloud shadows (volumetric clouds) instead of the game's cloud texture
-	return TheGlobalData->m_useCloudMap && TheGlobalData->m_timeOfDay != TIME_OF_DAY_NIGHT && !VkGfx_CloudShadowsReplaceGameClouds();
+	return TheGlobalData->m_useCloudMap && TheGlobalData->m_timeOfDay != TIME_OF_DAY_NIGHT;
 }

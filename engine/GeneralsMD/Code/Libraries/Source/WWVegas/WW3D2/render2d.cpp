@@ -606,8 +606,8 @@ void Render2DClass::Render()
 	Matrix4x4 view,proj;
 	Matrix4x4 identity(true);
 
-	DX8Wrapper::Get_Transform(GFX_TS_VIEW,view);
-	DX8Wrapper::Get_Transform(GFX_TS_PROJECTION,proj);
+	DX8Wrapper::Get_Transform(D3DTS_VIEW,view);
+	DX8Wrapper::Get_Transform(D3DTS_PROJECTION,proj);
 
 	//
 	//	Configure the viewport for entire screen
@@ -615,7 +615,7 @@ void Render2DClass::Render()
 	int width, height, bits;
 	bool windowed;
 	WW3D::Get_Device_Resolution( width, height, bits, windowed );
-	GfxViewport vp = { 0 };
+	D3DVIEWPORT8 vp = { 0 };
 	vp.X			= 0;
 	vp.Y			= 0;
 	vp.Width		= width;
@@ -631,7 +631,7 @@ void Render2DClass::Render()
 
 	DX8Wrapper::Set_World_Identity();
 	DX8Wrapper::Set_View_Identity();
-	DX8Wrapper::Set_Transform(GFX_TS_PROJECTION,identity);
+	DX8Wrapper::Set_Transform(D3DTS_PROJECTION,identity);
 
 	DynamicVBAccessClass vb(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,Vertices.Count());
 	{

@@ -32,7 +32,6 @@
 
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "Common/Geometry.h"
-#include "detmath.h"
 #include "Common/INI.h"
 #include "Common/RandomValue.h"
 #include "Common/Xfer.h"
@@ -181,10 +180,10 @@ void GeometryInfo::calcPitches(const Coord3D& thisPos, const GeometryInfo& that,
 	/** @todo srj -- this could be better, by calcing it for all the corners, not just top-center
 		and bottom-center... oh well */
 	dz = (thatPos.z + that.getMaxHeightAbovePosition()) - thisCenter.z;
-	maxPitch = DetMath::atan2(dz, dxy);
+	maxPitch = atan2(dz, dxy);
 
 	dz = (thatPos.z - that.getMaxHeightBelowPosition()) - thisCenter.z;
-	minPitch = DetMath::atan2(dz, dxy);
+	minPitch = atan2(dz, dxy);
 }
 
 //=============================================================================
@@ -280,8 +279,8 @@ void GeometryInfo::get2DBounds(const Coord3D& geomCenter, Real angle, Region2D& 
 
 		case GEOMETRY_BOX:
 		{
-			Real c = (Real)DetMath::cos(angle);
-			Real s = (Real)DetMath::sin(angle);
+			Real c = (Real)cos(angle);
+			Real s = (Real)sin(angle);
 			Real exc = m_majorRadius*c;
 			Real eyc = m_minorRadius*c;
 			Real exs = m_majorRadius*s;
@@ -377,7 +376,7 @@ Bool GeometryInfo::isPointInFootprint(const Coord3D& geomCenter, const Coord3D& 
 }
 
 //=============================================================================
-void GeometryInfo::makeRandomOffsetWithinFootprint(Coord3D& pt, const RandomValueClass& random) const
+void GeometryInfo::makeRandomOffsetWithinFootprint(Coord3D& pt) const
 {
 	switch(m_type)
 	{
@@ -391,14 +390,14 @@ void GeometryInfo::makeRandomOffsetWithinFootprint(Coord3D& pt, const RandomValu
 			Real distSqr;
 			do
 			{
-				pt.x = RandomValueReal(random, -m_majorRadius, m_majorRadius);
-				pt.y = RandomValueReal(random, -m_majorRadius, m_majorRadius);
+				pt.x = GameLogicRandomValueReal(-m_majorRadius, m_majorRadius);
+				pt.y = GameLogicRandomValueReal(-m_majorRadius, m_majorRadius);
 				pt.z = 0.0f;
 				distSqr = sqr(pt.x) + sqr(pt.y);
 			} while (distSqr > maxDistSqr);
 #else
-			Real radius = RandomValueReal(random, 0.0f, m_boundingCircleRadius);
-			Real angle = RandomValueReal(random, -PI, PI);
+			Real radius = GameLogicRandomValueReal(0.0f, m_boundingCircleRadius);
+			Real angle = GameLogicRandomValueReal(-PI, PI);
 			pt.x = radius * Cos(angle);
 			pt.y = radius * Sin(angle);
 			pt.z = 0.0f;
@@ -408,8 +407,8 @@ void GeometryInfo::makeRandomOffsetWithinFootprint(Coord3D& pt, const RandomValu
 
 		case GEOMETRY_BOX:
 		{
-			pt.x = RandomValueReal(random, -m_majorRadius, m_majorRadius);
-			pt.y = RandomValueReal(random, -m_minorRadius, m_minorRadius);
+			pt.x = GameLogicRandomValueReal(-m_majorRadius, m_majorRadius);
+			pt.y = GameLogicRandomValueReal(-m_minorRadius, m_minorRadius);
 			pt.z = 0.0f;
 			break;
 		}

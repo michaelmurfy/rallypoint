@@ -597,16 +597,12 @@ Short FirewallHelperClass::getSourcePortAllocationDelta() {
 	return m_sourcePortAllocationDelta;
 }
 
-/* static */ AsciiString FirewallHelperClass::getManglerName(Int manglerIndex)
+/* static */ void FirewallHelperClass::getManglerName(Int manglerIndex, Char *nameBuf)
 {
 	AsciiString host;
 	UnsignedShort port;
-	if (TheGameSpyConfig->getManglerLocation(manglerIndex, host, port))
-	{
-		return host;
-	}
-
-	return AsciiString::TheEmptyString;
+	TheGameSpyConfig->getManglerLocation(manglerIndex, host, port);
+	strcpy(nameBuf, host.str());
 }
 
 Bool FirewallHelperClass::detectionBeginUpdate() {

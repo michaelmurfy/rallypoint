@@ -73,6 +73,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # engine/ is the pristine base: every patch must still apply to it (#287 committed a patched tree)
+      - name: engine/ has no patches applied
+        run: if sh patches/apply.sh | grep 'already applied'; then echo "::error::engine/ has patches applied. Commit only patches/*.patch (restore with git checkout engine && git clean -fd engine)."; exit 1; fi
       - run: sh tests/run.sh
 
   # The simulation maths with the Windows compiler and the engine's own floating-point switches, for both engines we

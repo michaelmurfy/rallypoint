@@ -60,41 +60,11 @@ void Win32BIGFileSystem::init() {
 	loadBigFilesFromDirectory("", "*.big");
 
 #if RTS_ZEROHOUR
-	// Weather.ini ships only in Zero Hour's INIZH.big. The working directory is often the engine
-	// folder, so the load above misses it and startup throws while reading Data\INI\Default\Weather.
-	// Do not ask TheFileSystem whether that file exists: a miss is remembered, and the real load
-	// later trusts the memory instead of the archive this is about to open. INIZH.big beside the
-	// executable means those archives are already loaded. GEN_ZH_PATH names the game folder.
-	if (TheLocalFileSystem && !TheLocalFileSystem->doesFileExist("INIZH.big")) {
-		const char* zhPathEnv = ::getenv("GEN_ZH_PATH");
-		if (zhPathEnv && zhPathEnv[0]) {
-			AsciiString zhPath = zhPathEnv;
-			const char last = zhPathEnv[strlen(zhPathEnv) - 1];
-			if (last != '/' && last != '\\')
-				zhPath.concat('/');
-			loadBigFilesFromDirectory(zhPath, "*.big");
-		}
-	}
-#endif
-#if RTS_ZEROHOUR
     // load original Generals assets
     AsciiString installPath;
     GetStringFromGeneralsRegistry("", "InstallPath", installPath );
     //@todo this will need to be ramped up to a crash for release
     DEBUG_ASSERTCRASH(!installPath.isEmpty(), ("Be 1337! Go install Generals!"));
-    // Steam installs do not write the EA registry key, so the launcher names the base game with
-    // GEN_GENERALS_PATH. Honoured on every platform; without it Zero Hour starts without the base
-    // game's data and ends in the "serious error" box.
-    if (installPath.isEmpty()) {
-        const char* envPath = ::getenv("GEN_GENERALS_PATH");
-        if (envPath && *envPath) {
-            installPath = envPath;
-            const char last = envPath[strlen(envPath) - 1];
-            if (last != '/' && last != '\\')
-                installPath.concat('/');
-            DEBUG_LOG(("Generals install path: env GEN_GENERALS_PATH=%s", envPath));
-        }
-    }
 #if defined(__APPLE__)
     // TheSuperHackers @port macOS-port: registry stub doesn't auto-populate the
     // Generals install path, so the engine ends up running with only the ZH BIGs.
@@ -104,6 +74,13 @@ void Win32BIGFileSystem::init() {
     // renders pitch black with only props/units visible. Hunt a sibling
     // "Command and Conquer Generals" directory automatically + honor a
     // GEN_GENERALS_PATH env-var override.
+    if (installPath.isEmpty()) {
+        const char* envPath = ::getenv("GEN_GENERALS_PATH");
+        if (envPath && *envPath) {
+            installPath = envPath;
+            DEBUG_LOG(("Generals install path: env GEN_GENERALS_PATH=%s", envPath));
+        }
+    }
     if (installPath.isEmpty()) {
         // Try a sibling directory of the ZH install (most common layout: both
         // ".../Command and Conquer Generals Zero Hour" and ".../Command and
@@ -184,14 +161,6 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 //		buffer[(4-i)-1] = t;
 //	}
 
-	// Every directory entry takes at least 9 bytes, so a count that cannot fit in the file is a lie.
-	Int realFileSize = fp->size();
-	if (numLittleFiles < 0 || (Int64)numLittleFiles * 9 > (Int64)realFileSize) {
-		DEBUG_CRASH(("Malformed BIG file %s: bad file count", filename));
-		fp->close();
-		return nullptr;
-	}
-
 	// seek to the beginning of the directory listing.
 	fp->seek(0x10, File::START);
 	// read in each directory listing.
@@ -213,26 +182,11 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 		fileInfo->m_size = filesize;
 
 		// read in the path name of the file.
-		// Rallypoint: a mod's archive is not trusted. The name must end inside the buffer and the file, and the
-		// entry must lie inside the archive, or the archive is refused (it used to overrun the buffer or loop on a short file).
 		Int pathIndex = -1;
 		do {
 			++pathIndex;
-			if (pathIndex >= (Int)sizeof(buffer) || fp->read(buffer + pathIndex, 1) != 1) {
-				DEBUG_CRASH(("Malformed BIG file %s: bad entry name", filename));
-				delete fileInfo;
-				delete archiveFile;
-				fp->close();
-				return nullptr;
-			}
+			fp->read(buffer + pathIndex, 1);
 		} while (buffer[pathIndex] != 0);
-		if (filesize < 0 || fileOffset < 0 || (Int64)fileOffset + (Int64)filesize > (Int64)realFileSize) {
-			DEBUG_CRASH(("Malformed BIG file %s: entry outside the archive", filename));
-			delete fileInfo;
-			delete archiveFile;
-			fp->close();
-			return nullptr;
-		}
 
 		Int filenameIndex = pathIndex;
 		while ((filenameIndex >= 0) && (buffer[filenameIndex] != '\\') && (buffer[filenameIndex] != '/')) {

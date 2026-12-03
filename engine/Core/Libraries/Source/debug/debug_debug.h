@@ -586,9 +586,9 @@ DLOG( "My HResult is: " << Debug::HResult(SomeHRESULTValue) << "\n" );
   */
 #ifdef _WIN32
   Debug& operator<<(unsigned __int64 val);
-#elif !defined(__linux__)
+#else
   // __int64 is a typedef (not a keyword) on non-MSVC, so "unsigned __int64" is
-  // not valid syntax. On Linux uint64_t is unsigned long, already declared above.
+  // not valid syntax; use the unsigned 64-bit compat typedef instead.
   Debug& operator<<(UNSIGNED_INT64_COMPAT val);
 #endif
 

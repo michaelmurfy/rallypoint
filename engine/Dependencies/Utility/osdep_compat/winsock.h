@@ -23,9 +23,7 @@ typedef int SOCKET;
 
 // Winsock startup/shutdown are no-ops on POSIX.
 typedef struct WSAData { unsigned short wVersion; char szDescription[257]; } WSADATA, *LPWSADATA;
-// Report the version asked for: callers (Transport::init) reject the socket layer if wVersion is not 2.2,
-// and an untouched WSADATA read as garbage, so the LAN lobby failed with "Failed trying to communicate with the network".
-inline int  WSAStartup(unsigned short ver, LPWSADATA data) { if (data) { data->wVersion = ver; data->szDescription[0] = 0; } return 0; }
+inline int  WSAStartup(unsigned short, LPWSADATA) { return 0; }
 inline int  WSACleanup() { return 0; }
 inline int  WSAGetLastError() { return errno; }
 inline int  closesocket(SOCKET s) { return ::close(s); }
@@ -175,7 +173,7 @@ inline int  closesocket(SOCKET s) { return ::close(s); }
 #define WSAEREMOTE      EREMOTE
 #endif
 #ifndef WSAEPROCLIM
-#define WSAEPROCLIM     (WSABASEERR + 67)
+#define WSAEPROCLIM     EPROCLIM
 #endif
 // No POSIX equivalent for "graceful shutdown in progress"; use the Win32 value.
 #ifndef WSAEDISCON

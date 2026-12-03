@@ -44,7 +44,7 @@
 
 class DX8Wrapper;
 class SortingRendererClass;
-#include "gfx_d3d8_map.h"
+struct IDirect3DIndexBuffer8;
 class DX8IndexBufferClass;
 class SortingIndexBufferClass;
 
@@ -119,8 +119,6 @@ class DynamicIBAccessClass
 	void Allocate_DX8_Dynamic_Buffer();
 
 public:
-	enum { MAX_INDEX_COUNT = 0xffff }; ///< index_count is an unsigned short
-
 	DynamicIBAccessClass(unsigned short type, unsigned short index_count);
 	~DynamicIBAccessClass();
 
@@ -173,10 +171,10 @@ public:
 	void Copy(unsigned int* indices,unsigned start_index,unsigned index_count);
 	void Copy(unsigned short* indices,unsigned start_index,unsigned index_count);
 
-	GfxIndexBuffer* Get_DX8_Index_Buffer()	{ return index_buffer; }
+	IDirect3DIndexBuffer8* Get_DX8_Index_Buffer()	{ return index_buffer; }
 
 private:
-	GfxIndexBuffer*	index_buffer;		// actual dx8 index buffer
+	IDirect3DIndexBuffer8*	index_buffer;		// actual dx8 index buffer
 };
 
 

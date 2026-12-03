@@ -69,7 +69,6 @@
 #include "GameClient/GameText.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/InGameUI.h"
-#include "GameNetwork/RelayWire.h"
 #include "GameClient/LoadScreen.h"
 #include "GameClient/MapUtil.h"
 #include "GameClient/Mouse.h"
@@ -118,9 +117,6 @@ struct QuitGameException {};
 
 DECLARE_PERF_TIMER(SleepyMaintenance)
 
-#include <cfloat>
-#include "detmath.h"
-#include <cmath>
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
 // If defined, the game times various units.
 #ifdef DO_UNIT_TIMINGS
@@ -214,14 +210,9 @@ void setFPMode()
 	UnsignedInt newVal = curVal;
 	newVal = (newVal & ~_MCW_RC) | (_RC_NEAR & _MCW_RC);
 	//newVal = (newVal & ~_MCW_RC) | (_RC_CHOP & _MCW_RC);
-#if defined(_WIN64)
-	// x64 floats are computed by SSE, which has no precision control (the 24-bit mode only exists for the x87 unit).
-	_controlfp(newVal, _MCW_RC);
-#else
 	newVal = (newVal & ~_MCW_PC) | (_PC_24   & _MCW_PC);
 
 	_controlfp(newVal, _MCW_PC | _MCW_RC);
-#endif
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -298,10 +289,6 @@ GameLogic::GameLogic()
 	m_loadingSave = FALSE;
 	m_clearingGameData = FALSE;
 	m_quitToDesktopAfterMatch = FALSE;
-
-#if RTS_GENERALS && defined(_MSC_VER) && _MSC_VER < 1300
-	m_onUnitProducedZeroInit = false;
-#endif
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1144,92 +1131,8 @@ void GameLogic::setGameMode( GameMode mode )
 /** Entry point for starting a new game, the engine is already in clean state at this
 	* point and ready to load up with all the data */
 // ------------------------------------------------------------------------------------------------
-
-// Rallypoint: one sync-log line per map object, with what went in (map z, ground height) and what came out (position and
-// the whole matrix), so two machines' logs name the object and the step where they part.
-static void logMapObjectPlaced(const MapObject *m, const Object *obj, const Coord3D *pos, Real angle)
-{
-	UnsignedInt mz, px, py, pz, an;
-	Real mapZ = m->getLocation()->z;
-	memcpy(&mz, &mapZ, 4); memcpy(&px, &pos->x, 4); memcpy(&py, &pos->y, 4); memcpy(&pz, &pos->z, 4); memcpy(&an, &angle, 4);
-	if (obj)
-	{
-		UnsignedInt t[12];
-		memcpy(t, obj->getTransformMatrix(), sizeof(t));
-		addCRCDebugLine("MapObject %s id %d: map z %08X, pos %08X %08X %08X, angle %08X, matrix %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X",
-			m->getName().str(), (int)obj->getID(), mz, px, py, pz, an, t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11]);
-	}
-	else
-		addCRCDebugLine("MapObject %s (prop): map z %08X, pos %08X %08X %08X, angle %08X", m->getName().str(), mz, px, py, pz, an);
-}
-
-// Rallypoint: what this machine's floating point does, so two machines' logs can be compared without a debugger.
-// The probes go through volatiles so the compiler cannot fold them.
-static void logFloatEnvironment()
-{
-	static Bool done = FALSE;
-	if (done)
-		return;
-	done = TRUE;
-	volatile float a = 1.1f, b = 3.7f, c = -4.07f, big = 16777217.0f, ang = 0.7f;
-	float fused = a * b + c;
-	float root = (float)sqrt((double)(a * b));
-	float big1 = big + 1.0f;
-	float s = (float)Sin(ang), co = (float)Cos(ang);
-	float ls = sinf(ang), lc = cosf(ang);
-	UnsignedInt v[7];
-	memcpy(&v[0], &fused, 4); memcpy(&v[1], &root, 4); memcpy(&v[2], &big1, 4);
-	memcpy(&v[3], &s, 4); memcpy(&v[4], &co, 4); memcpy(&v[5], &ls, 4); memcpy(&v[6], &lc, 4);
-#if defined(_MSC_VER)
-	const char *compiler = "msvc";
-	int compilerVersion = (int)_MSC_VER;
-#elif defined(__clang__)
-	const char *compiler = "clang";
-	int compilerVersion = (int)__clang_major__;
-#else
-	const char *compiler = "other";
-	int compilerVersion = 0;
-#endif
-#ifdef FLT_EVAL_METHOD
-	int evalMethod = (int)FLT_EVAL_METHOD;
-#else
-	int evalMethod = -1;
-#endif
-	fprintf(stderr, "[env] compiler %s %d, FLT_EVAL_METHOD %d, sizeof(long) %d, sizeof(void*) %d, sizeof(wchar_t) %d\n", compiler, compilerVersion, evalMethod, (int)sizeof(long), (int)sizeof(void*), (int)sizeof(wchar_t));
-	fprintf(stderr, "[env] float probes: a*b+c %08X, sqrt %08X, 2^24+1+1 %08X, Sin(0.7) %08X, Cos(0.7) %08X, libm sinf %08X, libm cosf %08X\n", v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
-	// The two angles of the first cross-platform comparison where Windows and macOS stored a different last bit in a
-	// tree's rotation: what our Sin/Cos, the double behind them and this platform's own sinf/cosf return for each.
-	const UnsignedInt angleBits[2] = { 0x3F490FDBu, 0xC028AB2Bu };
-	for (int i = 0; i < 2; i++)
-	{
-		float ang2;
-		memcpy(&ang2, &angleBits[i], 4);
-		float ours[2] = { (float)Sin(ang2), (float)Cos(ang2) }, crt[2] = { sinf(ang2), cosf(ang2) };
-		double ds = DetMath::sin((double)ang2), dc = DetMath::cos((double)ang2);
-		UnsignedInt o0, o1, c0, c1;
-		unsigned long long d0, d1;
-		memcpy(&o0, &ours[0], 4); memcpy(&o1, &ours[1], 4); memcpy(&c0, &crt[0], 4); memcpy(&c1, &crt[1], 4);
-		memcpy(&d0, &ds, 8); memcpy(&d1, &dc, 8);
-		fprintf(stderr, "[env] angle %08X: Sin %08X Cos %08X, DetMath double sin %016llX cos %016llX, libm sinf %08X cosf %08X\n", angleBits[i], o0, o1, d0, d1, c0, c1);
-	}
-	{
-		// Double arithmetic as the game runs it: 1/3 should be 3FD5555555555555 and (1/3)*3 exactly 1. At x87 24-bit
-		// precision they are single precision values.
-		volatile double d1 = 1.0, d3 = 3.0, dp = 0.1;
-		double third = d1 / d3, back = third * d3, tenth = dp * dp;
-		unsigned long long b0, b1, b2;
-		memcpy(&b0, &third, 8); memcpy(&b1, &back, 8); memcpy(&b2, &tenth, 8);
-#if defined(_MSC_VER) && defined(_M_IX86)
-		fprintf(stderr, "[env] x87 control word %08X, _M_IX86_FP %d\n", (unsigned)_controlfp(0, 0), (int)_M_IX86_FP);
-#endif
-		fprintf(stderr, "[env] double probes: 1/3 %016llX, (1/3)*3 %016llX, 0.1*0.1 %016llX (should be 3FD5555555555555, 3FF0000000000000, 3F847AE147AE147C)\n", b0, b1, b2);
-	}
-	fflush(stderr);
-}
-
 void GameLogic::startNewGame( Bool loadingSaveGame )
 {
-	logFloatEnvironment();
 	try
 	{
 		tryStartNewGame(loadingSaveGame);
@@ -2021,7 +1924,6 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 				}
 			}
 			if (isProp || (isFluff && forceFluffToProp)) {
-				logMapObjectPlaced(pMapObj, nullptr, &pos, angle);
 				TheTerrainVisual->addProp(thingTemplate, &pos, angle);
 				continue;
 			}
@@ -2044,7 +1946,6 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 				}
 				obj->setOrientation(angle);
 				obj->setPosition( &pos );
-				logMapObjectPlaced(pMapObj, obj, &pos, angle);
 
 				// Do this after positioning the object, because we may place objects in response to keys
 				// in the map object properties.
@@ -2693,26 +2594,14 @@ void GameLogic::processDestroyList()
 		UpdateModulePtr sleepyUpdatesForThisObject[MAX_SUO];
 		Int numSUO = 0;
 
-		// Rallypoint: this walked the whole list of update modules (every module of every object) for each object that is
-		// destroyed, which in a game that destroys dozens of objects a frame among thousands was a seventh of the simulation's
-		// time. The object's own modules are the only ones that can be in the list (sendObjectCreated puts them there), so
-		// ask those, and put them in the order the walk found them (by place in the list), so the modules are removed in
-		// the same order and the list ends up exactly as before.
-		for (BehaviorModule** b = currentObject->getBehaviorModules(); b && *b; ++b)
+		for (std::vector<UpdateModulePtr>::iterator it2 = m_sleepyUpdates.begin(); it2 != m_sleepyUpdates.end(); ++it2)
 		{
-#ifdef DIRECT_UPDATEMODULE_ACCESS
-			UpdateModulePtr u = (UpdateModulePtr)((*b)->getUpdate());
-#else
-			UpdateModulePtr u = (*b)->getUpdate();
-#endif
-			if (u && u->friend_getIndexInLogic() >= 0 && numSUO < MAX_SUO)
+			UpdateModulePtr u = *it2;
+			if (u->friend_getObject() == currentObject && numSUO < MAX_SUO)
 			{
-				DEBUG_ASSERTCRASH(u->friend_getObject() == currentObject, ("update module of another object"));
 				sleepyUpdatesForThisObject[numSUO++] = u;
 			}
 		}
-		std::sort(sleepyUpdatesForThisObject, sleepyUpdatesForThisObject + numSUO,
-			[](UpdateModulePtr x, UpdateModulePtr y) { return x->friend_getIndexInLogic() < y->friend_getIndexInLogic(); });
 
 		for (--numSUO; numSUO >= 0; --numSUO)
 		{
@@ -2778,26 +2667,15 @@ void GameLogic::processCommandList( CommandList *list )
 			}
 			else
 			{
-				Bool hasReferenceCRC = FALSE;
-				UnsignedInt referenceCRC = 0;
-
-				for (CachedCRCMap::const_iterator it = m_cachedCRCs.begin(); it != m_cachedCRCs.end(); ++it)
+				//DEBUG_LOG(("Comparing %d CRCs on frame %d", m_cachedCRCs.size(), m_frame));
+				std::map<Int, UnsignedInt>::const_iterator crcIt = m_cachedCRCs.begin();
+				Int validatorCRC = crcIt->second;
+				//DEBUG_LOG(("Validator CRC from player %d is %8.8X", crcIt->first, validatorCRC));
+				while (++crcIt != m_cachedCRCs.end())
 				{
-					// TheSuperHackers @bugfix Caball009 14/06/2026 Check if player is still connected,
-					// to avoid spurious mismatches at low CRC intervals, e.g. every frame.
-					if (!TheNetwork->isPlayerConnected(it->first))
-						continue;
-
-					const UnsignedInt crc = it->second;
-
-					if (!hasReferenceCRC)
-					{
-						hasReferenceCRC = TRUE;
-						referenceCRC = crc;
-						continue;
-					}
-
-					if (referenceCRC != crc)
+					Int validatedCRC = crcIt->second;
+					//DEBUG_LOG(("CRC to validate is from player %d: %8.8X", crcIt->first, validatedCRC));
+					if (validatorCRC != validatedCRC)
 					{
 						DEBUG_CRASH(("CRC mismatch!"));
 						sawCRCMismatch = TRUE;
@@ -2810,7 +2688,7 @@ void GameLogic::processCommandList( CommandList *list )
 		{
 #ifdef DEBUG_LOGGING
 			DEBUG_LOG(("CRC Mismatch - saw %d CRCs from %d players", m_cachedCRCs.size(), numPlayers));
-			for (CachedCRCMap::const_iterator crcIt = m_cachedCRCs.begin(); crcIt != m_cachedCRCs.end(); ++crcIt)
+			for (std::map<Int, UnsignedInt>::const_iterator crcIt = m_cachedCRCs.begin(); crcIt != m_cachedCRCs.end(); ++crcIt)
 			{
 				Player *player = ThePlayerList->getNthPlayer(crcIt->first);
 				DEBUG_LOG(("CRC from player %d (%ls) = %X", crcIt->first,
@@ -3800,60 +3678,6 @@ extern __int64 Total_Load_3D_Assets;
 // ------------------------------------------------------------------------------------------------
 /** Update all objects in the world by invoking their update() methods. */
 // ------------------------------------------------------------------------------------------------
-// Rallypoint: the relay compared every player's simulation checksum and they were not all equal. Say so in the game, naming
-// the players (the relay identifies them by their virtual address, which is also the game's slot address).
-static void reportRelayDesync(const RelayWire::Desync &d)
-{
-	// The Windows release build does not define DEBUG_LOGGING, so DEBUG_LOG never reaches engine.log.
-	// Flush the frame that just diverged before the game stops on the mismatch.
-#ifdef DEBUG_CRC
-	flushCRCDebugPerFrame();
-#endif
-	UnicodeString who;
-	for (int i = 0; i < d.count; ++i)
-	{
-		DEBUG_LOG(("Relay sync check, frame %u: %u.%u.%u.%u has checksum %8.8X%s", d.frame, (d.vip[i] >> 24) & 255, (d.vip[i] >> 16) & 255, (d.vip[i] >> 8) & 255, d.vip[i] & 255, d.crc[i], d.odd[i] ? " (differs from the majority)" : ""));
-		fprintf(stderr, "[sync] frame %u: %u.%u.%u.%u checksum %08X%s\n", d.frame, (d.vip[i] >> 24) & 255, (d.vip[i] >> 16) & 255, (d.vip[i] >> 8) & 255, d.vip[i] & 255, d.crc[i], d.odd[i] ? " (differs)" : "");
-		fflush(stderr);
-		if (d.certain && !d.odd[i])
-			continue;
-		UnicodeString name = L"?";
-		if (TheGameInfo)
-		{
-			for (Int s = 0; s < MAX_SLOTS; ++s)
-			{
-				const GameSlot *slot = TheGameInfo->getConstSlot(s);
-				if (slot && slot->isHuman() && slot->getIP() == d.vip[i])
-				{
-					name = slot->getName();
-					break;
-				}
-			}
-		}
-		if (!who.isEmpty())
-			who.concat(L", ");
-		who.concat(name);
-	}
-	// The host's game is the master: everyone else is measured against it.
-	const uint32_t me = RelayWire::config().vip;
-	Bool iAmOdd = FALSE;
-	for (int i = 0; i < d.count; ++i)
-		if (d.vip[i] == me && d.odd[i])
-			iAmOdd = TRUE;
-	UnicodeString msg;
-	if (d.certain && d.host && d.host == me)
-		msg.format(L"Rallypoint: out of sync with you (the host) at frame %u: %ls.", d.frame, who.str());
-	else if (d.certain && d.host && iAmOdd)
-		msg.format(L"Rallypoint: your game went out of sync with the host at frame %u.", d.frame);
-	else if (d.certain && d.host)
-		msg.format(L"Rallypoint: out of sync with the host at frame %u: %ls.", d.frame, who.str());
-	else if (d.certain)
-		msg.format(L"Rallypoint: the game went out of sync at frame %u. Out of step with the others: %ls.", d.frame, who.str());
-	else
-		msg.format(L"Rallypoint: the game went out of sync at frame %u. The server cannot tell who is right (%ls).", d.frame, who.str());
-	TheInGameUI->messageNoFormat(msg);
-}
-
 void GameLogic::update()
 {
 	USE_PERF_TIMER(GameLogic_update)
@@ -3904,12 +3728,6 @@ void GameLogic::update()
 	UnsignedInt now = getFrame();
 	TheGameClient->setFrame(now);
 
-	{
-		RelayWire::Desync desync;
-		if (RelayWire_TakeDesync(desync))
-			reportRelayDesync(desync);
-	}
-
 	PROFILER_PLOT("LogicFrame", static_cast<int64_t>(now));
 
 	// update (execute) scripts
@@ -3927,18 +3745,7 @@ void GameLogic::update()
 	// would be getting the CRC anyway, so replays can get the CRCs from the exact instant in time as the original.
 	Bool isMPGameOrReplay = (TheRecorder && TheRecorder->isMultiplayer() && getGameMode() != GAME_SHELL && getGameMode() != GAME_NONE);
 	Bool isSoloGameOrReplay = (TheRecorder && !TheRecorder->isMultiplayer() && getGameMode() != GAME_SHELL && getGameMode() != GAME_NONE);
-	// Rallypoint: sync logs ask for a checksum every 10 frames, but only the first 300 frames are written out. Taking one
-	// every 10 frames for the rest of the game costs a pass over every object ten times as often, which is felt as a
-	// stutter. After frame 300 the normal interval applies. It depends only on the frame, so every player agrees.
-	// TheGameInfo only exists in a multiplayer game or replay: the menu's background scene and skirmish run this too.
-	Bool generateForMP = FALSE;
-	if (isMPGameOrReplay)
-	{
-		Int crcInterval = TheGameInfo->getCRCInterval();
-		if (crcInterval < 100 && m_frame > 300)
-			crcInterval = 100;
-		generateForMP = (m_frame % crcInterval) == 0;
-	}
+	Bool generateForMP = (isMPGameOrReplay && (m_frame % TheGameInfo->getCRCInterval()) == 0);
 #ifdef DEBUG_CRC
 	Bool generateForSolo = isSoloGameOrReplay && ((m_frame && (m_frame%100 == 0)) ||
 		(getFrame() >= TheCRCFirstFrameToLog && getFrame() < TheCRCLastFrameToLog && ((m_frame % REPLAY_CRC_INTERVAL) == 0)));
@@ -3949,7 +3756,6 @@ void GameLogic::update()
 	if (generateForSolo || generateForMP)
 	{
 		m_CRC = getCRC( CRC_RECALC );
-		RelayWire_NoteCrc(m_frame, m_CRC);
 		bool isPlayback = (TheRecorder && TheRecorder->isPlaybackMode());
 
 		GameMessage *msg = newInstance(GameMessage)(GameMessage::MSG_LOGIC_CRC);
@@ -4380,11 +4186,6 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	if (isInGameLogicUpdate())
 	{
 		CRCGEN_LOG(("CRC after objects for frame %d is 0x%8.8X", m_frame, xferCRC->getCRC()));
-		if (TheTerrainVisual)
-		{
-			// Rallypoint: a height map that changed between machines shows here, not only in an object's transform.
-			CRCGEN_LOG(("Logic height map hash for frame %d is 0x%8.8X", m_frame, TheTerrainVisual->getLogicHeightHash()));
-		}
 	}
 
 	if (isInGameLogicUpdate())

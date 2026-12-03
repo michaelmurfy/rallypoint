@@ -215,11 +215,7 @@ class ScriptEngine : public SubsystemInterface,
 {
 
 public:
-	// 255 real slots (index 0 is unused). Script-heavy custom maps, such as the
-	// survival maps, define more counters than that and the next one was dropped;
-	// drawing its timer then read a null pointer. Saves store the used count, so
-	// a larger table still loads an old save.
-	enum {MAX_COUNTERS=1024, MAX_FLAGS=256, MAX_ATTACK_PRIORITIES=256};
+	enum {MAX_COUNTERS=256, MAX_FLAGS=256, MAX_ATTACK_PRIORITIES=256};
 	enum TFade {FADE_NONE, FADE_SUBTRACT, FADE_ADD, FADE_SATURATE, FADE_MULTIPLY};
 	ScriptEngine();
 	virtual ~ScriptEngine() override;
