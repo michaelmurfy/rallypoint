@@ -1,26 +1,17 @@
+## Rallypoint 1.1.0-beta.1
+
+**A crash fix, smoother Red Alert 2 bridges, and a trace to hunt down a Mac and Linux desync.** A beta: switch on Settings > Updates > Get beta releases to get it.
+
+- **No more crash firing from inside a building.** A unit whose container had gone (sold, destroyed or swapped without letting it out properly) crashed the game the moment it fired. It now fires from where it stands.
+- **Red Alert 2: high bridges drive properly.** Units no longer dip into the water and pop back up at each end of a high bridge, and they cross the deck at road speed instead of half speed. This changes play, so everyone in a Red Alert 2 game needs this build.
+- **Desync hunting.** Two players with the same game seed sometimes part ways before the first frame. `engine.log` now lists every random draw while a game sets up (`[rng]` lines), so comparing two players' logs shows exactly where they split. If you hit an out-of-sync game, please send the debug logs from both sides (Settings > Multiplayer sync logs > Download debug logs).
+- **Relay handshake fix.** The encryption library behind the relay had a flaw that let anyone knock a connection over before signing in (RUSTSEC-2026-0626). Updated, along with a related curve library. **Running your own relay? Update it** (`rallypoint update`).
+- **Under the hood.** Dependency updates for the launcher, the relay's container image and the build.
+
 ## Rallypoint 1.0.7
 
-**Red Alert 2 skirmishes, rebuilt.** The setup dialog now matches the Generals map viewer: a full-size map picture with the start positions on it (click one to give it to the selected player), arrows to step through the maps, and hover previews in the map list.
-
-- **Stronger computer players.** Stronger AI no longer just builds faster: boosted opponents take extra supplies, rebuild sooner, and attack with less in the bank, so each level plays differently.
-- **Spy plane flies straight.** The overfly used to circle its target instead of covering the area; it now flies a straight corridor like retail.
-- **Minimap you can read.** Hovering the radar with a selection shows the move cursor, and the terrain no longer has black speckles.
-- **Ships sail to shore.** Water orders near land no longer die outright: ships sail to the nearest reachable shore. Terror Drones animate while moving.
+Red Alert 2 skirmish setup now matches the Generals map viewer (full-size map, click a start position, hover previews), Stronger AI levels take extra supplies and rebuild sooner, the spy plane flies a straight corridor, the minimap lost its black speckles, and ships sail to the nearest shore.
 
 ## Rallypoint 1.0.6
 
-**Shadows are softer.** On Linux and Windows 64-bit with the Enhanced renderer, neither a thick cloud nor a low sun turns the ground nearly black.
-
-- **Softer by default.** The shadow keeps most of the light, so a cloud reads as shade, not a hole.
-- **Your call.** Settings > Graphics > Enhanced effects has a new **Cloud shadow strength**: subtle, normal or strong.
-- **Gentler sun shadows.** The random sun now stays higher and its shadows are a little lighter, so buildings no longer throw long dark stripes over an ultra wide screen.
-- **Linux debug bundle is a real zip.** It was a plain tar with a .zip name that nothing could open. It needs the `zip` package, which the installers now ask for.
-- **Red Alert 2: see enemy health.** Hovering an enemy building now shows its health bar, like hovering an enemy unit already did.
-
-## Rallypoint 1.0.5
-
-Linux no longer dies at start on GNOME with Wayland: the game ignores a refused keyboard-focus request instead of quitting, fullscreen goes to your primary monitor, and a game that dies at start shows the end of its log instead of vanishing.
-
-## Rallypoint 1.0.4
-
-Linux plays a lot better: one monitor by default (tick Span all monitors in Settings > Graphics for surround), the game's own mouse cursors, a keyboard that keeps up when you switch windows, double-click select and a tidier setup wizard.
+Enhanced renderer shadows are softer on Linux and Windows 64-bit, with a new Cloud shadow strength setting. The Linux debug bundle is a real zip, and Red Alert 2 shows enemy building health on hover.
