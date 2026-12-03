@@ -1,0 +1,48 @@
+Guard firing while contained by something with no contain module: calcProjectileLaunchPosition called isEnclosingContainerFor (pure virtual) on the container's ContainModuleInterface without checking it, so a stale containedBy (container sold, destroyed or replaced without ejecting properly) segfaulted reading the vtable at 0x0 (2026-12-03 Mac report, SIGSEGV firing a dumb projectile). Treat that as not enclosed instead, with a DEBUG_LOG breadcrumb. Same guard in Object::onContainedBy, which had the identical unguarded call. Only affects games that would otherwise have crashed, so no simulation id change.
+
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/Weapon.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/Weapon.cpp
+@@ -3017,11 +3017,16 @@
+ 	Coord3D& worldPos
+ )
+ {
+-	if( launcher->getContainedBy() )
++	const Object* containedBy = launcher->getContainedBy();
++	if( containedBy )
+ 	{
+ 		// If we are in an enclosing container, our launch position is our actual position.  Yes, I am putting
+ 		// a minor case and an oft used function, but the major case is huge and full of math.
+-		if(launcher->getContainedBy()->getContain()->isEnclosingContainerFor(launcher))
++		// Rallypoint: the container can lack a contain module (stale containedBy, e.g. after the container
++		// was sold, destroyed or replaced without ejecting properly); calling the virtual on null crashed
++		// with SIGSEGV firing a dumb projectile (2026-12-03 Mac report). Treat that as not enclosed.
++		ContainModuleInterface* contain = containedBy->getContain();
++		if( contain && contain->isEnclosingContainerFor(launcher) )
+ 		{
+ 			worldTransform = *launcher->getTransformMatrix();
+ 			Vector3 tmp = worldTransform.Get_Translation();
+@@ -3030,6 +3035,10 @@
+ 			worldPos.z = tmp.Z;
+ 			return;
+ 		}
++		else if( !contain )
++		{
++			DEBUG_LOG(("calcProjectileLaunchPosition: launcher is contained by something with no contain module"));
++		}
+ 	}
+ 
+ 	Real turretAngle = 0.0f;
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/Object.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/Object.cpp
+@@ -687,7 +687,10 @@
+ void Object::onContainedBy( Object *containedBy )
+ {
+ 	setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_UNSELECTABLE ) );
+-	if (containedBy && containedBy->getContain()->isEnclosingContainerFor(this))
++	// Rallypoint: same guard as calcProjectileLaunchPosition (a stale containedBy can point at an
++	// object with no contain module, and the virtual call on null segfaults).
++	ContainModuleInterface *contain = containedBy ? containedBy->getContain() : nullptr;
++	if (containedBy && contain && contain->isEnclosingContainerFor(this))
+ 		setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_MASKED ) );
+ 	else
+ 		clearStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_MASKED ) );
