@@ -26,7 +26,7 @@ class FrameRateLimit
 public:
 	FrameRateLimit();
 
-	Real wait(UnsignedInt maxFps);
+	Real wait(UnsignedInt maxFps, Real maxWaitSeconds = -1.0f); ///< Rallypoint: maxWaitSeconds >= 0 ends the wait that long from now at the latest.
 
 private:
 	Int64 m_freq;

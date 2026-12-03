@@ -1744,6 +1744,22 @@ void ScriptActions::doTeamFollowSkirmishApproachPath(const AsciiString& teamName
 		return;
 	}
 
+	// Rallypoint: the closest waypoint is often one the team is already past, so an attack began by walking back
+	// towards its own base before turning round. If the team is on the far side of that waypoint (seen along the
+	// path) it starts at the next one. One step only, and not where the path forks.
+	if (way->getNumLinks() == 1) {
+		Waypoint *next = way->getLink(0);
+		if (next && next != way) {
+			const Coord3D *w = way->getLocation();
+			const Coord3D *n = next->getLocation();
+			if ((pos.x - w->x) * (n->x - w->x) + (pos.y - w->y) * (n->y - w->y) > 0.0f) {
+				fprintf(stderr, "[waypoint] frame %u team %s at %.0f,%.0f joins %s at %.0f,%.0f, not the one behind it at %.0f,%.0f\n",
+					TheGameLogic->getFrame(), teamName.str(), pos.x, pos.y, pathLabel.str(), n->x, n->y, w->x, w->y);
+				way = next;
+			}
+		}
+	}
+
 	Player *aiPlayer = TheScriptEngine->getCurrentPlayer();
 	if (aiPlayer && firstUnit) {
 		aiPlayer->checkBridges(firstUnit, way);

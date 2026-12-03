@@ -30,6 +30,7 @@
 #include "PreRTS.h"
 
 #include <math.h>
+#include "detmath.h"
 #include <limits.h>
 
 #include "Lib/BaseType.h"
@@ -48,27 +49,27 @@
 
 Real Sin(Real x)
 {
-	return sinf(x);
+	return DetMath::sinf(x);
 }
 
 Real Cos(Real x)
 {
-	return cosf(x);
+	return DetMath::cosf(x);
 }
 
 Real Tan(Real x)
 {
-	return tanf(x);
+	return DetMath::tanf(x);
 }
 
 Real ACos(Real x)
 {
-	return acosf(x);
+	return DetMath::acosf(x);
 }
 
 Real ASin(Real x)
 {
-	return asinf(x);
+	return DetMath::asinf(x);
 }
 
 #ifdef REGENERATE_TRIG_TABLES
@@ -89,7 +90,7 @@ void initTrig()
 	fprintf(fp, "static Int sinLookup[TRIG_RES] = {\n");
 	for( i=0; i<TRIG_RES; i++ ) {
 		angle = TWOPI * i / (Real)TRIG_RES;
-		sinLookup[i] = (Int)(sin(angle) * INT_ONE);
+		sinLookup[i] = (Int)(DetMath::sin(angle) * INT_ONE);
 
 		if (i == 0)
 		{
@@ -112,7 +113,7 @@ void initTrig()
 	for( i=0; i<2*INT_ONE; i++ ) {
 		r = (Real)i / (Real)INT_ONE - 1.0f;
 
-		arcCosLookup[i] = (Int)(acos( (double)r ) * INT_TWOPI / TWOPI );
+		arcCosLookup[i] = (Int)(DetMath::acos( (double)r ) * INT_TWOPI / TWOPI );
 
 		if (i == 0)
 		{

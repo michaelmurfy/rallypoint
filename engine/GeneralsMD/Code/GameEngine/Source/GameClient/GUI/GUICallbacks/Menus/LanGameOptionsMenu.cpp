@@ -203,14 +203,19 @@ static void playerTooltip(GameWindow *window,
 	if (idx == -1)
 		return;
 
-	LANGameSlot *slot = TheLAN->GetMyGame()->getLANSlot(i);
+	// TheSuperHackers @bugfix Okladnoj 17/10/2026 Check that the game still exists as it is deleted while the setup screen fades out after the host left.
+	LANGameInfo *myGame = TheLAN->GetMyGame();
+	if (!myGame)
+		return;
+
+	LANGameSlot *slot = myGame->getLANSlot(i);
 	if (!slot)
 		return;
 
 	LANPlayer *player = slot->getUser();
 	if (!player)
 	{
-		DEBUG_ASSERTCRASH(TheLAN->GetMyGame()->getIP(i) == 0, ("No player info in listbox!"));
+		DEBUG_ASSERTCRASH(myGame->getIP(i) == 0, ("No player info in listbox!"));
 		TheMouse->setCursorTooltip( UnicodeString::TheEmptyString );
 		return;
 	}
@@ -603,7 +608,10 @@ static void handleStartingCashSelection()
 {
   LANGameInfo *myGame = TheLAN->GetMyGame();
 
-  if (myGame)
+  // Rallypoint: only the host's choice is the game's starting cash. A guest's drop-down is set from the host's options
+  // (and, on joining, from the guest's own saved value); letting that selection write the guest's copy gave a guest
+  // 420000 against the host's 10000 until the host changed the value again.
+  if (myGame && myGame->amIHost())
   {
     Int selIndex;
     GadgetComboBoxGetSelectedPos(comboBoxStartingCash, &selIndex);

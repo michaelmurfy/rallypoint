@@ -1,7 +1,7 @@
 // No console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use generals_core::{ra2, ra2flags, ra2launch, ra2lobby, ra2maps, generals, bundle, agent::{Agent, Status}, assets::{self, AssetJob}, config::Config, diagnose, engine, graphics, syncdiff, icons, launch, maps, mods, steam, maporg, mapshare, mapview, selfupdate, update, zh_lobby};
+use generals_core::{ra2, ra2flags, ra2launch, ra2lobby, ra2maps, generals, bundle, agent::{Agent, Status}, assets::{self, AssetJob}, config::Config, diagnose, engine, graphics, syncdiff, icons, launch, maps, mods, steam, maporg, mapshare, mapview, reset, selfupdate, update, zh_lobby};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -187,6 +187,18 @@ fn assets_use_code(jobs: tauri::State<Downloads>) {
 #[tauri::command]
 fn steam_forget_login(app: tauri::AppHandle) -> Result<usize, String> {
     Ok(assets::forget_saved_logins(&base(&app)?))
+}
+
+/// Put Rallypoint back to a first run: wipes its app data (see `reset`), then restarts so the setup wizard comes up.
+/// Returns only when something could not be removed; the page shows what.
+#[tauri::command]
+async fn reset_rallypoint(app: tauri::AppHandle, delete_game_files: bool) -> Result<Vec<String>, String> {
+    let (root, docs) = (base(&app)?, app.path().document_dir().ok().map(|d| d.join(maps::USER_DATA_LEAF)));
+    let r = tauri::async_runtime::spawn_blocking(move || reset::reset(&root, docs.as_deref(), delete_game_files)).await.map_err(|e| e.to_string())?;
+    if r.failed.is_empty() {
+        app.restart();
+    }
+    Ok(r.failed)
 }
 
 #[tauri::command]
@@ -1743,7 +1755,7 @@ fn main() {
         .manage(MapShareState::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            detect_games, check_game_dir, diagnose, open_game_data_folder, assets_start, assets_status, assets_submit, assets_use_code, assets_cancel, steam_forget_login,
+            detect_games, check_game_dir, diagnose, open_game_data_folder, assets_start, assets_status, assets_submit, assets_use_code, assets_cancel, steam_forget_login, reset_rallypoint,
             get_config, save_config, set_player_name, set_camera_height, set_engine_arch, set_span_monitors, set_renderer, set_effect, set_effect_preset, graphics_apply_high, set_sync_logs, open_sync_logs_folder, make_debug_bundle, sync_compare, save_game_dir, set_setup_done, set_ra2_setup_done, set_check_updates, set_beta_updates, update_skip,
             update_check, update_install, update_progress, whats_new_take, changelog, open_release_page,
             maps_info, maps_install_pack, maps_status, maps_cancel, maps_install_path, maps_organiser, maps_official, official_map_view, maps_players, skirmish_generals, skirmish_ai_names, map_view, maps_set_enabled, maps_delete, maps_open_pack_page,

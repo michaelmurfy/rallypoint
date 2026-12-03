@@ -372,6 +372,9 @@ struct FSParams {
     int   _pad2;
     int   _pad3;
     float4 tfactor;
+    float4 fx;      // Enhanced: scorch relief strength, soft particle fade distance (0 = off), fade mode (1 alpha, 2 colour, 3 towards white), smoke shading strength
+    float4 fx2;     // Enhanced: view depth from depth buffer z = fx2.y / (d - fx2.x)
+    float4 sun;     // Enhanced: world direction towards the sun
 };
 
 // Depth-only fragment for the shadow pass. The pipeline has no color
@@ -429,6 +432,8 @@ static inline float FFDoOp1(int op, float a1, float a2) {
 fragment float4 fs_main(VSOut in [[stage_in]],
                         texture2d<float> tex          [[texture(0)]],
                         depth2d<float>   shadowTex    [[texture(2)]],
+                        texture2d<float> heightTex    [[texture(3)]],
+                        depth2d<float>   sceneDepth   [[texture(4)]],
                         sampler smp                   [[sampler(0)]],
                         sampler shadowSmp             [[sampler(2)]],
                         constant FSParams& p          [[buffer(0)]]) {
@@ -461,6 +466,35 @@ fragment float4 fs_main(VSOut in [[stage_in]],
     float4 c = float4(rgb, a);
 
     if (p.alphaTestEnable != 0 && c.a < p.alphaRef) discard_fragment();
+
+    // Enhanced: scorch marks lit as shallow craters from their height map (stage 1, 0.5 = flat)
+    if (p.fx.x > 0.0) {
+        float2 ts = 1.0 / float2(heightTex.get_width(), heightTex.get_height());
+        float hx = heightTex.sample(smp, in.uv + float2(ts.x, 0)).a - heightTex.sample(smp, in.uv - float2(ts.x, 0)).a;
+        float hy = heightTex.sample(smp, in.uv + float2(0, ts.y)).a - heightTex.sample(smp, in.uv - float2(0, ts.y)).a;
+        float3 n = normalize(float3(-hx * 24.0 * p.fx.x, hy * 24.0 * p.fx.x, 1.0));
+        float3 L = normalize(p.sun.xyz);
+        float gain = (0.45 + 0.75 * max(dot(n, L), 0.0)) / (0.45 + 0.75 * max(L.z, 0.05));
+        c.rgb *= clamp(gain, 0.4, 1.6);
+        c.a = max(c.a, saturate(abs(hx) + abs(hy)) * 0.5 * c.a);
+    }
+    // Enhanced: soft particles fade where they meet the scene behind them
+    if (p.fx.y > 0.0) {
+        float sd = sceneDepth.read(uint2(in.pos.xy));
+        float zs = p.fx2.y / (sd - p.fx2.x), zf = p.fx2.y / (in.pos.z - p.fx2.x);
+        float gap = zs - zf;
+        float fade = saturate(gap / p.fx.y);
+        fade = fade * fade * (3.0 - 2.0 * fade);
+        if (p.fx.z > 2.5) {
+            c.rgb = mix(float3(1.0), c.rgb, fade);      // multiplying blend (dark smoke): white leaves the scene as it is
+        } else if (p.fx.z > 1.5) {
+            c.rgb *= fade;                              // additive blend
+        } else {
+            c.a *= fade;
+            // smoke and dust are shaded by the room behind them: darker near the ground or a wall, lighter higher up
+            if (p.fx.w > 0.0 && sd < 0.99999) c.rgb *= mix(1.0 - 0.28 * p.fx.w, 1.0, saturate(gap / (p.fx.y * 5.0)));
+        }
+    }
 
     // Stage 6: shadow mapping with 3×3 PCF (Percentage-Closer Filtering).
     // Perspective divide light-space pos to NDC, flip Y (Metal top-left vs
@@ -667,6 +701,9 @@ struct FSParams {
     int   _pad2;     // 16-aligned MSL `float4 tfactor` lands at the same
     int   _pad3;     // offset on CPU + GPU.
     float tfactor[4];
+    float fx[4];     // Enhanced renderer (metal_fx.inl), mirrors the MSL fields
+    float fx2[4];
+    float sun[4];
 };
 
 struct MetalContext {
@@ -678,6 +715,7 @@ struct MetalContext {
     MTLClearColor        clearColor;
     int                  width;
     int                  height;
+    bool                 fullscreenWanted = false;  // last requested state (toggleFullScreen: is asynchronous)
 
     // Shader functions + pipeline cache (keyed by fvf/blend state).
     id<MTLLibrary>       shaderLib;   // owns vs_main, fs_main, shadow_fs
@@ -924,13 +962,47 @@ struct MetalContext {
     int   texturedThisFrame;
 };
 
+#include <unistd.h>
+
+// Quit from the app menu. NSApplication terminate: calls exit(), which runs the engine's static destructors, and one of
+// them (a pooled allocator) crashes on a normal shutdown. Flush and leave without them.
+@interface RPQuitTarget : NSObject
+- (void)quit:(id)sender;
+@end
+@implementation RPQuitTarget
+- (void)quit:(id)sender { (void)sender; fflush(NULL); _exit(0); }
+@end
+
 static void EnsureAppInitialized()
 {
     static bool initialized = false;
     if (initialized) return;
     initialized = true;
+    // Rallypoint: the app menu names the game (GEN_WINDOW_TITLE, set by the launcher), has Hide and Quit
+    // (Cmd+Q ends the game if it hangs), and the Dock shows the game's icon (GEN_APP_ICON, the .ico in the player's own game folder).
+    const char *envTitle = getenv("GEN_WINDOW_TITLE");
+    NSString *appName = (envTitle && envTitle[0]) ? [NSString stringWithUTF8String:envTitle] : @"Generals Zero Hour";
+    if (!appName) appName = @"Generals Zero Hour";
+    [[NSProcessInfo processInfo] setProcessName:appName];
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    {
+        NSMenu *bar = [[NSMenu alloc] init];
+        NSMenuItem *appItem = [[NSMenuItem alloc] init];
+        [bar addItem:appItem];
+        NSMenu *appMenu = [[NSMenu alloc] initWithTitle:appName];
+        [appMenu addItemWithTitle:[@"Hide " stringByAppendingString:appName] action:@selector(hide:) keyEquivalent:@"h"];
+        [appMenu addItem:[NSMenuItem separatorItem]];
+        static RPQuitTarget *quitTarget = [[RPQuitTarget alloc] init];
+        NSMenuItem *quitItem = [appMenu addItemWithTitle:[@"Quit " stringByAppendingString:appName] action:@selector(quit:) keyEquivalent:@"q"];
+        [quitItem setTarget:quitTarget];
+        [appItem setSubmenu:appMenu];
+        [NSApp setMainMenu:bar];
+    }
+    if (const char *icon = getenv("GEN_APP_ICON"); icon && icon[0]) {
+        NSImage *img = [[NSImage alloc] initWithContentsOfFile:[NSString stringWithUTF8String:icon]];
+        if (img) [NSApp setApplicationIconImage:img];
+    }
     [NSApp finishLaunching];
     [NSApp activateIgnoringOtherApps:YES];
 }
@@ -1045,9 +1117,16 @@ static void CaptureInputEvent(NSEvent* event)
             MouseEv m; m.type = METAL_MOUSE_WHEEL;
             if (!EventPoint(event, &m.x, &m.y)) break;
             // One detent ~= 120 (WHEEL_DELTA). scrollingDeltaY is points; sign matters.
-            double dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.deltaY;
-            m.delta = (int)(dy * 120.0);
-            if (m.delta == 0 && dy != 0.0) m.delta = (dy > 0 ? 120 : -120);
+            // Trackpads and Magic Mouse report pixels (tens per event), so 10 points count as one
+            // detent; a plain wheel reports lines. The result travels as a signed 16 bit value in
+            // wParam, so clamp it or a fast swipe wraps to the opposite sign.
+            bool precise = event.hasPreciseScrollingDeltas;
+            double dy = precise ? event.scrollingDeltaY : event.deltaY;
+            double d = dy * (precise ? 12.0 : 120.0);
+            if (d > 32000.0) d = 32000.0;
+            if (d < -32000.0) d = -32000.0;
+            m.delta = (int)d;
+            if (m.delta == 0 && dy != 0.0) m.delta = (dy > 0 ? 1 : -1);
             g_mouseQ.push_back(m);
             break;
         }
@@ -1079,6 +1158,51 @@ extern "C" void MetalView_PushKeyEvent(int keyCode, int down)
     g_keyQ.push_back(k);
 }
 
+// Rallypoint: which modifier keys the game has been told are down, by key. macOS reports modifiers as one set of flags
+// and the game wants a press and a release per key. The old code sent the release under the key code of whatever
+// event carried the change, and sent nothing when no event came. Cmd+Shift+4 (a screenshot) is both: the system takes
+// the keyboard for its crosshair and the releases never reach this app, so the game kept Shift and Command (its
+// Control: force-fire) held down. Clicking a damaged building then attacked it instead of repairing it, units would
+// not enter buildings, and hotkeys stopped matching, until the same keys were pressed and released again.
+// Now each key that went down is remembered, and it is released when its flag clears, whether an event says so
+// (ApplyModifierFlags from flagsChanged) or not (SyncModifierKeys, every frame, from the system's current flags).
+namespace {
+struct ModKey { int keyCode; unsigned long mask; bool down; };
+ModKey g_modKeys[] = {
+    { 0x38, NSEventModifierFlagShift, false },   { 0x3C, NSEventModifierFlagShift, false },
+    { 0x3B, NSEventModifierFlagControl, false }, { 0x3E, NSEventModifierFlagControl, false },
+    { 0x3A, NSEventModifierFlagOption, false },  { 0x3D, NSEventModifierFlagOption, false },
+    { 0x37, NSEventModifierFlagCommand, false }, { 0x36, NSEventModifierFlagCommand, false },
+};
+void ApplyModifierFlags(unsigned long modFlags, int keyCode, const char* why)
+{
+    for (auto& mk : g_modKeys) {
+        const bool flag = (modFlags & mk.mask) != 0;
+        if (mk.down && !flag) {
+            // the flag is clear, so neither the left nor the right key of this kind is held
+            mk.down = false;
+            KeyEv k; k.macKeyCode = mk.keyCode; k.down = 0;
+            g_keyQ.push_back(k);
+            if (why[0]) fprintf(stderr, "[mtl-focus] modifier key 0x%02X released %s\n", (unsigned)mk.keyCode, why);
+        } else if (mk.keyCode == keyCode && flag != mk.down) {
+            // this event is about this key (with both keys of a kind held, letting one go keeps the flag set)
+            mk.down = !mk.down;
+            KeyEv k; k.macKeyCode = mk.keyCode; k.down = mk.down ? 1 : 0;
+            g_keyQ.push_back(k);
+        }
+    }
+    g_prevModFlags = modFlags;
+}
+} // namespace
+
+// Called once a frame: release modifier keys whose flag is clear in the system although no event told us.
+static void SyncModifierKeys()
+{
+    const unsigned long now = (unsigned long)[NSEvent modifierFlags];
+    for (auto& mk : g_modKeys)
+        if (mk.down && !(now & mk.mask)) { ApplyModifierFlags(now, -1, "without an event (a system shortcut took the keyboard)"); return; }
+}
+
 extern "C" void MetalView_PushFlagsChanged(unsigned long modFlags, int keyCode)
 {
     if (InputLogOn() && g_inputLogCount < kInputLogMax) {
@@ -1087,18 +1211,7 @@ extern "C" void MetalView_PushFlagsChanged(unsigned long modFlags, int keyCode)
         ++g_inputLogCount;
     }
     g_capsOn = (modFlags & NSEventModifierFlagCapsLock) != 0;
-    unsigned long changed = modFlags ^ g_prevModFlags;
-    struct { unsigned long mask; } mods[] = {
-        { NSEventModifierFlagShift }, { NSEventModifierFlagControl },
-        { NSEventModifierFlagOption }, { NSEventModifierFlagCommand },
-    };
-    for (auto& md : mods) {
-        if (changed & md.mask) {
-            KeyEv k; k.macKeyCode = keyCode; k.down = (modFlags & md.mask) ? 1 : 0;
-            g_keyQ.push_back(k);
-        }
-    }
-    g_prevModFlags = modFlags;
+    ApplyModifierFlags(modFlags, keyCode, "");
 }
 
 extern "C" void MetalView_PushChar(unsigned int ch)
@@ -1121,8 +1234,110 @@ extern "C" void MetalView_PushChar(unsigned int ch)
     g_charQ.push_back(ch);
 }
 
+// Keyboard events reach the game through the MetalView's keyDown: (the view must be the first responder of the key
+// window), unlike the mouse, which DrainEvents reads from the application. Going to another Space (the fullscreen window has
+// its own) and back left the window without key status or the view without first responder, so the keyboard, Escape
+// and the hotkeys stayed dead until the game was restarted. Called every frame and on every activation.
+// Names a window for the [mtl-focus] lines: its class and title.
+static NSString* FocusWindowName(NSWindow* w)
+{
+    if (!w) return @"no window";
+    return [NSString stringWithFormat:@"%@ '%@'", NSStringFromClass([w class]), w.title ? w.title : @""];
+}
+
+static bool FocusLog()
+{
+    static int s_logged = 0;
+    return s_logged++ < 60;
+}
+
+static void ReclaimKeyboardFocus()
+{
+    @autoreleasepool {
+    NSView* v = g_inputView;
+    NSWindow* w = v ? v.window : nil;
+    if (!w) return;
+    if ([NSApp isActive] && !w.isKeyWindow && w.isVisible && !w.isMiniaturized && ![NSApp modalWindow]) {
+        if (FocusLog()) fprintf(stderr, "[mtl-focus] window was not key (key window: %s); making it key\n",
+                                FocusWindowName([NSApp keyWindow]).UTF8String);
+        [w makeKeyAndOrderFront:nil];
+        if (!w.isKeyWindow && FocusLog()) fprintf(stderr, "[mtl-focus] the window did not become key\n");
+    }
+    if (w.isKeyWindow && w.firstResponder != v) {
+        if (FocusLog()) fprintf(stderr, "[mtl-focus] view was not first responder (%s); taking it back\n", w.firstResponder ? [NSStringFromClass([w.firstResponder class]) UTF8String] : "none");
+        [w makeFirstResponder:v];
+    }
+    }
+}
+
+// Native fullscreen shows the Dock when the pointer rests on the bottom edge and the menu bar on the top edge, which is
+// exactly where an RTS scrolls the map; a click there goes to the Dock or the menu bar, the game stops being the
+// active app, and the keyboard goes with it. Hide both while the game is fullscreen. GEN_FULLSCREEN_MENUBAR=1 keeps them.
+@interface GameWindowDelegate : NSObject <NSWindowDelegate>
+@end
+@implementation GameWindowDelegate
+- (NSApplicationPresentationOptions)window:(NSWindow*)window
+      willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)proposed
+{
+    (void)window;
+    const char* keep = getenv("GEN_FULLSCREEN_MENUBAR");
+    if (keep && keep[0] == '1') return proposed;
+    return NSApplicationPresentationFullScreen | NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
+}
+@end
+
+static void InstallFocusObservers()
+{
+    static bool installed = false;
+    if (installed) return;
+    installed = true;
+    NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+    void (^reclaim)(NSNotification*) = ^(NSNotification* n) { (void)n; ReclaimKeyboardFocus(); };
+    for (NSNotificationName name in @[NSApplicationDidBecomeActiveNotification, NSWindowDidBecomeKeyNotification,
+                                       NSWindowDidBecomeMainNotification, NSWindowDidExitFullScreenNotification,
+                                       NSWindowDidEnterFullScreenNotification])
+        [nc addObserverForName:name object:nil queue:nil usingBlock:reclaim];
+    NSNotificationCenter* wc = [[NSWorkspace sharedWorkspace] notificationCenter];
+    [wc addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:nil usingBlock:reclaim];
+    // While another app is active the keys go to that app and nothing here can see them: say which app it was, so a
+    // report of a dead keyboard shows whether the game lost the activation (and to whom) or kept it.
+    [wc addObserverForName:NSWorkspaceDidActivateApplicationNotification object:nil queue:nil usingBlock:^(NSNotification* n) {
+        NSRunningApplication* app = n.userInfo[NSWorkspaceApplicationKey];
+        if (!app || app.processIdentifier == getpid()) return;
+        if (FocusLog()) fprintf(stderr, "[mtl-focus] another app became active: %s\n",
+                                app.localizedName ? app.localizedName.UTF8String : "unknown");
+    }];
+    // Every key event of this app belongs to the game (it has no other window that takes text): hand it to the view
+    // ourselves (and eat it) whenever AppKit would not, whether the view is not first responder or the event is aimed
+    // at another window or none, such as the fullscreen title bar. Command shortcuts go to the app menu first (Cmd+Q),
+    // and a modal alert keeps its keys.
+    [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged)
+                                          handler:^NSEvent*(NSEvent* e) {
+        NSView* v = g_inputView;
+        NSWindow* gw = v ? v.window : nil;
+        if (!gw || [NSApp modalWindow]) return e;
+        if (e.window == gw && gw.firstResponder == v) return e;
+        if (e.type == NSEventTypeKeyDown && (e.modifierFlags & NSEventModifierFlagCommand) &&
+            [[NSApp mainMenu] performKeyEquivalent:e])
+            return nil;
+        if (FocusLog()) {
+            @autoreleasepool {
+                if (e.window != gw)
+                    fprintf(stderr, "[mtl-focus] key event aimed at %s; delivered to the game\n", FocusWindowName(e.window).UTF8String);
+                else
+                    fprintf(stderr, "[mtl-focus] key event reached the window while the view was not first responder; delivered anyway\n");
+            }
+        }
+        if (e.type == NSEventTypeKeyDown)      [v keyDown:e];
+        else if (e.type == NSEventTypeKeyUp)   [v keyUp:e];
+        else                                   [v flagsChanged:e];
+        return nil;
+    }];
+}
+
 static void DrainEvents()
 {
+    ReclaimKeyboardFocus();
     @autoreleasepool {
         NSEvent* event;
         while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny
@@ -1133,6 +1348,7 @@ static void DrainEvents()
             [NSApp sendEvent:event];
         }
     }
+    SyncModifierKeys();
 }
 
 // ---------------------------------------------------------------------------
@@ -1456,6 +1672,9 @@ static id<MTLDepthStencilState> GetDepthState(MetalContext* ctx, const MetalDraw
 // textureType2DMultisample with matching sampleCount, and storage flips to
 // Memoryless — depth never leaves tile memory on TBDR (resolve action is
 // DontCare for the main pass).
+extern "C" { extern MetalContext* g_activeMetalCtx; }
+#include "metal_fx.inl"
+
 static void EnsureDepthTexture(MetalContext* ctx)
 {
     if (ctx->depthTex && ctx->depthW == ctx->width && ctx->depthH == ctx->height) return;
@@ -1467,6 +1686,7 @@ static void EnsureDepthTexture(MetalContext* ctx)
     dd.height        = (NSUInteger)(ctx->height > 0 ? ctx->height : 1);
     dd.mipmapLevelCount = 1;
     dd.usage         = MTLTextureUsageRenderTarget;
+    if (FxRequested()) dd.usage |= MTLTextureUsageShaderRead;   // Enhanced: the post passes read the scene depth
     if (s > 1) {
         dd.textureType = MTLTextureType2DMultisample;
         dd.sampleCount = (NSUInteger)s;
@@ -1623,7 +1843,15 @@ static bool EnsureEncoder(MetalContext* ctx)
     EnsureMSAAColor(ctx);
 
     MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    if (ctx->msaaSamples > 1 && ctx->msaaColor) {
+    MTLLoadAction fxColorLoad = MTLLoadActionClear, fxDepthLoad = MTLLoadActionClear;
+    MTLStoreAction fxDepthStore = MTLStoreActionDontCare;
+    id<MTLTexture> fxTarget = FxColorTarget(ctx, &fxColorLoad, &fxDepthLoad, &fxDepthStore);
+    if (fxTarget) {
+        // Enhanced renderer: the 3D scene goes into its own texture, the interface onto the drawable after the post passes
+        pass.colorAttachments[0].texture        = fxTarget;
+        pass.colorAttachments[0].loadAction     = fxColorLoad;
+        pass.colorAttachments[0].storeAction    = MTLStoreActionStore;
+    } else if (ctx->msaaSamples > 1 && ctx->msaaColor) {
         // MSAA path: render into memoryless multisampled tile target, resolve
         // into the drawable at storeAction time. resolveTexture *must* be the
         // non-MSAA drawable (sampleCount=1), formats must match (BGRA8Unorm).
@@ -1639,16 +1867,16 @@ static bool EnsureEncoder(MetalContext* ctx)
     pass.colorAttachments[0].clearColor  = ctx->clearColor;
     if (getenv("MTL_TESTCLEAR")) pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.6, 1.0);
     pass.depthAttachment.texture     = ctx->depthTex;
-    pass.depthAttachment.loadAction  = MTLLoadActionClear;
-    pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+    pass.depthAttachment.loadAction  = fxTarget ? fxDepthLoad : MTLLoadActionClear;
+    pass.depthAttachment.storeAction = fxTarget ? fxDepthStore : MTLStoreActionDontCare;
     pass.depthAttachment.clearDepth  = 1.0;
     // Stencil shares the depth attachment (Depth32Float_Stencil8). The
     // RTS3DScene occlusion pass + stencil shadow volumes expect the buffer
     // cleared to 0 at the start of each frame, matching the engine's
     // D3DCLEAR_STENCIL on the legacy DX path.
     pass.stencilAttachment.texture     = ctx->depthTex;
-    pass.stencilAttachment.loadAction  = MTLLoadActionClear;
-    pass.stencilAttachment.storeAction = MTLStoreActionDontCare;
+    pass.stencilAttachment.loadAction  = fxTarget ? fxDepthLoad : MTLLoadActionClear;
+    pass.stencilAttachment.storeAction = fxTarget ? fxDepthStore : MTLStoreActionDontCare;
     pass.stencilAttachment.clearStencil = 0;
     ctx->enc = [[ctx->cmd renderCommandEncoderWithDescriptor:pass] retain];
 
@@ -1783,7 +2011,7 @@ static inline void DiagTexFree(void* tp) {
     c->texLiveBytes.fetch_sub((long)TexApproxBytes((__bridge id<MTLTexture>)tp), std::memory_order_relaxed);
 }
 
-extern "C" MetalContext* MetalContext_Create(int width, int height, int /*windowed*/)
+extern "C" MetalContext* MetalContext_Create(int width, int height, int windowed)
 {
     @autoreleasepool {
         EnsureAppInitialized();
@@ -1816,6 +2044,7 @@ extern "C" MetalContext* MetalContext_Create(int width, int height, int /*window
             else if (v == 8)      ctx->msaaSamples = 8;
             else                  ctx->msaaSamples = 1;
         }
+        if (FxRequested()) ctx->msaaSamples = 1;   // Enhanced renderer: FXAA in the post chain instead
         // Verify the device actually supports the requested sample count for
         // BGRA8Unorm (M-series supports 1/2/4/8; the API still returns NO
         // for unsupported counts e.g. on older hardware).
@@ -1945,14 +2174,25 @@ extern "C" MetalContext* MetalContext_Create(int width, int height, int /*window
         } else {
             [window setContentView:view];
         }
+        static GameWindowDelegate* s_windowDelegate = [[GameWindowDelegate alloc] init];  // window.delegate is weak
+        window.delegate = s_windowDelegate;
         [window makeFirstResponder:view];
         [window setAcceptsMouseMovedEvents:YES];
         [window makeKeyAndOrderFront:nil];
 
         ctx->window = window;
+        // Fullscreen request (the launcher's "Fullscreen" / -fullscreen). The AspectFitView above letterboxes
+        // the render surface if the screen's aspect differs from the game's.
+        if (!windowed) {
+            [window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
+            [NSApp activateIgnoringOtherApps:YES];
+            [window toggleFullScreen:nil];
+            ctx->fullscreenWanted = true;
+        }
         ctx->view   = view;
         ctx->layer  = layer;
         g_inputView = view;  // for input coordinate conversion (the MetalView)
+        InstallFocusObservers();
         // Publish the engine pixel resolution so EventPoint can scale view-points
         // → engine-pixels (HiDPI + screen-fit clamp).
         g_engineW = width;
@@ -2142,6 +2382,31 @@ extern "C" void MetalShim_ApplyMacOptimised(int on)
 }
 
 extern "C" void MetalContext_PumpEvents(MetalContext* /*ctx*/) { DrainEvents(); }
+
+extern "C" void MetalContext_SetWindowed(MetalContext* ctx, int windowed)
+{
+    if (!ctx || !ctx->window) return;
+    const bool wantFull = (windowed == 0);
+    if (wantFull == ctx->fullscreenWanted) return;   // toggleFullScreen: is async, so track the request, not the style mask
+    ctx->fullscreenWanted = wantFull;
+    @autoreleasepool {
+        [ctx->window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
+        [ctx->window toggleFullScreen:nil];
+    }
+}
+
+extern "C" void MetalShim_NativeScreenSize(int* width, int* height)
+{
+    if (width)  *width  = 0;
+    if (height) *height = 0;
+    @autoreleasepool {
+        NSScreen* s = [NSScreen mainScreen];
+        if (!s) return;
+        CGFloat k = s.backingScaleFactor;
+        if (width)  *width  = (int)(s.frame.size.width  * k + 0.5);
+        if (height) *height = (int)(s.frame.size.height * k + 0.5);
+    }
+}
 
 extern "C" void MetalContext_Resize(MetalContext* ctx, int width, int height)
 {
@@ -2651,6 +2916,7 @@ extern "C" void MetalContext_Present(MetalContext* ctx)
         // If nothing was drawn this frame, still clear+present.
         if (!ctx->enc && !ctx->drawable) EnsureEncoder(ctx);
         if (ctx->enc) { [ctx->enc endEncoding]; [ctx->enc release]; ctx->enc = nil; }
+        FxPresent(ctx);   // Enhanced renderer: a scene left open is post processed now
 
         // Regenerate mip chains for textures uploaded this frame, batched into a
         // single command buffer and committed here — before the frame's render
@@ -2680,7 +2946,9 @@ extern "C" void MetalContext_Present(MetalContext* ctx)
                         (ctx->frameIndex == 5 || ctx->frameIndex == 60 ||
                          ctx->frameIndex == 180 || ctx->frameIndex == 360 ||
                          ctx->frameIndex == 600 || ctx->frameIndex == 900 ||
-                         (ctx->frameIndex % 600) == 0);
+                         (ctx->frameIndex % 600) == 0 ||
+                         (getenv("MTL_DUMP_EVERY") && atoi(getenv("MTL_DUMP_EVERY")) > 0 &&
+                          ctx->frameIndex > 900 && (ctx->frameIndex % atoi(getenv("MTL_DUMP_EVERY"))) == 0));
         if (wantDump) {
             MTLTextureDescriptor* dd =
                 [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -3219,6 +3487,12 @@ static id<MTLSamplerState> GetSampler(MetalContext* ctx, const MetalDrawCall* dc
                             | ((dc->mipFilter  & 0x3) << 12)
                             | ((anisoBucket    & 0x7) << 14)
                             | ((borderBucket   & 0x3) << 17));
+    // The terrain atlas (XYZ|DIFFUSE|TEX2) packs tiles with borders, so its coarse mip levels blend neighbouring tiles
+    // and show up as a grid when the camera is far out. Stay on the first few levels. MTL_TERRAIN_LOD=<n> (default 2).
+    static float s_terrainLod = -1.0f;
+    if (s_terrainLod < 0.0f) { const char* e = getenv("MTL_TERRAIN_LOD"); s_terrainLod = e ? (float)atof(e) : 2.0f; }
+    const bool terrain = dc->fvf == 0x242;
+    if (terrain) key |= (1u << 19);
     auto it = ctx->samplers.find(key);
     if (it != ctx->samplers.end()) return it->second;
 
@@ -3231,6 +3505,7 @@ static id<MTLSamplerState> GetSampler(MetalContext* ctx, const MetalDrawCall* dc
                                            : MTLSamplerMipFilterNotMipmapped;
     sd.sAddressMode = MapAddressMode(dc->addressU);
     sd.tAddressMode = MapAddressMode(dc->addressV);
+    if (terrain) sd.lodMaxClamp = s_terrainLod;
     // Anisotropy. Per DXMT pattern, only enable when the engine asked for
     // ANISOTROPIC explicitly on min OR mag filter — otherwise leave at 1 so
     // POINT/LINEAR draws don't pay the aniso fetch cost.
@@ -3809,6 +4084,52 @@ extern "C" void MetalContext_Draw(MetalContext* ctx, const MetalDrawCall* dc)
         id<MTLRenderPipelineState> ps = GetPipeline(ctx, dc);
         if (!ps) return;
 
+        // MTL_DRAW_SKIP=a-b skips draws a..b-1 of every frame (bisect which draw paints something wrong);
+        // MTL_DRAW_LOG=a-b prints their state once, at render frame 300.
+        { static int s_init = 0, s_lo = 0, s_hi = 0, s_llo = 0, s_lhi = 0, s_idx = 0; static long s_fr = -1;
+          if (!s_init) { s_init = 1;
+              if (const char* e = getenv("MTL_DRAW_SKIP")) sscanf(e, "%d-%d", &s_lo, &s_hi);
+              if (const char* e = getenv("MTL_DRAW_LOG"))  sscanf(e, "%d-%d", &s_llo, &s_lhi); }
+          if (s_hi > 0 || s_lhi > 0) {
+              if (ctx->frameIndex != s_fr) { s_fr = ctx->frameIndex; s_idx = 0; }
+              const int i = s_idx++;
+              if (i >= s_llo && i < s_lhi && ctx->frameIndex == 300) {
+                  id<MTLTexture> lt = dc->texture ? (__bridge id<MTLTexture>)dc->texture : nil;
+                  fprintf(stderr, "[draw #%d] fvf=0x%x tex=%p %lux%lu fmt=%lu blend=%d,%d,%d alphaT=%d ops=%d,%d,%d,%d idx=%u vtx=%u\n",
+                          i, dc->fvf, lt, lt ? (unsigned long)lt.width : 0, lt ? (unsigned long)lt.height : 0,
+                          lt ? (unsigned long)lt.pixelFormat : 0, dc->blendEnable, dc->srcBlend, dc->destBlend,
+                          dc->alphaTestEnable, dc->colorOp, dc->colorArg1, dc->colorArg2, dc->alphaOp, dc->indexCount, dc->vertexCount);
+                  fprintf(stderr, "    z=%d/%d/%d stencil=%d func=%d ref=%d mask=%x pass=%d zfail=%d fail=%d cull=%d cw=%d\n",
+                          dc->zEnable, dc->zWriteEnable, dc->zFunc, dc->stencilEnable, dc->stencilFunc, dc->stencilRef, dc->stencilMask,
+                          dc->stencilPass, dc->stencilZFail, dc->stencilFail, dc->cullMode, dc->colorWriteMask);
+                  fprintf(stderr, "    light=%d nL=%d src(d/a/e)=%d/%d/%d mat d=(%.2f,%.2f,%.2f,%.2f) a=(%.2f,%.2f,%.2f) e=(%.2f,%.2f,%.2f) gAmb=(%.2f,%.2f,%.2f) normOff=%d diffOff=%d",
+                          dc->lightingEnable, dc->numLights, dc->diffuseSource, dc->ambientSource, dc->emissiveSource,
+                          dc->matDiffuse[0], dc->matDiffuse[1], dc->matDiffuse[2], dc->matDiffuse[3],
+                          dc->matAmbient[0], dc->matAmbient[1], dc->matAmbient[2], dc->matEmissive[0], dc->matEmissive[1], dc->matEmissive[2],
+                          dc->globalAmbient[0], dc->globalAmbient[1], dc->globalAmbient[2], dc->normalOffset, dc->diffuseOffset);
+                  if (dc->diffuseOffset >= 0 && dc->vertexBuffer) {
+                      id<MTLBuffer> lvb = (__bridge id<MTLBuffer>)dc->vertexBuffer;
+                      const unsigned char* lb = (const unsigned char*)lvb.contents + (size_t)dc->baseVertex * dc->stride;
+                      fprintf(stderr, " vdiff0=%08x vdiff1=%08x", *(const uint32_t*)(lb + dc->diffuseOffset), *(const uint32_t*)(lb + dc->stride + dc->diffuseOffset));
+                  }
+                  fprintf(stderr, "\n");
+                  // Texture content summary (shared/managed textures only; private ones cannot be read back on the CPU).
+                  if (lt) {
+                      if (lt.storageMode == MTLStorageModePrivate) fprintf(stderr, "    storage=private mips=%lu\n", (unsigned long)lt.mipmapLevelCount);
+                      else {
+                          const NSUInteger w = lt.width, h = lt.height; const MTLPixelFormat pf = lt.pixelFormat;
+                          size_t bytes = 0, zero = 0; std::vector<uint8_t> raw;
+                          if (pf >= 130 && pf <= 135) { size_t bb = (pf == 130 || pf == 131) ? 8 : 16; size_t rb = ((w + 3) / 4) * bb; raw.resize(rb * ((h + 3) / 4));
+                              [lt getBytes:raw.data() bytesPerRow:rb fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0]; }
+                          else if (pf == MTLPixelFormatBGRA8Unorm) { raw.resize(w * h * 4); [lt getBytes:raw.data() bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0]; }
+                          bytes = raw.size(); for (uint8_t v : raw) zero += (v == 0);
+                          fprintf(stderr, "    storage=%d mips=%lu content: %zu bytes, %.0f%% zero\n", (int)lt.storageMode, (unsigned long)lt.mipmapLevelCount, bytes, bytes ? 100.0 * zero / bytes : 0.0);
+                      }
+                  }
+              }
+              if (i >= s_lo && i < s_hi) return;
+          } }
+
         id<MTLBuffer>  vb  = (__bridge id<MTLBuffer>)dc->vertexBuffer;
         id<MTLTexture> tex = dc->texture ? (__bridge id<MTLTexture>)dc->texture : ctx->whiteTex;
 
@@ -4204,6 +4525,7 @@ extern "C" void MetalContext_Draw(MetalContext* ctx, const MetalDrawCall* dc)
         fp.tfactor[1] = ((dc->tfactor >>  8) & 0xFF) / 255.0f;  // G
         fp.tfactor[2] = ((dc->tfactor      ) & 0xFF) / 255.0f;  // B
         fp.tfactor[3] = ((dc->tfactor >> 24) & 0xFF) / 255.0f;  // A
+        FxBeforeDraw(ctx, dc, fp);
         [ctx->enc setFragmentBytes:&fp length:sizeof(fp) atIndex:0];
         if (tex != ctx->boundTex0) { [ctx->enc setFragmentTexture:tex atIndex:0]; ctx->boundTex0 = tex; }
         // Per-draw sampler based on D3DTSS_ADDRESSU/V (CLAMP for the terrain

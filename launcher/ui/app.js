@@ -2479,13 +2479,39 @@ function settingsPage() {
     ["rallypoint", "Rallypoint", () => [
       updatesCard(),
       h("div", { class: "card" }, h("h2", {}, "Troubleshooting"), diagnosePanel(),
-        firstRunSetupRow()),
+        firstRunSetupRow(), resetRow()),
       h("p", { class: "muted small about" }, `Rallypoint ${store.cfg.version} on ${store.cfg.os}. Launcher and server are MIT licensed; the game engine is GPL-3.0 with EA's additional terms. Not affiliated with or endorsed by Electronic Arts.`)]],
   ], store.settingsTab || "game", (id) => { store.settingsTab = id; });
   const el = h("div", { class: "page" },
     h("div", { class: "page-head" }, h("h1", {}, "Settings")),
     t.bar, t.body);
   return { el, dispose: files.dispose };
+}
+
+/** Back to a first run. Two clicks (the first arms it); the downloaded game files stay unless the box is ticked. */
+function resetRow() {
+  const fb = liveStatus();
+  let armed = null;
+  const games = h("input", { type: "checkbox", "aria-label": "Also delete the game files Rallypoint downloaded" });
+  const btn = h("button", { class: "btn danger", onclick: async () => {
+    if (!armed) {
+      btn.textContent = "Click again to reset";
+      armed = setTimeout(() => { armed = null; btn.textContent = "Reset…"; }, 4000);
+      return;
+    }
+    clearTimeout(armed);
+    btn.disabled = true;
+    fb.busy("Resetting…");
+    try {
+      const left = await invoke("reset_rallypoint", { deleteGameFiles: games.checked }); // restarts the app when all went
+      fb.bad(`Could not remove: ${left.join("; ")}`);
+    } catch (e) { fb.bad(errText(e)); }
+    armed = null; btn.disabled = false; btn.textContent = "Reset…";
+  } }, "Reset…");
+  return setting("Reset Rallypoint",
+    h("span", {}, "Removes your settings, saved sign-ins and passwords, mods, logs and downloaded tools, puts the game's Options.ini back if Rallypoint changed it, then restarts at the setup. Your game install, your maps and maps you switched off stay. ",
+      h("label", {}, games, " Also delete game files Rallypoint downloaded"), " ", fb.el),
+    btn);
 }
 
 function firstRunSetupRow() {
@@ -3280,7 +3306,7 @@ function ra2SettingsPage() {
     ["graphics", "Graphics", () => [ra2GraphicsCard()]],
     ["rallypoint", "Rallypoint", () => [
       updatesCard(),
-      h("div", { class: "card" }, h("h2", {}, "Troubleshooting"), firstRunSetupRow()),
+      h("div", { class: "card" }, h("h2", {}, "Troubleshooting"), firstRunSetupRow(), resetRow()),
       h("p", { class: "muted small about" }, `Rallypoint ${store.cfg.version} on ${store.cfg.os}. Launcher and server are MIT licensed. Not affiliated with or endorsed by Electronic Arts.`)]],
   ], tab, (id) => { store.settingsTab = id; });
   const el = h("div", { class: "page" }, pageHead("Settings", "Game files, sound, graphics and updates for Red Alert 2."), t.bar, t.body);

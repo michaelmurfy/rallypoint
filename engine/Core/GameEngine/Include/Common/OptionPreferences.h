@@ -113,6 +113,12 @@ public:
 	Bool getUseHeatEffects();
 	Bool getDynamicLODEnabled();
 	Bool getFPSLimitEnabled();
+	Bool getUpdatedWaterEnabled(); ///< updated water shaders, Options.ini key "UpdatedWater" (default yes)
+	Bool getWaterReflectionsEnabled(); ///< planar reflection render of the updated water, Options.ini key "WaterReflections" (default yes)
+	Bool getShockwavesEnabled(); ///< explosion shockwave ring effect, Options.ini key "Shockwaves" (default yes)
+	/// A graphics setting of the Enhanced renderer: the launcher's choice (GEN_GFX="Key=value;Key=value") wins over Options.ini.
+	/// Returns false when neither sets the key.
+	Bool getGraphicsSetting(const char* key, AsciiString& value);
 	Bool getBuildingOcclusionEnabled();
 	Int getParticleCap();
 

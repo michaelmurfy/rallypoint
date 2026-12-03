@@ -30,13 +30,16 @@ FrameRateLimit::FrameRateLimit()
 	m_start = start.QuadPart;
 }
 
-Real FrameRateLimit::wait(UnsignedInt maxFps)
+Real FrameRateLimit::wait(UnsignedInt maxFps, Real maxWaitSeconds)
 {
 	PROFILER_SECTION;
 	LARGE_INTEGER tick;
 	QueryPerformanceCounter(&tick);
 	double elapsedSeconds = static_cast<double>(tick.QuadPart - m_start) / m_freq;
-	const double targetSeconds = 1.0 / maxFps;
+	double targetSeconds = 1.0 / maxFps;
+	// Rallypoint: the caller knows when the next logic frame is due and does not want to sleep past it.
+	if (maxWaitSeconds >= 0.0f && elapsedSeconds + maxWaitSeconds < targetSeconds)
+		targetSeconds = elapsedSeconds + maxWaitSeconds;
 	const double sleepSeconds = targetSeconds - elapsedSeconds - 0.002; // leave ~2ms for spin wait
 
 	if (sleepSeconds > 0.0)

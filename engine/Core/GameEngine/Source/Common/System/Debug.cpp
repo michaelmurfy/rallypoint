@@ -66,9 +66,7 @@
 #include "GameClient/GameText.h"
 #include "GameClient/Keyboard.h"
 #include "GameClient/Mouse.h"
-#if defined(DEBUG_STACKTRACE) || defined(IG_DEBUG_STACKTRACE)
-	#include "Common/StackDump.h"
-#endif
+#include "Common/StackDump.h" // provides no-op fallbacks when stack tracing is compiled out
 #ifdef RTS_ENABLE_CRASHDUMP
 #include "Common/MiniDumper.h"
 #endif
@@ -378,7 +376,7 @@ void DebugInit(int flags)
 
 		char dirbuf[ _MAX_PATH ];
 		::GetModuleFileName( nullptr, dirbuf, sizeof( dirbuf ) );
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 		// GetModuleFileName shim returns POSIX path with `/` separators.
 		// Original code only stripped past '\\' which never matched.
 		if (char *pEnd = strrchr(dirbuf, '/'))
@@ -428,7 +426,7 @@ void DebugInit(int flags)
 			}
 		}
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 		theLogFile = fopen(::apple_path::normalize(theLogFileName), "w");
 #else
 		theLogFile = fopen(theLogFileName, "w");
@@ -796,7 +794,7 @@ void ReleaseCrash(const char *reason)
 		}
 	}
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 	theReleaseCrashLogFile = fopen(::apple_path::normalize(curbuf), "w");
 #else
 	theReleaseCrashLogFile = fopen(curbuf, "w");
@@ -888,7 +886,7 @@ void ReleaseCrashLocalized(const AsciiString& p, const AsciiString& m)
 		}
 	}
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 	theReleaseCrashLogFile = fopen(::apple_path::normalize(curbuf), "w");
 #else
 	theReleaseCrashLogFile = fopen(curbuf, "w");

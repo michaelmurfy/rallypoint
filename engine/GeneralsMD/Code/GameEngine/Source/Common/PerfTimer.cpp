@@ -353,7 +353,7 @@ void PerfGather::reset()
 	strcpy(tmp, s_buf);
 	strlcat(tmp, ".csv", ARRAY_SIZE(tmp));
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 	s_perfStatsFile = fopen(::apple_path::normalize(tmp), "w");
 #else
 	s_perfStatsFile = fopen(tmp, "w");

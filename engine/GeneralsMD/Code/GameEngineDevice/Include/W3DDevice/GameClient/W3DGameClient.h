@@ -50,7 +50,7 @@
 #include "VideoDevice/FFmpeg/FFmpegVideoPlayer.h"
 #endif
 #include "Win32Device/GameClient/Win32DIKeyboard.h"
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 #include "Win32Device/GameClient/CocoaKeyboard.h"
 #endif
 #include "Win32Device/GameClient/Win32DIMouse.h"
@@ -129,7 +129,7 @@ protected:
 
 };
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 // @port DirectInput is unavailable on macOS; use the Cocoa/NSEvent keyboard.
 inline Keyboard *W3DGameClient::createKeyboard() { return NEW CocoaKeyboard; }
 #else
