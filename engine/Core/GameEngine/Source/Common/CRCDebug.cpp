@@ -46,9 +46,18 @@ static Int numDebugStrings = 0;
 //static Int nextDumpString = 0;
 //static Int numDumpStrings = 0;
 
+// Rallypoint: every frame is logged for the first 300 (where a start-up difference shows), and after that only the
+// frames a checksum is taken at (every 100), so a game that goes out of sync minutes in still has logs of the frames
+// around it without writing a file for every frame of the game.
 #define IS_FRAME_OK_TO_LOG TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() && !TheDebugIgnoreSyncErrors && \
 	TheCRCFirstFrameToLog >= 0 && TheCRCFirstFrameToLog <= TheGameLogic->getFrame() \
-	&& TheGameLogic->getFrame() <= TheCRCLastFrameToLog
+	&& TheGameLogic->getFrame() <= TheCRCLastFrameToLog \
+	&& (TheGameLogic->getFrame() <= 300 || (TheGameLogic->getFrame() % 100) == 0)
+
+Bool crcDebugLogsThisFrame()
+{
+	return TheGameLogic != nullptr && (IS_FRAME_OK_TO_LOG);
+}
 
 CRCVerification::CRCVerification()
 {
@@ -112,6 +121,8 @@ void outputCRCDebugLines()
 Int lastCRCDebugFrame = 0;
 Int lastCRCDebugIndex = 0;
 extern Bool inCRCGen;
+// Rallypoint: part of the current frame's lines is already in its file (the buffer was full before the frame ended).
+static Bool frameFileStarted = FALSE;
 
 void CRCDebugStartNewGame()
 {
@@ -137,6 +148,7 @@ void CRCDebugStartNewGame()
 	numDebugStrings = 0;
 	lastCRCDebugFrame = 0;
 	lastCRCDebugIndex = 0;
+	frameFileStarted = FALSE;
 }
 
 static void outputCRCDebugLinesPerFrame()
@@ -145,19 +157,28 @@ static void outputCRCDebugLinesPerFrame()
 		return;
 	AsciiString fname;
 	fname.format("%s/DebugFrame_%06d.txt", g_saveDebugCRCPerFrameDir.str(), lastCRCDebugFrame);
-#if defined(__APPLE__)
-	FILE *fp = fopen(::apple_path::normalize(fname.str()), "wt");
+#if defined(__APPLE__) || defined(__linux__)
+	FILE *fp = fopen(::apple_path::normalize(fname.str()), frameFileStarted ? "at" : "wt");
 #else
-	FILE *fp = fopen(fname.str(), "wt");
+	FILE *fp = fopen(fname.str(), frameFileStarted ? "at" : "wt");
 #endif
+	// Rallypoint: a full buffer is written out and emptied (addCRCDebugLineInternal), so the lines are always 0..next.
 	int start = 0;
 	int end = nextDebugString;
-	if (numDebugStrings >= MaxStrings)
-		start = nextDebugString - MaxStrings;
 	nextDebugString = 0;
 	numDebugStrings = 0;
+	frameFileStarted = FALSE;
 	if (!fp)
+	{
+		static Bool told = FALSE;
+		if (!told)
+		{
+			told = TRUE;
+			fprintf(stderr, "[sync] could not write %s\n", fname.str());
+			fflush(stderr);
+		}
 		return;
+	}
 
 	for (Int i=start; i<end; ++i)
 	{
@@ -167,6 +188,11 @@ static void outputCRCDebugLinesPerFrame()
 	}
 
 	fclose(fp);
+}
+
+void flushCRCDebugPerFrame()
+{
+	outputCRCDebugLinesPerFrame();
 }
 
 void outputCRCDumpLines()
@@ -187,7 +213,13 @@ void outputCRCDumpLines()
 
 static AsciiString getFname(AsciiString path)
 {
-	return path.reverseFind('\\') + 1;
+	// Rallypoint: __FILE__ uses '/' on macOS. reverseFind() returns null when there is no '\\', and null + 1 was
+	// then passed to AsciiString(const char *), which crashed the first time a sync log line was written.
+	const char *s = path.str();
+	const char *slash = strrchr(s, '/');
+	const char *back = strrchr(s, '\\');
+	const char *cut = (slash && (!back || slash > back)) ? slash : back;
+	return cut ? AsciiString(cut + 1) : path;
 }
 
 static void addCRCDebugLineInternal(bool count, const char *fmt, va_list args)
@@ -225,7 +257,17 @@ static void addCRCDebugLineInternal(bool count, const char *fmt, va_list args)
 	++nextDebugString;
 	++numDebugStrings;
 	if (nextDebugString == MaxStrings)
-		nextDebugString = 0;
+	{
+		// Rallypoint: frame 0 alone has more lines than the buffer holds, and the ring dropped its first part, which is
+		// where the objects are created. Write what we have and carry on, so the file is complete.
+		if (g_saveDebugCRCPerFrame)
+		{
+			outputCRCDebugLinesPerFrame();
+			frameFileStarted = TRUE;
+		}
+		else
+			nextDebugString = 0;
+	}
 }
 
 void addCRCDebugLine(const char *fmt, ...)

@@ -32,6 +32,15 @@
 #include <limits.h>       // PATH_MAX
 #include <string>         // std::string (find-handle bookkeeping)
 
+inline DWORD GetEnvironmentVariableA(const char* name, char* buf, DWORD cap) {
+    const char* v = name ? ::getenv(name) : nullptr;
+    if (!v) return 0;
+    const size_t n = ::strlen(v);
+    if (!buf || cap <= n) return (DWORD)(n + 1);
+    ::memcpy(buf, v, n + 1);
+    return (DWORD)n;
+}
+
 // COLORREF (0x00bbggrr) used by the GDI text stubs below.
 #ifndef _COLORREF_DEFINED
 #define _COLORREF_DEFINED
@@ -66,7 +75,7 @@ typedef DWORD COLORREF;
 // ---------------------------------------------------------------------------
 #ifndef OSDEP_COMPAT_NP_DEFINED
 #define OSDEP_COMPAT_NP_DEFINED
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 #include "apple_path_shim.h"
 namespace osdep_compat_detail {
   inline const char* np(const char* p)  { return p ? ::apple_path::normalize(p)   : p; }
@@ -1048,6 +1057,13 @@ inline DWORD GetFileAttributes(const char *path)
 #define WS_EX_TOPMOST    0x00000008u
 #endif
 
+#if defined(__linux__)
+BOOL GetClientRect(HWND hwnd, RECT *r);
+BOOL GetWindowRect(HWND hwnd, RECT *r);
+BOOL SetWindowPos(HWND, HWND, int, int, int, int, unsigned);
+BOOL SetWindowText(HWND, const char *);
+int GetSystemMetrics(int index);
+#else
 inline BOOL GetClientRect(HWND /*hwnd*/, RECT *r)
 {
   if (r) { r->left = r->top = 0; r->right = 0; r->bottom = 0; }
@@ -1059,7 +1075,9 @@ inline BOOL GetWindowRect(HWND /*hwnd*/, RECT *r)
   return TRUE; // TODO(macos): real impl needs SDL window / Metal.
 }
 inline BOOL SetWindowPos(HWND, HWND, int, int, int, int, unsigned)
-{ return TRUE; }     // TODO(macos): real impl needs SDL window / Metal.
+{ return TRUE; }
+inline BOOL SetWindowText(HWND, const char *)   { return TRUE; }
+#endif
 inline LONG GetWindowLong(HWND, int)            { return 0; }   // TODO(macos)
 inline LONG SetWindowLong(HWND, int, LONG)      { return 0; }   // TODO(macos)
 inline BOOL ClientToScreen(HWND, POINT *)       { return TRUE; }
@@ -1067,8 +1085,6 @@ inline BOOL ScreenToClient(HWND, POINT *)       { return TRUE; }
 inline BOOL AdjustWindowRect(RECT *, DWORD, BOOL) { return TRUE; }
 inline BOOL ShowWindow(HWND, int)               { return TRUE; }
 inline BOOL UpdateWindow(HWND)                  { return TRUE; }
-// Window title: no OS window yet. TODO(macos): SDL_SetWindowTitle.
-inline BOOL SetWindowText(HWND, const char *)   { return TRUE; }
 inline BOOL SetWindowTextA(HWND h, const char *s)  { return SetWindowText(h, s); }
 inline BOOL SetWindowTextW(HWND, const WCHAR *) { return TRUE; }
 inline HWND GetDesktopWindow()                  { return nullptr; }
@@ -1081,12 +1097,14 @@ inline BOOL IsWindow(HWND h)                    { return h != nullptr; }
 #define SM_CXSCREEN 0
 #define SM_CYSCREEN 1
 #endif
+#if !defined(__linux__)
 inline int GetSystemMetrics(int index)
 {
   if (index == SM_CXSCREEN) return 1920;
   if (index == SM_CYSCREEN) return 1080;
   return 0; // TODO(macos): real impl needs SDL/AppKit display query.
 }
+#endif
 
 // ---------------------------------------------------------------------------
 // Monitor enumeration (dx8wrapper full-screen handling).
@@ -1230,14 +1248,14 @@ typedef struct tagABC { int abcA; UINT abcB; int abcC; } ABC, *LPABC;
 
 // GDI device-context / object stubs.
 //
-// On macOS the font-rasterization subset (GetDC/CreateFont/CreateDIBSection/
+// On macOS and Linux the font-rasterization subset (GetDC/CreateFont/CreateDIBSection/
 // SelectObject/ExtTextOutW/GetTextMetrics/GetTextExtentPoint32W/colors/delete)
-// is implemented for real via Core Text + Core Graphics in
-// cmake/dx8_stub/gdi_text.mm (linked through the `d3d8` target). So those are
+// is implemented for real (Core Text in cmake/dx8_stub/gdi_text.mm, FreeType in
+// cmake/dx8_stub/gdi_text_linux.cpp, linked through the `d3d8` target). So those are
 // declared `extern` here, not defined inline. The remaining GDI calls (BitBlt,
 // pixels, gamma, ANSI text, char-widths) have no consumers in the macOS build
 // and stay as harmless inline stubs.
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 extern HDC     GetDC(HWND);
 extern int     ReleaseDC(HWND, HDC);
 extern HDC     CreateCompatibleDC(HDC);
@@ -1406,6 +1424,16 @@ inline HANDLE FindFirstFile(const char *searchSpec, WIN32_FIND_DATA *fd)
   // Both collapse to "*"; callers apply their own attribute/extension filter.
   if (pattern == "*." || pattern == "*.*") pattern = "*";
 
+  // Rallypoint: Win32 wildcards are only * and ?. fnmatch also reads [..] as a character class, so a literal file name
+  // such as "[RANK] Desert Vortex ZH v1.map" matched nothing and the engine never saw that map (getFileInfo, and with it the
+  // map cache, failed; the launcher then started the default map instead). The separators were turned into '/' above, so
+  // a backslash here can only be this escape.
+  {
+    std::string escaped;
+    for (char c : pattern) { if (c == '[' || c == ']') escaped += '\\'; escaped += c; }
+    pattern = escaped;
+  }
+
   const char *openPath = dirPart.empty() ? "." : dirPart.c_str();
   DIR *d = ::opendir(openPath);
   if (!d) return INVALID_HANDLE_VALUE;
@@ -1515,10 +1543,12 @@ inline int MessageBoxW(void * /*hwnd*/, const WCHAR *text,
 // cursor as needed. A non-null HCURSOR is the engine's "show some cursor"
 // signal; null is "hide cursor (engine draws its own)".
 // ---------------------------------------------------------------------------
+#if defined(__APPLE__)
 extern "C" int   MetalCursor_Show(int show);
 extern "C" int   MetalCursor_WarpClient(int clientX, int clientY);
 extern "C" void* MetalCursor_LoadAni(const char* path);
 extern "C" void  MetalCursor_SetActiveAni(void* handle);
+#endif
 
 // Forward declaration so the inline LoadCursorFromFile below can call
 // the path normaliser. The full definition lives in apple_path_shim.h,
@@ -1526,6 +1556,7 @@ extern "C" void  MetalCursor_SetActiveAni(void* handle);
 // inline-body parsing happy regardless of include order at the call site.
 namespace apple_path { const char* normalize(const char* path); }
 
+#if defined(__APPLE__)
 inline HCURSOR SetCursor(HCURSOR c) {
     // The engine alternates SetCursor(nullptr) <-> SetCursor(bitmap) each time
     // the cursor mode flips between "software-only" and "system+software".
@@ -1561,15 +1592,36 @@ inline HCURSOR LoadCursorFromFile(const char *path) {
     // recognises 0x1 and treats it as "no cursor".
     return h ? (HCURSOR)h : (HCURSOR)0x1;
 }
+#elif defined(__linux__)
+extern "C" void* LinuxCursor_Load(const char* path);
+extern "C" void  LinuxCursor_Set(void* handle);
+inline HCURSOR SetCursor(HCURSOR c) { LinuxCursor_Set((void*)c); return nullptr; }
+inline int     ShowCursor(BOOL) { return 0; }
+inline HCURSOR LoadCursorFromFile(const char *path) { void* h = LinuxCursor_Load(path); return h ? (HCURSOR)h : (HCURSOR)(uintptr_t)1; }
+#else
+inline HCURSOR SetCursor(HCURSOR) { return nullptr; }
+inline int     ShowCursor(BOOL) { return 0; }
+inline HCURSOR LoadCursorFromFile(const char *) { return (HCURSOR)(uintptr_t)1; }
+#endif
 inline HCURSOR LoadCursorFromFileA(const char *p)        { return LoadCursorFromFile(p); }
+#if defined(__APPLE__)
 inline BOOL    GetCursorPos(POINT *p)  { if (p) { p->x = 0; p->y = 0; } return TRUE; }
 inline BOOL    SetCursorPos(int x, int y) { return MetalCursor_WarpClient(x, y) ? TRUE : FALSE; }
+#else
+inline BOOL    GetCursorPos(POINT *p)  { if (p) { p->x = 0; p->y = 0; } return TRUE; }
+inline BOOL    SetCursorPos(int, int) { return TRUE; }
+#endif
 inline BOOL    ClipCursor(const RECT * /*r*/)            { return TRUE; }
 inline BOOL    IsIconic(HWND /*hwnd*/)                   { return FALSE; }
 // Keyboard state: no OS keyboard polling yet. Reports "not pressed".
 // TODO(macos): real impl reads SDL keyboard state.
 inline SHORT   GetAsyncKeyState(int /*vk*/)              { return 0; }
 inline SHORT   GetKeyState(int /*vk*/)                   { return 0; }
+
+// Windows atomics. LONG is 32-bit here, so these must not use `long` (64-bit on LP64).
+inline LONG InterlockedIncrement(volatile LONG *p) { return __atomic_add_fetch(p, 1, __ATOMIC_SEQ_CST); }
+inline LONG InterlockedDecrement(volatile LONG *p) { return __atomic_sub_fetch(p, 1, __ATOMIC_SEQ_CST); }
+inline LONG InterlockedExchange(volatile LONG *p, LONG v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
 
 // ---------------------------------------------------------------------------
 // CreateThread -> pthread. Maps the Win32 LPTHREAD_START_ROUTINE (DWORD(void*))
@@ -1831,9 +1883,11 @@ inline BOOL DeleteFile(const char *path)
 inline BOOL DeleteFileA(const char *path) { return DeleteFile(path); }
 
 // --- Command line. ---------------------------------------------------------
-// The real process command line is not reconstructed here; callers only need a
-// non-null string. TODO(macos): stash argv at startup if exact text is needed.
-inline char *GetCommandLineA() { static char s_empty[1] = {0}; return s_empty; }
+// main() stores the real command line here (joined the Windows way) so the engine's
+// parser sees the flags it was started with (-xres/-yres/-fullscreen/-mod ...).
+inline std::string &CommandLineStorage() { static std::string s; return s; }
+inline void SetCommandLineA(const char *cmd) { CommandLineStorage() = cmd ? cmd : ""; }
+inline char *GetCommandLineA() { return &CommandLineStorage()[0]; } // an empty string points at its terminator
 inline char *GetCommandLine()  { return GetCommandLineA(); }
 
 // --- COM task allocator (SHGetKnownFolderPath partner). --------------------
@@ -2118,17 +2172,26 @@ typedef struct tagPAINTSTRUCT {
   BYTE rgbReserved[32];
 } PAINTSTRUCT, *PPAINTSTRUCT, *LPPAINTSTRUCT;
 
+#if defined(__linux__)
+ATOM RegisterClass(const WNDCLASS *wc);
+BOOL UnregisterClass(const char *, HINSTANCE);
+HWND CreateWindow(const char *, const char *, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, void *);
+HWND CreateWindowEx(DWORD, const char *, const char *, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, void *);
+BOOL DestroyWindow(HWND);
+extern "C" int Linux_CreateVulkanSurface(void* hwnd, void* instance, void* getProc, void** surface);
+#else
 inline ATOM RegisterClass(const WNDCLASS * /*wc*/)  { return (ATOM)1; }
-inline ATOM RegisterClassA(const WNDCLASS *wc)      { return RegisterClass(wc); }
 inline BOOL UnregisterClass(const char *, HINSTANCE){ return TRUE; }
 inline HWND CreateWindow(const char *, const char *, DWORD, int, int, int, int,
                          HWND, HMENU, HINSTANCE, void *) { return nullptr; }
 inline HWND CreateWindowEx(DWORD, const char *, const char *, DWORD, int, int, int, int,
                            HWND, HMENU, HINSTANCE, void *) { return nullptr; }
+inline BOOL DestroyWindow(HWND) { return TRUE; }
+#endif
+inline ATOM RegisterClassA(const WNDCLASS *wc)      { return RegisterClass(wc); }
 inline LRESULT DefWindowProc(HWND, UINT, WPARAM, LPARAM) { return 0; }
 inline LRESULT DefWindowProcA(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProc(h, m, w, l); }
 inline void PostQuitMessage(int /*exitCode*/) { }
-inline BOOL DestroyWindow(HWND) { return TRUE; }
 inline LRESULT SendMessage(HWND, UINT, WPARAM, LPARAM) { return 0; }
 inline BOOL PostMessage(HWND, UINT, WPARAM, LPARAM) { return TRUE; }
 

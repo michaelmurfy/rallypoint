@@ -81,6 +81,8 @@ const DIDATAFORMAT c_dfDIJoystick  = {0};
 const DIDATAFORMAT c_dfDIJoystick2 = {0};
 }
 
+// Linux links Dependencies/D3DX8Compat for these. The copies here would be duplicates.
+#if !defined(RTS_PLATFORM_LINUX)
 // ==========================================================================
 // D3DX matrix / vector math (implemented for real -- pure CPU math)
 // ==========================================================================
@@ -320,3 +322,4 @@ HRESULT WINAPI D3DXCreateTextureFromFileExA(LPDIRECT3DDEVICE8, LPCSTR, UINT, UIN
 }
 
 } // extern "C"  (texture/shader)
+#endif

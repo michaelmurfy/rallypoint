@@ -66,6 +66,7 @@
 #pragma once
 
 #include "always.h"
+#include "detmath.h"
 #include "wwmath.h"
 #include <assert.h>
 #ifdef _UNIX
@@ -708,7 +709,7 @@ WWINLINE void Vector3::Scale(const Vector3 & scale)
  *=============================================================================================*/
 WWINLINE void Vector3::Rotate_X(float angle)
 {
-	Rotate_X(sinf(angle),cosf(angle));
+	Rotate_X(DetMath::sinf(angle),DetMath::cosf(angle));
 }
 
 
@@ -748,7 +749,7 @@ WWINLINE void Vector3::Rotate_X(float s_angle,float c_angle)
  *=============================================================================================*/
 WWINLINE void Vector3::Rotate_Y(float angle)
 {
-	Rotate_Y(sinf(angle),cosf(angle));
+	Rotate_Y(DetMath::sinf(angle),DetMath::cosf(angle));
 }
 
 
@@ -788,7 +789,7 @@ WWINLINE void Vector3::Rotate_Y(float s_angle,float c_angle)
  *=============================================================================================*/
 WWINLINE void Vector3::Rotate_Z(float angle)
 {
-	Rotate_Z(sinf(angle),cosf(angle));
+	Rotate_Z(DetMath::sinf(angle),DetMath::cosf(angle));
 }
 
 

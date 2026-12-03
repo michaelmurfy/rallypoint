@@ -10,6 +10,11 @@ if(RTS_BUILD_ZEROHOUR_TOOLS)
     add_subdirectory(WorldBuilder)
 endif()
 
+# Rallypoint builds only the map editor (MFC, Windows 32-bit): it does not need the other tools.
+if(RTS_BUILD_WORLDBUILDER AND NOT RTS_BUILD_ZEROHOUR_TOOLS)
+    add_subdirectory(WorldBuilder)
+endif()
+
 # Build less useful tool/test binaries.
 if(RTS_BUILD_ZEROHOUR_EXTRAS)
     add_subdirectory(Autorun)

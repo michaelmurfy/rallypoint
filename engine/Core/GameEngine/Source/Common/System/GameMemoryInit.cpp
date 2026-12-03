@@ -119,7 +119,7 @@ void userMemoryManagerInitPools()
 	}
 	strlcat(buf, "\\Data\\INI\\MemoryPools.ini", ARRAY_SIZE(buf));
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 	FILE* fp = fopen(::apple_path::normalize(buf), "r");
 #else
 	FILE* fp = fopen(buf, "r");

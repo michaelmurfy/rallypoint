@@ -31,6 +31,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/ActionManager.h"
+#include "detmath.h"
 #include "Common/GlobalData.h"
 #include "Common/Money.h"
 #include "Common/Player.h"
@@ -480,7 +481,7 @@ void POWTruckAIUpdate::updateCollectingTarget()
 	{
 
 		// are we close enough to tell them to start moving to us
-		Real distSq = pow( us->getGeometryInfo().getBoundingSphereRadius() * 2.0f, 2 );
+		Real distSq = DetMath::pow( us->getGeometryInfo().getBoundingSphereRadius() * 2.0f, 2 );
 		if( ThePartitionManager->getDistanceSquared( us, target, FROM_CENTER_2D ) <= distSq )
 		{
 

@@ -4067,6 +4067,9 @@ void Player::crc( Xfer *xfer )
 
 	xfer->xferInt( &m_skillPoints );
 	xfer->xferInt( &m_sciencePurchasePoints );
+	// Rallypoint: these two feed the player checksum but were not in the sync log, so a mismatch that began here (Mac host,
+	// Windows client, frame 11100: objects and partition equal, PlayerList different) could not be traced.
+	CRCDEBUG_LOG(("Player %d skillPoints %d sciencePurchasePoints %d", m_playerIndex, m_skillPoints, m_sciencePurchasePoints));
 
 }
 

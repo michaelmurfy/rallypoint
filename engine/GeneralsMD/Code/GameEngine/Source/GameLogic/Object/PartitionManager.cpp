@@ -50,6 +50,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/ActionManager.h"
+#include "detmath.h"
 #include "Common/DiscreteCircle.h"
 #include "Common/GameEngine.h"
 #include "Common/GameState.h"
@@ -993,7 +994,7 @@ public:
 	PartitionContactListNode*			m_next;			///< next node
 	PartitionData*								m_obj;			///< one object that is possibly colliding
 	PartitionData*								m_other;		///< the other object (or null for collisions with the terrain)
-	Int														m_hashValue;///< index into hash table
+	Int														m_hashValue;///< hash of the pair (Rallypoint: the whole hash, not the index, so the table can grow)
 };
 
 inline PartitionContactListNode::~PartitionContactListNode() { }
@@ -1015,14 +1016,21 @@ private:
 	enum { PartitionContactList_SOCKET_COUNT = 5381 };
 
 
-	PartitionContactListNode* m_contactHash[PartitionContactList_SOCKET_COUNT];
+	// Rallypoint: the table was a fixed 5381 sockets. A few thousand objects in one partition cell (a wave dying in one
+	// place on an Art of Defense map) are millions of pairs, hundreds to a socket, and every new pair walked its socket's
+	// list: one frame took a second. The table now grows with the number of pairs. It only answers "is this pair already
+	// noted"; the contacts are still processed in the order they were added, so nothing plays out differently.
+	std::vector<PartitionContactListNode*> m_contactHash;
+	UnsignedInt m_contactCount;
 	PartitionContactListNode* m_contactList;
+
+	void growContactHash();
 
 public:
 
-	PartitionContactList()
+	PartitionContactList() : m_contactHash(PartitionContactList_SOCKET_COUNT, nullptr)
 	{
-		memset(m_contactHash, 0, sizeof(m_contactHash));
+		m_contactCount = 0;
 		m_contactList = nullptr;
 	}
 
@@ -2439,8 +2447,8 @@ void PartitionContactList::addToContactList( PartitionData *obj, PartitionData *
 		return;
 
 	// compute hash index based on object's ids.
-	UnsignedInt hashValue = hash2ints(obj_obj->getID(), other_obj->getID());
-	hashValue %= PartitionContactList_SOCKET_COUNT;
+	const UnsignedInt pairHash = hash2ints(obj_obj->getID(), other_obj->getID());
+	UnsignedInt hashValue = pairHash % (UnsignedInt)m_contactHash.size();
 
 	// make sure given hit has not already been recorded
 	for (PartitionContactListNode* cd = m_contactHash[ hashValue ]; cd; cd = cd->m_nextHash )
@@ -2457,7 +2465,7 @@ void PartitionContactList::addToContactList( PartitionData *obj, PartitionData *
 	PartitionContactListNode *ncd = newInstance(PartitionContactListNode);
 	ncd->m_obj = obj;
 	ncd->m_other = other;
-	ncd->m_hashValue = hashValue;
+	ncd->m_hashValue = (Int)pairHash;
 
 	// add to hash table
 	ncd->m_nextHash = m_contactHash[ hashValue ];
@@ -2466,6 +2474,9 @@ void PartitionContactList::addToContactList( PartitionData *obj, PartitionData *
 	// add to list of contacts for this frame
 	ncd->m_next = m_contactList;
 	m_contactList = ncd;
+
+	if (++m_contactCount > 4 * (UnsignedInt)m_contactHash.size())
+		growContactHash();
 
 
 #if 0
@@ -2517,6 +2528,19 @@ aggcount,aggtotal/(aggcount*PartitionContactList_SOCKET_COUNT),(aggfull*100)/(ag
 }
 
 //-----------------------------------------------------------------------------
+void PartitionContactList::growContactHash()
+{
+	const size_t newSize = m_contactHash.size() * 8 + 1;
+	m_contactHash.assign(newSize, nullptr);
+	for (PartitionContactListNode* cd = m_contactList; cd; cd = cd->m_next)
+	{
+		const UnsignedInt socket = (UnsignedInt)cd->m_hashValue % (UnsignedInt)newSize;
+		cd->m_nextHash = m_contactHash[socket];
+		m_contactHash[socket] = cd;
+	}
+}
+
+//-----------------------------------------------------------------------------
 void PartitionContactList::removeSpecificPartitionData(PartitionData* data)
 {
 	for (PartitionContactListNode* cd = m_contactList; cd; cd = cd->m_next)
@@ -2540,7 +2564,11 @@ void PartitionContactList::resetContactList()
 		deleteInstance(cd);
 	}
 
-	memset(m_contactHash, 0, sizeof(m_contactHash));
+	if (m_contactHash.size() != PartitionContactList_SOCKET_COUNT)
+		std::vector<PartitionContactListNode*>(PartitionContactList_SOCKET_COUNT, nullptr).swap(m_contactHash);
+	else
+		std::fill(m_contactHash.begin(), m_contactHash.end(), (PartitionContactListNode*)nullptr);
+	m_contactCount = 0;
 	m_contactList = nullptr;
 }
 
@@ -5757,7 +5785,7 @@ void hLineAddThreat(Int x1, Int x2, Int y, void *threatValueParms)
 		if (x < 0 || x >= ThePartitionManager->m_cellCountX)
 			continue;
 
-		distance = sqrt( pow(x - parms->xCenter, 2) + pow(y - parms->yCenter, 2) );
+		distance = sqrt( DetMath::pow(x - parms->xCenter, 2) + DetMath::pow(y - parms->yCenter, 2) );
 		mulVal = 1 - distance / parms->radius;
 		if (mulVal < 0.0f)
 			mulVal = 0.0f;
@@ -5785,7 +5813,7 @@ void hLineRemoveThreat(Int x1, Int x2, Int y, void *threatValueParms)
 		if (x < 0 || x >= ThePartitionManager->m_cellCountX)
 			continue;
 
-		distance = sqrt( pow(x - parms->xCenter, 2) + pow(y - parms->yCenter, 2) );
+		distance = sqrt( DetMath::pow(x - parms->xCenter, 2) + DetMath::pow(y - parms->yCenter, 2) );
 		mulVal = 1 - distance / parms->radius;
 		if (mulVal < 0.0f)
 			mulVal = 0.0f;
@@ -5813,7 +5841,7 @@ void hLineAddValue(Int x1, Int x2, Int y, void *threatValueParms)
 		if (x < 0 || x >= ThePartitionManager->m_cellCountX)
 			continue;
 
-		distance = sqrt( pow(x - parms->xCenter, 2) + pow(y - parms->yCenter, 2) );
+		distance = sqrt( DetMath::pow(x - parms->xCenter, 2) + DetMath::pow(y - parms->yCenter, 2) );
 		mulVal = 1 - distance / parms->radius;
 		if (mulVal < 0.0f)
 			mulVal = 0.0f;
@@ -5841,7 +5869,7 @@ void hLineRemoveValue(Int x1, Int x2, Int y, void *threatValueParms)
 		if (x < 0 || x >= ThePartitionManager->m_cellCountX)
 			continue;
 
-		distance = sqrt( pow(x - parms->xCenter, 2) + pow(y - parms->yCenter, 2) );
+		distance = sqrt( DetMath::pow(x - parms->xCenter, 2) + DetMath::pow(y - parms->yCenter, 2) );
 		mulVal = 1 - distance / parms->radius;
 		if (mulVal < 0.0f)
 			mulVal = 0.0f;

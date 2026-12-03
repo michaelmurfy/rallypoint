@@ -96,7 +96,7 @@ static FILE* openStatsLogFile()
 	AsciiString statsFile = TheGlobalData->m_baseStatsDir;
 	statsFile.concat(computerName);
 	statsFile.concat(".txt");
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 	return fopen( ::apple_path::normalize(statsFile.str()), "a+");
 #else
 	return fopen(statsFile.str(), "a+");
@@ -239,7 +239,7 @@ void RecorderClass::cleanUpReplayFile()
 		debugFname.truncateBy(3);
 		debugFname.concat("txt");
 		UnsignedInt fileSize = 0;
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 		FILE *fp = fopen( ::apple_path::normalize(logFileName), "rb");
 #else
 		FILE *fp = fopen(logFileName, "rb");
@@ -262,7 +262,7 @@ void RecorderClass::cleanUpReplayFile()
 		else
 		{
 			DEBUG_LOG(("manual copy of %s", logFileName));
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 			FILE *ifp = fopen( ::apple_path::normalize(logFileName), "rb");
 			FILE *ofp = fopen( ::apple_path::normalize(debugFname.str()), "wb");
 #else
@@ -1655,7 +1655,7 @@ AsciiString RecorderClass::getLastReplayFileName()
 			testString.format("%s%s%s", getReplayDir().str(), full.str(), replayExtention);
 
 			FILE *fp;
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 			fp = fopen( ::apple_path::normalize(testString.str()), "rb");
 #else
 			fp = fopen(testString.str(), "rb");
@@ -1673,7 +1673,7 @@ AsciiString RecorderClass::getLastReplayFileName()
 			{
 				fullPlusNum.format("%s_%d", full.str(), test);
 				testString.format("%s%s%s", getReplayDir().str(), fullPlusNum.str(), replayExtention);
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 				fp = fopen( ::apple_path::normalize(testString.str()), "rb");
 #else
 				fp = fopen(testString.str(), "rb");

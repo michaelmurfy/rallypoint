@@ -37,6 +37,7 @@ add_subdirectory(GameEngineDevice)
 # Contains the main game exe target.
 add_subdirectory(Main)
 
-if (RTS_BUILD_ZEROHOUR_TOOLS OR RTS_BUILD_ZEROHOUR_EXTRAS)
+option(RTS_BUILD_WORLDBUILDER "Build only the Zero Hour map editor" OFF)
+if (RTS_BUILD_ZEROHOUR_TOOLS OR RTS_BUILD_ZEROHOUR_EXTRAS OR RTS_BUILD_WORLDBUILDER)
     add_subdirectory(Tools)
 endif()

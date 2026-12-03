@@ -39,6 +39,7 @@
 #define DEFINE_WEAPONPREFIRE_NAMES
 
 #include "Common/crc.h"
+#include "detmath.h"
 #include "Common/CRCDebug.h"
 #include "Common/GameAudio.h"
 #include "Common/GameState.h"
@@ -905,7 +906,7 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 			targetPos.set( victimPos );
 		}
 		Real reAngle = getWeaponRecoilAmount();
-		Real reDir = reAngle != 0.0f ? (atan2(victimPos->y - sourcePos->y, victimPos->x - sourcePos->x)) : 0.0f;
+		Real reDir = reAngle != 0.0f ? (DetMath::atan2(victimPos->y - sourcePos->y, victimPos->x - sourcePos->x)) : 0.0f;
 		VeterancyLevel v = sourceObj->getVeterancyLevel();
 		const FXList* fx = isProjectileDetonation ? getProjectileDetonateFX(v) : getFireFX(v);
 
@@ -2117,7 +2118,7 @@ Bool Weapon::computeApproachTarget(const Object *source, const Object *target, c
 		if (source->isAboveTerrain())
 		{
 			// Don't do a 180 degree turn.
-			Real angle = atan2(-dir.y, -dir.x);
+			Real angle = DetMath::atan2(-dir.y, -dir.x);
 			Real relAngle = source->getOrientation()- angle;
 			if (relAngle>2*PI) relAngle -= 2*PI;
 			if (relAngle<-2*PI) relAngle += 2*PI;
@@ -2130,7 +2131,7 @@ Bool Weapon::computeApproachTarget(const Object *source, const Object *target, c
 
 		if (angleOffset != 0.0f)
 		{
-			Real angle = atan2(dir.y, dir.x);
+			Real angle = DetMath::atan2(dir.y, dir.x);
 			dir.x = (Real)Cos(angle + angleOffset);
 			dir.y = (Real)Sin(angle + angleOffset);
 		}
@@ -2177,7 +2178,7 @@ Bool Weapon::computeApproachTarget(const Object *source, const Object *target, c
 
 		if (angleOffset != 0.0f)
 		{
-			Real angle = atan2(dir.y, dir.x);
+			Real angle = DetMath::atan2(dir.y, dir.x);
 			dir.x = (Real)Cos(angle + angleOffset);
 			dir.y = (Real)Sin(angle + angleOffset);
 		}
@@ -3016,11 +3017,16 @@ void Weapon::processRequestAssistance( const Object *requestingObject, Object *v
 	Coord3D& worldPos
 )
 {
-	if( launcher->getContainedBy() )
+	const Object* containedBy = launcher->getContainedBy();
+	if( containedBy )
 	{
 		// If we are in an enclosing container, our launch position is our actual position.  Yes, I am putting
 		// a minor case and an oft used function, but the major case is huge and full of math.
-		if(launcher->getContainedBy()->getContain()->isEnclosingContainerFor(launcher))
+		// Rallypoint: the container can lack a contain module (stale containedBy, e.g. after the container
+		// was sold, destroyed or replaced without ejecting properly); calling the virtual on null crashed
+		// with SIGSEGV firing a dumb projectile (2026-12-03 Mac report). Treat that as not enclosed.
+		ContainModuleInterface* contain = containedBy->getContain();
+		if( contain && contain->isEnclosingContainerFor(launcher) )
 		{
 			worldTransform = *launcher->getTransformMatrix();
 			Vector3 tmp = worldTransform.Get_Translation();
@@ -3028,6 +3034,10 @@ void Weapon::processRequestAssistance( const Object *requestingObject, Object *v
 			worldPos.y = tmp.Y;
 			worldPos.z = tmp.Z;
 			return;
+		}
+		else if( !contain )
+		{
+			DEBUG_LOG(("calcProjectileLaunchPosition: launcher is contained by something with no contain module"));
 		}
 	}
 

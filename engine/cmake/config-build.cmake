@@ -2,14 +2,17 @@
 option(RTS_BUILD_CORE_TOOLS "Build core tools" ON)
 option(RTS_BUILD_CORE_EXTRAS "Build core extra tools/tests" OFF)
 option(RTS_BUILD_ZEROHOUR "Build Zero Hour code." ON)
-option(RTS_BUILD_GENERALS "Build Generals code." ON)
+# Generals (the base game's code) is not part of this repository's trimmed engine copy.
+option(RTS_BUILD_GENERALS "Build Generals code." OFF)
 option(RTS_BUILD_OPTION_PROFILE "Build code with the \"Profile\" configuration." OFF)
 option(RTS_BUILD_OPTION_PROFILE_TRACY "Build code with Tracy profiling enabled." OFF)
 option(RTS_BUILD_OPTION_DEBUG "Build code with the \"Debug\" configuration." OFF)
 option(RTS_BUILD_OPTION_ASAN "Build code with Address Sanitizer." OFF)
 option(RTS_BUILD_OPTION_VC6_FULL_DEBUG "Build VC6 with full debug info." OFF)
 option(RTS_BUILD_OPTION_FFMPEG "Enable FFmpeg support" OFF)
-option(RTS_BUILD_EXTERNAL_CONTROL "Build the external-control API server (HTTP/WebSocket)." ON)
+# Rallypoint: off. The server listens on 127.0.0.1:3459/3460 with no authentication and can pause
+# the game and issue commands, so any local process or web page could drive a player's game.
+option(RTS_BUILD_EXTERNAL_CONTROL "Build the external-control API server (HTTP/WebSocket)." OFF)
 
 if(NOT RTS_BUILD_ZEROHOUR AND NOT RTS_BUILD_GENERALS)
     set(RTS_BUILD_ZEROHOUR TRUE)

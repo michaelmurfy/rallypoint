@@ -27,6 +27,7 @@
 #include "GameNetwork/IPEnumeration.h"
 #include "GameNetwork/networkutil.h"
 #include "GameClient/ClientInstance.h"
+#include "GameNetwork/RelayWire.h"
 
 #if defined(__APPLE__)
 // TheSuperHackers @port macOS: native IPv4 interface enumeration (see getAddresses).
@@ -62,6 +63,16 @@ EnumeratedIP * IPEnumeration::getAddresses()
 {
 	if (m_IPlist)
 		return m_IPlist;
+
+	// Playing through a Rallypoint relay: the only network this game has is the relay's virtual one. Every menu
+	// that lists or picks an address (Options, the LAN lobby, Direct Connect) then sees just that, never the
+	// adapters of the machine's real network.
+	if (RelayWire::config().on)
+	{
+		const uint32_t v = RelayWire::config().vip;
+		addNewIP((UnsignedByte)(v >> 24), (UnsignedByte)(v >> 16), (UnsignedByte)(v >> 8), (UnsignedByte)v);
+		return m_IPlist;
+	}
 
 #if defined(__APPLE__)
 	// TheSuperHackers @port macOS: enumerate local IPv4 interfaces with getifaddrs()
@@ -248,6 +259,10 @@ AsciiString IPEnumeration::getMachineName()
 		return "";
 	}
 
+	// Rallypoint: a host name such as `pc.example.org` is a name of the computer on a network, not a player name; the
+	// first part is what people call the machine.
+	if (char *dot = strchr(hostname, '.'))
+		*dot = 0;
 	return AsciiString(hostname);
 }
 

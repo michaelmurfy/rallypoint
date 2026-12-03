@@ -29,6 +29,7 @@ if(APPLE)
         -fno-strict-aliasing
         -Wno-deprecated-declarations    # Apple deprecates plenty of POSIX symbols we still use
         -fdeclspec                      # engine + DX8/Bink stub headers use __declspec(...)
+        -ffp-contract=off               # never fuse a*b+c into one rounding: multiplayer needs the same bits as the x86 build
     )
 
     # Allow the same math constants idiom the rest of the code uses.
