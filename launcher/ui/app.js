@@ -37,6 +37,9 @@ const ICONS = {
   prev: "M15.400 7.400 14 6l-6 6 6 6 1.400-1.400L10.800 12z",
   folder: "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z",
   next: "M8.600 16.600 10 18l6-6-6-6-1.400 1.400L13.200 12z",
+  lock: "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z",
+  unlock: "M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10z",
+  team: "M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z",
 };
 function icon(name) {
   const ns = "http://www.w3.org/2000/svg";
@@ -143,6 +146,7 @@ function emptyState(ic, title, text, ...actions) {
 const callout = (kind, text, ...actions) => h("div", { class: "callout " + kind, role: kind === "bad" ? "alert" : "status" }, h("span", {}, text), actions);
 const skeletonLines = (n) => Array.from({ length: n }, () => h("span", { class: "skeleton skelrow", "aria-hidden": "true" }));
 
+const scrollMotion = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
 const errText = (e) => (typeof e === "string" ? e : (e && e.message) || String(e));
 
 // ---------------------------------------------------------------- state
@@ -340,10 +344,10 @@ function updatesCard() {
   const betaNote = h("div", { class: "muted small" });
   const drawBetaNote = () => {
     betaNote.textContent = store.cfg.beta_updates
-      ? "You get new features early, and the rough edges with them."
+      ? "New features early, rough edges included."
       : store.cfg.version_is_beta
-        ? "You are on a beta now. With this off you stay on it until the next full release."
-        : "Off: only full releases. On: new features early, less tested.";
+        ? "You stay on this beta until the next full release."
+        : "New features early, less tested.";
   };
   const beta = h("input", { type: "checkbox", "aria-label": "Get beta releases", checked: !!store.cfg.beta_updates, onchange: async () => {
     try {
@@ -368,7 +372,7 @@ function updatesCard() {
   return h("div", { class: "card" }, h("h2", {}, "Updates"),
     setting(`Rallypoint ${store.cfg.version}`, fb.el, changelog, check),
     actions,
-    setting("Check when Rallypoint starts", "And every six hours while it is open.", h("label", { class: "switch" }, auto)),
+    setting("Check when Rallypoint starts", "", h("label", { class: "switch" }, auto)),
     setting("Get beta releases", betaNote, h("label", { class: "switch" }, beta)));
 }
 
@@ -486,10 +490,10 @@ function mapsCard(installed) { // installed(pack name) -> how many of its maps a
   function render() {
     const m = store.maps;
     if (!m) return;
-    info.textContent = m.count ? `${m.count} map${m.count === 1 ? "" : "s"} installed in ${m.dir}` : "No extra maps installed yet.";
+    info.textContent = m.count ? `${m.count} map${m.count === 1 ? "" : "s"} in ${m.dir}` : "";
     fill(list, m.packs.map((p) => {
       const row = h("div", { class: "mappack" },
-        h("div", {}, h("h3", {}, p.name, have(p) ? h("span", { class: "pill ok packhave" }, `${have(p)} in your maps`) : null), h("p", { class: "muted small" }, `${p.description} About ${p.size_mb} MB.`)),
+        h("div", {}, h("h3", {}, p.name, have(p) ? h("span", { class: "pill ok packhave" }, `${have(p)} in your maps`) : null), h("p", { class: "muted small" }, `${p.description} ${p.size_mb} MB.`)),
         p.manual
           ? h("div", { class: "row" },
             h("button", { class: "btn small", onclick: () => invoke("maps_open_pack_page", { id: p.id }).catch((e) => say(errText(e), "bad")) }, "Open download page"),
@@ -518,7 +522,7 @@ function mapsCard(installed) { // installed(pack name) -> how many of its maps a
   render();
   const el = h("div", { class: "stack" }, info, list,
     h("div", { class: "mappack ownmaps" },
-      h("div", {}, h("h3", {}, "Your own maps"), h("p", { class: "muted small" }, "Maps you downloaded yourself: an archive (zip, 7z, rar) or a folder that holds map folders.")),
+      h("div", {}, h("h3", {}, "Your own maps"), h("p", { class: "muted small" }, "A zip, 7z or rar, or a folder of maps.")),
       h("div", { class: "row" },
         h("button", { class: "btn small", onclick: () => { active = null; render(); pickMaps(false); } }, "Choose a file…"),
         h("button", { class: "btn small", onclick: () => { active = null; render(); pickMaps(true); } }, "Choose a folder…")),
@@ -878,8 +882,10 @@ async function loadMapEntries() {
   return mergeMaps(own, official);
 }
 
-/** Every map, on or off: pick the ones the game should show. Switching a map off moves it aside; nothing is deleted. */
-function mapOrganiser(onLoad) {
+/** Every map, on or off: pick the ones the game should show. Switching a map off moves it aside; nothing is deleted.
+ *  With `room` (the Multiplayer page's setup card) the same list picks the room's map instead: Use (the host) and Send,
+ *  no switching on and off, no solo maps. */
+function mapOrganiser(onLoad, room = null) {
   const LIMIT = 150;
   let own = [], official = [], all = [], q = "", packs = new Set(), view = "all", shown = LIMIT, confirmDelete = false;
   let counts = null, pf = "", sortBy = "name"; // counts: map name -> players, once read (null while counting)
@@ -913,10 +919,12 @@ function mapOrganiser(onLoad) {
   const off = h("button", { class: "btn small", onclick: () => bulk(false) }, "Switch off shown");
   const del = h("button", { class: "btn small ghost danger", onclick: () => remove() }, "Delete shown…");
   const empty = h("div", { class: "listempty", role: "status", hidden: true });
+  const auto = room && shareAutoAccept(); // a guest's "take the host's maps" switch, under the list
+  const roomFoot = room && h("div", { class: "listfoot" }, auto.el);
   const tips = mapTips((m) => m.official ? invoke("official_map_view", { gameDir: store.cfg.game_dir, modFolders: officialFolders(m), name: m.name }) : invoke("map_view", { name: m.name }), (m) => m.name);
   const players = (m) => (m.official ? m.players : counts && m.name in counts ? counts[m.name] : null);
   const playerText = (n) => (n === null ? "" : n === 0 ? "Solo" : `${n} players`);
-  const base = () => all.filter((m) => (!q || m.name.toLowerCase().includes(q)) && (!packs.size || packs.has(m.pack)) && (view === "all" || (view === "on") === m.enabled));
+  const base = () => all.filter((m) => (!q || m.name.toLowerCase().includes(q)) && (!packs.size || packs.has(m.pack)) && (view === "all" || (view === "on") === m.enabled) && !(room && players(m) === 0));
   const visible = () => {
     const v = base().filter((m) => pf === "" || players(m) === Number(pf));
     const byName = (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
@@ -963,15 +971,32 @@ function mapOrganiser(onLoad) {
     const v = visible();
     drawSummary();
     drawChips();
-    result.textContent = all.length ? (v.length === all.length ? `${all.length} maps` : `${v.length} of ${all.length} maps`) : "";
+    result.textContent = all.length ? (v.length === all.length ? `${all.length} map${all.length === 1 ? "" : "s"}` : `${v.length} of ${all.length} maps`) : "";
     clear.hidden = !(q || packs.size || view !== "all" || pf !== "");
     searchClear.hidden = !q;
     empty.hidden = !!v.length;
     list.hidden = !v.length;
     fill(empty, all.length
       ? [h("strong", {}, "No maps match"), h("span", { class: "muted small" }, q ? `Nothing is called \u201c${search.value.trim()}\u201d with these filters.` : "No map fits these filters."), h("button", { class: "btn small", onclick: () => clear.click() }, "Clear filters")]
+      : room ? [h("strong", {}, "No maps yet"), h("span", { class: "muted small" }, "Install a pack or add your own on the Maps page."), h("button", { class: "btn small", onclick: () => go("maps") }, "Open Maps")]
       : [h("strong", {}, "No maps yet"), h("span", { class: "muted small" }, "Install a pack below, or add your own maps from a file or folder.")]);
-    fill(list, v.slice(0, shown).map((m) => {
+    if (room) {
+      const host = room.host(), chosen = room.chosen();
+      roomFoot.hidden = host;
+      fill(list, v.slice(0, shown).map((m) => {
+        const n = players(m), on = m.name === chosen;
+        const use = h("button", { class: "btn small", "aria-label": `Use ${m.name} for the room`, onclick: async () => {
+          use.disabled = true;
+          try { await room.use(m, n); say(`${m.name} is the room's map`, "ok"); } catch (e) { use.disabled = false; say(errText(e), "bad"); }
+        } }, "Use");
+        const row = h("div", { class: "maprow room" + (on ? " chosen" : "") },
+          h("span", { class: "maptext" }, h("span", { class: "mapname" }, m.name), m.official ? h("span", { class: "officialtag" }, "Official") : h("span", { class: "muted small mappack-tag" }, m.pack)),
+          h("span", { class: "small mapplayers" }, playerText(n)),
+          h("span", { class: "rowacts" }, m.official ? null : shareButton(m.name), !host ? null : on ? pill("Room's map", "ok") : use));
+        tips.attach(row.querySelector(".mapname"), m);
+        return row;
+      }));
+    } else fill(list, v.slice(0, shown).map((m) => {
       const box = h("input", { type: "checkbox", checked: m.enabled, "aria-label": `Use ${m.name}`, onchange: async () => {
         try { await invoke("maps_set_enabled", { names: [m.name], enabled: box.checked }); m.enabled = box.checked; row.classList.toggle("on", m.enabled); drawSummary(); }
         catch (e) { box.checked = m.enabled; say(errText(e), "bad"); }
@@ -1028,18 +1053,24 @@ function mapOrganiser(onLoad) {
   }
   refreshers.add(reloadOrganiser);
   reloadOrganiser();
-  const el = h("div", { class: "organiser" },
-    h("div", { class: "row between" }, h("h2", {}, "Your maps"), summary),
-    h("div", { class: "organiser-bar" }, searchBox, packPick, segs),
-    chips,
+  // the room's map or its master changed: the rows say so (the lobby is polled every second, so only on a change)
+  let roomSig = "";
+  const onRoom = () => { const k = `${room.host()}|${room.chosen()}`; if (k !== roomSig) { roomSig = k; draw(); } };
+  if (room) window.addEventListener("zhlobby", onRoom);
+  const el = h("div", { class: "organiser" + (room ? " room" : "") },
+    room ? null : h("div", { class: "row between" }, h("h2", {}, "Your maps"), summary),
+    h("div", { class: "organiser-bar" }, searchBox, packPick, room ? chips : segs),
+    room ? null : chips,
     h("div", { class: "listbox" },
       h("div", { class: "listhead" }, h("div", { class: "row" }, result, clear), h("label", { class: "sortpick" }, h("span", { class: "muted small" }, "Sort by"), sortSel)),
       list,
       empty,
-      h("div", { class: "listfoot" }, h("div", { class: "row" }, on, off), del)),
+      room ? roomFoot : h("div", { class: "listfoot" }, h("div", { class: "row" }, on, off), del)),
     h("div", { class: "row center" }, more),
-    h("p", { class: "muted small" }, "Switched-off maps are moved aside, not deleted. Changes apply the next time the game starts."));
-  return { el, packCount: (name) => own.filter((m) => m.pack === name).length, dispose: () => { tips.remove(); refreshers.delete(reloadOrganiser); document.removeEventListener("pointerdown", closeOutside, true); document.removeEventListener("focusin", closeOutside); document.removeEventListener("keydown", closeOnEscape); } };
+    room ? null : h("p", { class: "muted small" }, "Switched-off maps are moved aside, not deleted."));
+  /** Bring the list into view with the search ready (the setup card's Change map). */
+  const find = () => { el.scrollIntoView({ behavior: scrollMotion(), block: "start" }); search.focus({ preventScroll: true }); };
+  return { el, find, packCount: (name) => own.filter((m) => m.pack === name).length, dispose: () => { tips.remove(); refreshers.delete(reloadOrganiser); window.removeEventListener("zhlobby", onRoom); if (auto) auto.dispose(); document.removeEventListener("pointerdown", closeOutside, true); document.removeEventListener("focusin", closeOutside); document.removeEventListener("keydown", closeOnEscape); } };
 }
 
 // ---------------------------------------------------------------- map editor (World Builder)
@@ -1099,7 +1130,6 @@ function mapsPage() {
   const editor = { el: editorControl() };
   const el = h("div", { class: "page" },
     h("div", { class: "page-head" }, h("h1", {}, "Maps"), editor.el),
-    h("div", { class: "skbanner" }, h("span", { class: "skbanner-icon", "aria-hidden": "true" }, icon("play")), h("div", {}, h("h3", {}, "Play a skirmish on any map"), h("p", { class: "muted small" }, "Press Skirmish on a map below to choose who plays, their generals, teams and where they start."))),
     h("div", { class: "card" }, org.el),
     h("div", { class: "card" }, h("h2", {}, "Get more maps"), packs.el));
   return { el, dispose: () => { packs.dispose(); org.dispose(); editor.el && editor.el.dispose(); } };
@@ -1205,7 +1235,7 @@ function gameFilesPanel(onChange, game = "generals") {
   }, 800));
 
   const steam = h("details", {},
-    h("summary", {}, "Don't have the files on this computer? Download them from Steam"),
+    h("summary", {}, "Download them from Steam"),
     h("div", { class: "stack" },
       h("p", { class: "muted small" }, `${g$.steam} Your password is used only to sign in and is never saved.`),
       h("div", { class: "grid2" }, h("label", { class: "field" }, h("span", {}, "Steam account name"), user), h("label", { class: "field" }, h("span", {}, "Steam password"), pass)),
@@ -1378,7 +1408,7 @@ const AI_BOOST_DESC = [
   "Relentless AI builds twice as fast, with a large supply bonus, early attacks and focused fire.",
 ];
 const aiBoostDesc = (v) => AI_BOOST_DESC[v] || AI_BOOST_DESC[0];
-// Stronger AI is one setting everywhere (Play options, the skirmish dialog, the Online page's Room card). In a room the
+// Stronger AI is one setting everywhere (Play options, the skirmish dialog, the Multiplayer page). In a room the
 // master's choice is everyone's: the others see it, locked, and the controls follow it.
 // `locked` is null on a server that has no lock (only the master can set the level there), else whether the others may not.
 const aiRoom = () => {
@@ -1470,7 +1500,7 @@ function playPage() {
   const picks = h("div", { class: "picks", role: "group", "aria-label": "Extra mods" });
   const game = h("select", { "aria-label": "Game to play" });
   const gameNote = h("span", { class: "muted small" });
-  const extrasField = h("div", { class: "field" }, h("span", {}, "Extra mods"), picks, h("span", { class: "muted small" }, "Loaded on top of the game above."));
+  const extrasField = h("div", { class: "field" }, h("span", {}, "Extra mods"), picks);
   const resSel = h("select", { "aria-label": "Resolution" });
   const cw = h("input", { type: "number", min: 640, value: nat.w, "aria-label": "Width" });
   const ch = h("input", { type: "number", min: 480, value: nat.h, "aria-label": "Height" });
@@ -1481,7 +1511,7 @@ function playPage() {
   const aiNote = h("span", {});
   bindAiSelect(aiSel, () => {
     const r = aiRoom();
-    aiNote.textContent = !r ? `Need a bit more of a challenge? ${aiBoostDesc(aiLocal())}` : r.master ? `Want to change how the AI plays for everyone? You're the room master, so this applies to the whole room. ${aiBoostDesc(aiBoost())}` : r.locked === false ? `Anyone in the room can set this, and it applies to the whole room. ${aiBoostDesc(aiBoost())}` : r.locked ? "The room master has locked this." : "The room master can set this if they choose to.";
+    aiNote.textContent = !r ? aiBoostDesc(aiLocal()) : r.master || r.locked === false ? `${aiBoostDesc(aiBoost())} For the whole room.` : r.locked ? "Locked by the host." : "Set by the host.";
     aiSel.title = aiBoostDesc(aiBoost());
   });
   const files = h("div", { class: "row between" });
@@ -1505,19 +1535,18 @@ function playPage() {
   const play = h("button", { class: "btn primary big", onclick: () => launch(false) }, icon("play"), "Play");
   const hero = h("div", { class: "card hero" }, ...art,
     h("div", { class: "stack tight herotext" }, heroTitle, heroSub, files),
-    h("div", { class: "row heroact" }, play, h("span", { class: "muted small" }, "Opens the game's main menu.")));
+    h("div", { class: "row heroact" }, play));
   const sk = h("button", { class: "btn", onclick: () => launch(true) }, icon("play"), "Start skirmish");
   // Quick Skirmish options, remembered: how many computer opponents (fewer if the map has fewer places) and how hard they are
   const skAi = segmented("Quick Skirmish opponents", [["1", "1"], ["2", "2"], ["3", "3"]], String(Math.min(3, Math.max(1, prefs.get().skAi || 1))), (v) => prefs.set({ skAi: +v }));
   const skDiff = segmented("Quick Skirmish difficulty", [["easy", "Easy"], ["medium", "Medium"], ["brutal", "Brutal"]], ["easy", "medium", "brutal"].includes(prefs.get().skDiff) ? prefs.get().skDiff : "easy", (v) => prefs.set({ skDiff: v }));
   // Quick Skirmish: its own card, with a pointer to the full setup on the Maps page
   const skOptions = h("div", { class: "card skcard" },
-    h("div", { class: "stack tight" }, h("h3", {}, "Quick Skirmish"), h("p", { class: "muted" }, "A random match with a random map against the computer, started straight away.")),
+    h("div", { class: "row between" }, h("h3", {}, "Quick Skirmish"), h("button", { class: "linkbtn", onclick: () => go("maps") }, "Choose the map and players")),
     h("div", { class: "skoptions" },
       h("div", { class: "skgroup" }, h("span", { class: "muted small" }, "Opponents"), skAi.el),
       h("div", { class: "skgroup" }, h("span", { class: "muted small" }, "Difficulty"), skDiff.el),
-      sk),
-    h("p", { class: "tip" }, h("b", {}, "Tip"), h("span", {}, "To pick the map, your general, teams and where everyone starts, set up a skirmish under ", h("button", { class: "linkbtn", onclick: () => go("maps") }, "Maps"), ".")));
+      sk));
 
   const presets = [[3840, 2160], [2560, 1440], [1920, 1080], [1600, 900], [1280, 720]].filter(([w]) => w <= nat.w);
   resSel.append(new Option(`Native (${nat.w} × ${nat.h})`, "native"), ...presets.filter(([w]) => w !== nat.w).map(([w, hh]) => new Option(`${w} × ${hh}`, `${w}x${hh}`)), new Option("Custom…", "custom"));
@@ -1530,7 +1559,7 @@ function playPage() {
     const games = gameChoices(), cur = selectedGame();
     game.replaceChildren(...games.map((g) => { const o = new Option(g.installed ? g.name : `${g.name} (not installed)`, g.id); o.disabled = !g.installed; return o; }));
     game.value = cur.id;
-    fill(gameNote, cur.note, games.some((g) => !g.installed) ? [" · ", h("button", { class: "linkbtn", onclick: () => go("mods") }, "Get more mods")] : null);
+    fill(gameNote, games.some((g) => !g.installed) ? h("button", { class: "linkbtn", onclick: () => go("mods") }, "Get more mods") : null);
     // what Play will start, at a glance
     heroTitle.textContent = cur.name;
     // the mod folders being played, base first (Chaos plays on Shockwave), for the picture
@@ -1538,7 +1567,7 @@ function playPage() {
     loadArt([baseMod && baseMod.path, cur.folder].filter(Boolean));
     hero.classList.toggle("blue", cur.id === GAME_ZH); // Zero Hour is blue; the mods stay red
     const withExtras = extraMods().filter((m) => selectedExtras().includes(m.folder)).map((m) => m.name);
-    heroSub.textContent = (cur.id === GAME_ZH ? "Command & Conquer: Generals – Zero Hour" : cur.note) + (withExtras.length ? `, with ${withExtras.join(" and ")}` : "");
+    heroSub.textContent = [cur.id === GAME_ZH ? "" : cur.note, withExtras.length ? `With ${withExtras.join(" and ")}` : ""].filter(Boolean).join(". ");
     const extras = extraMods();
     extrasField.hidden = !extras.length;
     fill(picks, extras.map((m) => {
@@ -1552,7 +1581,7 @@ function playPage() {
 
   function fillFiles() {
     fill(files,
-      store.cfg.game_dir ? h("p", { class: "muted small gamepath" }, store.cfg.game_dir) : h("p", { class: "msg bad" }, "Rallypoint doesn't have your game files yet."),
+      store.cfg.game_dir ? null : h("p", { class: "msg bad" }, "Rallypoint doesn't have your game files yet."),
       store.cfg.game_dir ? null : h("button", { class: "btn", onclick: () => openWizard() }, "Find or download game files"));
   }
   fillFiles();
@@ -1576,8 +1605,8 @@ function playPage() {
       extrasField,
       custom,
       h("div", { class: "settings" },
-        setting("Fullscreen", "Fill the screen instead of a window.", h("label", { class: "switch" }, fs)),
-        setting("Higher camera", "See further out. Leave it off for a normal online view.", h("label", { class: "switch" }, cam)),
+        setting("Fullscreen", "", h("label", { class: "switch" }, fs)),
+        setting("Higher camera", "See further out.", h("label", { class: "switch" }, cam)),
         setting("Stronger AI", aiNote, aiSel)),
       ));
   return { el, dispose: () => refreshers.delete(fillMods) };
@@ -1625,7 +1654,7 @@ function modsPage() {
     dropBusy.hidden = !(store.installing && store.installing.id === "*");
     const have = modGroups(true), other = store.mods.other, more = modGroups(false);
     const installed = store.mods.catalog.filter((m) => m.installed).length + other.filter((o) => o.folder !== PRO_FOLDER).length;
-    count.textContent = installed ? `${installed} installed. Pick what to play on the Play page.` : "Nothing installed yet. Zero Hour plays fine without any.";
+    count.textContent = installed ? `${installed} installed` : "None installed";
     fill(body,
       have.length || other.length ? h("h2", { class: "modhead" }, "Installed") : null,
       have,
@@ -1636,7 +1665,7 @@ function modsPage() {
           modTile(o.folder, "on"),
           h("div", { class: "stack tight" },
             h("div", { class: "row" }, h("h3", {}, o.folder), bundled ? pill("Comes with Rallypoint") : null),
-            h("p", { class: "muted small" }, bundled ? "Sharp command-bar icons, loaded with every game. Control Bar Pro redraws the bar and menus for big screens. It is drawn for the Play page's resolution, so pick it again after changing that." : `${o.bigs} game file${o.bigs === 1 ? "" : "s"}, ${o.mb} MB`),
+            h("p", { class: "muted small" }, bundled ? "Sharp command-bar icons, loaded with every game." : `${o.bigs} game file${o.bigs === 1 ? "" : "s"}, ${o.mb} MB`),
             bundled ? barFb.el : null),
           h("div", { class: "row end" }, bundled ? h("label", { class: "inline" }, h("span", { class: "muted small" }, "Command bar"), commandBarSelect(barFb)) : removeButton(o.folder, o.folder))));
       }),
@@ -1757,13 +1786,15 @@ function connectionCard() {
   // four graphs, built once and redrawn on every sample
   const mk = (label, extra) => {
     const value = h("span", { class: "stat-value" }), sub = h("span", { class: "muted small" }), canvas = h("canvas", { class: "chart", role: "img", "aria-label": `${label} over the last four minutes` });
-    const scale = h("span", { class: "muted small chart-scale" });
-    const el = h("div", { class: "stat" }, h("div", { class: "stat-head" }, h("span", { class: "stat-label" }, label), value), canvas, h("div", { class: "stat-foot" }, sub, scale), extra || null);
+    const scale = { set textContent(t) { canvas.title = t; } }; // the graph's range, on hover
+    const el = h("div", { class: "stat" }, h("div", { class: "stat-head" }, h("span", { class: "stat-label" }, label), value), canvas, h("div", { class: "stat-foot" }, sub), extra || null);
     return { el, value, sub, canvas, scale, set(text, level) { value.textContent = text; el.className = "stat " + (level || ""); } };
   };
   const g = { lat: mk("Latency"), loss: mk("Packet loss"), traffic: mk("Game traffic"), load: mk("Server load") };
   const charts = h("div", { class: "stats" }, g.lat.el, g.loss.el, g.traffic.el, g.load.el);
-  const card = h("div", { class: "card", hidden: true }, h("div", { class: "row between" }, h("h2", {}, "Connection"), verdict), charts, body);
+  // one line (the verdict) until opened: the graphs and server numbers are for when something is wrong
+  const card = h("details", { class: "card conndetails", hidden: true, ontoggle: () => draw() },
+    h("summary", {}, h("h2", {}, "Connection"), h("span", { class: "row" }, verdict, h("span", { class: "caret", "aria-hidden": "true" }))), h("div", { class: "conninner" }, charts, body));
   function draw() {
     const d = net.last;
     card.hidden = !d;
@@ -1779,7 +1810,7 @@ function connectionCard() {
     g.lat.set(d.rtt_ms == null ? "…" : `${d.rtt_ms} ms`, lat);
     g.lat.sub.textContent = d.rtt_ms == null ? "" : `average ${d.avg_ms} ms, jitter ${d.jitter_ms ?? 0} ms`;
     g.loss.set(d.loss_pct == null ? "…" : `${d.loss_pct}%`, loss);
-    g.loss.sub.textContent = "of the last pings got no answer";
+    g.loss.sub.textContent = "";
     g.traffic.set(rate(d.up_kbps + d.down_kbps));
     g.traffic.sub.textContent = `${rate(d.down_kbps)} down, ${rate(d.up_kbps)} up`;
     g.load.set(s ? `${s.load_pct}%` : "…", load);
@@ -1791,13 +1822,13 @@ function connectionCard() {
     const t4 = drawChart(g.load.canvas, [{ values: hist.map((p) => p.load), color: col[load] || "--rose", fill: true }], { max: 100 });
     g.lat.scale.textContent = t1 ? `0 to ${t1} ms` : "";
     g.loss.scale.textContent = t2 ? `0 to ${t2}%` : "";
-    g.traffic.scale.textContent = t3 ? `0 to ${rate(t3)}, dashed is up` : "";
+    g.traffic.scale.textContent = t3 ? `0 to ${rate(t3)}` : "";
     g.load.scale.textContent = t4 ? "0 to 100%" : "";
     fill(body,
       d.desync ? row("Sync check", d.desync.certain
         ? `Out of sync at frame ${d.desync.frame}: ${d.desync.players.filter((p) => p.odd).map((p) => p.vip).join(", ")} differ from ${d.desync.host ? "the host" : "the others"}`
         : `Out of sync at frame ${d.desync.frame}: the players disagree and the server cannot tell who is right`, "bad") : row("Sync check", "all players agree so far", "ok"),
-      d.server_identity ? row("Encryption", `on, server identity ${d.server_identity}${d.identity_saved ? " (checked against the saved one)" : " (saved now)"}`, "ok") : null,
+      d.server_identity ? row("Encryption", `On, server identity ${d.server_identity}`, "ok") : null,
       s ? [
         row("Server", `Rallypoint ${s.version}, up ${dur(s.uptime_secs)}`),
         row("Rooms in use", `${s.rooms} of ${s.max_rooms}`),
@@ -1809,38 +1840,6 @@ function connectionCard() {
   window.addEventListener("resize", draw);
   draw();
   return { el: card, dispose: () => { window.removeEventListener("net", draw); window.removeEventListener("resize", draw); } };
-}
-
-/** The room's settings. The first player into a room is its master and picks the "Stronger AI" level every player's game
- *  starts with (for computer players in a multiplayer game); everyone else sees it and cannot change it. */
-function roomCard() {
-  const badge = h("span", {}), note = h("span", {}), fb = liveStatus(), level = h("span", { class: "pill" }), auto = shareAutoAccept();
-  const sel = h("select", { "aria-label": "Stronger AI for the room", onchange: () => { if (aiLockedNote()) return; fb.busy("Saving…"); setAiBoost(+sel.value); } },
-    ...AI_BOOSTS.map(([v, t]) => h("option", { value: String(v), title: aiBoostDesc(v) }, t)));
-  const card = h("div", { class: "card", hidden: true }, h("div", { class: "row between" }, h("h2", {}, "Room"), badge),
-    h("div", { class: "settings" }, setting("Stronger AI", note, h("div", { class: "ctl-inline" }, fb.el, sel, level)),
-      setting("Maps from the room master", "Normally every map someone sends waits for your answer. Turn this on to take the master's maps straight away. A map with the name of one you have is always asked about.", auto.el)));
-  function draw() {
-    const d = net.last;
-    card.hidden = !d || d.room_master == null;
-    if (card.hidden) return;
-    const master = !!d.room_master;
-    fill(badge, pill(master ? "You are the room master" : "Room master: another player", master ? "ok" : ""));
-    // the relay has confirmed the level that was asked for, or five seconds passed without it
-    if (aiLockAsked != null && !!d.ai_locked === aiLockAsked) aiLockAsked = null;
-    if (aiAsked != null && (d.ai_level ?? 0) === aiAsked) { aiAsked = null; fb.ok("Saved for the room"); }
-    else if (aiAsked != null && Date.now() - aiHeld > 5000) { aiAsked = null; fb.bad("Not confirmed, try again"); }
-    sel.value = String(aiBoost());
-    // whoever may set it has a control; everyone else sees the level as a value, not a greyed-out menu
-    const canSet = !aiLockedNote();
-    sel.hidden = !canSet; level.hidden = canSet;
-    level.textContent = (AI_BOOSTS.find(([v]) => v === (d.ai_level ?? 0)) || AI_BOOSTS[0])[1];
-    sel.title = level.title = aiBoostDesc(d.ai_level ?? 0);
-    note.textContent = master ? `Want to change how the AI plays for everyone? You're the room master, so this applies to the whole room. ${aiBoostDesc(aiBoost())}` : canSet ? `Anyone in the room can set this, and it applies to the whole room. ${aiBoostDesc(aiBoost())}` : `${aiLockedNote()}. ${aiBoostDesc(d.ai_level ?? 0)}`;
-  }
-  window.addEventListener("net", draw);
-  draw();
-  return { el: card, dispose: () => { window.removeEventListener("net", draw); auto.dispose(); } };
 }
 
 // ---------------------------------------------------------------- Zero Hour multiplayer card
@@ -1868,8 +1867,9 @@ const moneyText = (n) => `$${n.toLocaleString("en-US")}`;
 const speedText = (v) => (SPEEDS.find(([x]) => x === v) || [v, `${v}%`])[1];
 
 /** The room's multiplayer setup for Zero Hour: the host's map, computer players, cash and speed, which every player in the
- *  room sees (from `zh_lobby_poll`), and Start. The game's own LAN lobby does the rest. Shown while connected. */
-function zhMultiplayerCard() {
+ *  room sees (from `zh_lobby_poll`), and Start. The game's own LAN lobby does the rest. Shown while connected.
+ *  `findMap()` takes the host to the page's map list (Change map); `use(m, places)` is what that list's Use calls. */
+function zhMultiplayerCard(findMap) {
   const card = h("div", { class: "card", hidden: true });
   const fb = liveStatus();
   const views = {}, meta = {}; // map -> map_view result, or { error }, or null while loading; game -> { generals, names }
@@ -1887,6 +1887,18 @@ function zhMultiplayerCard() {
   }
   async function sendRoom(next) {
     try { await pushRoom(next); fb.set(""); } catch (e) { fb.bad(errText(e)); }
+  }
+  /** One click in the map list: the room plays on `m` with the same cash, speed and computer players (as many as fit;
+   *  their start positions were for the old map, so they go back to random). */
+  async function use(m, places) {
+    const cur = current(last) || mpSetup(prefs.get().mpSetup) || { map: "", cash: DEFAULT_CASH, speed: 100, ai: [] };
+    const mine = selectedGame().id;
+    const game = m.official ? (m.games.includes(mine) ? mine : m.games[0]) : mine;
+    // a switched-off map is not in the game's folder: switch it on first
+    if (!m.official && !m.enabled) { await invoke("maps_set_enabled", { names: [m.name], enabled: true }); m.enabled = true; }
+    const ai = (places >= 2 ? cur.ai.slice(0, places - 1) : cur.ai).map((a) => (cur.map === m.name ? a : { ...a, start: null }));
+    await pushRoom({ map: m.name, official: !!m.official, game, cash: cur.cash, speed: cur.speed, ai });
+    card.scrollIntoView({ behavior: scrollMotion(), block: "start" }); // the new setup, with Start, is the next thing to look at
   }
   // The last setup is offered again without a click: the room starts with it, if that map is still here.
   async function seedHost() {
@@ -1929,84 +1941,70 @@ function zhMultiplayerCard() {
 
   function mapPanel(s, v) {
     const canvas = h("canvas", { class: "mapview-canvas", width: MAP_VIEW, height: MAP_VIEW, role: "img", "aria-label": `Map preview: ${s.map}` });
-    const note = h("p", { class: "muted small" });
-    if (!v || v.error) {
-      const c = canvas.getContext("2d"); c.fillStyle = css("--bg"); c.fillRect(0, 0, MAP_VIEW, MAP_VIEW);
-      note.textContent = v ? "" : "Loading the map…";
-    } else {
-      // the computer places only: the people choose theirs in the game
-      paintMap(canvas, v, (n) => { const k = s.ai.findIndex((a) => a.start === n); return k < 0 ? null : { color: PLACE_COLORS[k + 1], halo: false }; });
-      note.textContent = v.rgba ? "" : "This map has no preview picture.";
-    }
-    return h("div", { class: "mapcol" }, h("div", { class: "stage" }, canvas), note);
+    if (!v || v.error || !v.rgba) { const c = canvas.getContext("2d"); c.fillStyle = css("--bg"); c.fillRect(0, 0, MAP_VIEW, MAP_VIEW); }
+    // the computer places only: the people choose theirs in the game
+    if (v && !v.error) paintMap(canvas, v, (n) => { const k = s.ai.findIndex((a) => a.start === n); return k < 0 ? null : { color: PLACE_COLORS[k + 1], halo: false }; });
+    return h("div", { class: "stage" + (v ? "" : " loading") }, canvas);
   }
-  /** Stronger AI for the room, with the master's lock (a server without one shows no tick box). */
-  function aiField() {
+  const aiName = (v) => { const [x, t] = AI_BOOSTS.find(([y]) => y === v) || AI_BOOSTS[0]; return x ? `${t} AI` : "Normal AI"; };
+  /** The room's Stronger AI level. The host also gets a lock (none on a server without one); a guest it is locked for sees text. */
+  function aiField(host) {
+    if (!host && aiLockedNote()) return h("label", { class: "field", title: aiLockedNote() }, h("span", {}, "AI"), h("strong", {}, aiName(aiBoost())));
     const r = aiRoom();
-    const sel = h("select", { "aria-label": "Stronger AI", "data-key": "ai" }, ...AI_BOOSTS.map(([v, t]) => h("option", { value: String(v), title: aiBoostDesc(v) }, v ? `${t} AI` : "Normal AI")));
-    const note = h("span", { class: "muted small" });
-    bindAiSelect(sel, () => { sel.title = aiBoostDesc(aiBoost()); note.textContent = aiLockedNote() || aiBoostDesc(aiBoost()); });
-    let lock = null;
-    if (r && r.master && r.locked != null) {
-      const box = h("input", { type: "checkbox", "aria-label": "Only the room master can change this", "data-key": "ailock", checked: r.locked, onchange: () => setAiLock(box.checked) });
-      lock = h("label", { class: "switch small" }, box, "Only the room master can change this");
-    }
-    return h("div", { class: "stack tight" }, h("span", { class: "muted small" }, "Stronger AI"), sel, lock, note);
+    const sel = h("select", { "aria-label": "Stronger AI", "data-key": "ai" }, ...AI_BOOSTS.map(([v]) => h("option", { value: String(v), title: aiBoostDesc(v) }, aiName(v))));
+    bindAiSelect(sel, () => { sel.title = aiBoostDesc(aiBoost()); });
+    const lock = r && r.master && r.locked != null ? h("button", { type: "button", class: "btn iconbtn", "data-key": "ailock", "aria-pressed": String(r.locked), "aria-label": "Only I can change the AI",
+      title: r.locked ? "Only you can change the AI" : "Anyone in the room can change the AI", onclick: () => setAiLock(!r.locked) }, icon(r.locked ? "lock" : "unlock")) : null;
+    return h("div", { class: "field" }, h("span", {}, "AI"), lock ? h("div", { class: "withbtn" }, sel, lock) : sel);
   }
 
   function render(d) {
     const cur = current(d), host = d.am_host;
     const s = cur && { ...cur, starts: cur.starts ?? 0 };
     const v = s && views[vkey(s)];
-    const badge = pill(host ? "You are setting this up" : "Set by the room master", host ? "ok" : "");
-    const change = (label) => h("button", { type: "button", class: "btn small", "data-key": "change", onclick: (e) => openViewer(e.currentTarget) }, label);
+    const hostName = (d.players.find((p) => p.host) || {}).name || "the host";
+    const change = (label) => h("button", { type: "button", class: "btn small", "data-key": "change", onclick: () => findMap() }, label);
     const m = s && meta[s.game];
     const diffName = (id) => (m && m.names[MP_DIFFS.indexOf(id)]) || MP_DIFF_PLAIN[MP_DIFFS.indexOf(id)];
     const generalName = (id) => (!id ? "Random general" : ((m && m.generals.find((g) => g.id === id)) || { name: id }).name);
     let body;
     if (!s) {
-      body = host ? emptyState("maps", "Choose a map", "Pick the map and any computer players for this room.", change("Choose a map")) : emptyState("maps", "Waiting for the room master", "They have not chosen a map yet.");
+      body = host ? emptyState("maps", "Choose a map", "Press Use on any map below.", change("Find a map")) : emptyState("maps", `Waiting for ${hostName} to choose a map`);
     } else {
-      const n = s.ai.length;
       const opt = (list, x, fmt) => (list.some(([y]) => y === x) ? list : [...list, [x, fmt(x)]]);
-      const field = (label, hostCtl, text) => (host ? h("label", { class: "field" }, h("span", {}, label), hostCtl) : h("label", { class: "field" }, h("span", {}, label), h("strong", {}, text)));
+      const field = (label, hostCtl, text) => h("label", { class: "field" }, h("span", {}, label), host ? hostCtl : h("strong", {}, text));
       const g = gameOf(s.game), mine = selectedGame();
-      body = h("div", { class: "ra2setup zh" }, mapPanel(s, v), h("div", { class: "mapside" },
-        h("div", { class: "row between" },
-          h("div", { class: "stack tight" }, h("h3", {}, s.map), h("p", { class: "muted small" }, `${s.starts ? `${s.starts} players` : "Players"}${s.official ? ", official map" : ""}`)),
-          host ? h("div", { class: "row" }, s.official ? null : shareButton(s.map, "Send to room"), change("Change")) : null),
-        h("div", { class: "row between" },
-          h("span", {}, n ? `${n} computer player${n === 1 ? "" : "s"}` : "No computer players"),
-          host ? h("button", { type: "button", class: "btn small", "aria-label": "Edit the computer players", "data-key": "edit", onclick: (e) => openViewer(e.currentTarget) }, "Edit") : null),
-        h("div", { class: "grid2" },
-          field("Starting cash", host && pick("Starting cash", opt(CASHES, s.cash, moneyText), s.cash, (x) => sendRoom({ ...s, cash: +x })), moneyText(s.cash)),
-          field("Game speed", host && pick("Game speed", opt(SPEEDS, s.speed, (x) => `${x}%`), s.speed, (x) => sendRoom({ ...s, speed: +x })), speedText(s.speed))),
-        aiField(),
-        h("p", { class: "muted small" }, `Playing with ${g ? g.name : s.game}.`),
-        s.game !== mine.id ? callout("warn", `The room is set up for ${g ? g.name : s.game}, and you have ${mine.name} selected.`,
+      const edit = host ? h("button", { type: "button", class: "btn small ghost", "data-key": "edit", "aria-label": "Edit the computer players", onclick: (e) => openViewer(e.currentTarget) }, s.ai.length ? "Edit" : "Add") : null;
+      body = h("div", { class: "mpsetup" }, mapPanel(s, v), h("div", { class: "mpside" },
+        h("div", { class: "mphead" },
+          h("div", {}, h("h2", {}, s.map), h("p", { class: "muted small" }, [s.starts ? `${s.starts} players` : null, s.official ? "Official" : null, g ? g.name : s.game].filter(Boolean).join(" \u00b7 "))),
+          h("div", { class: "row" }, fb.el, host && !s.official ? shareButton(s.map) : null, host ? change("Change map") : null)),
+        h("div", { class: "mprules" },
+          field("Cash", pick("Starting cash", opt(CASHES, s.cash, moneyText), s.cash, (x) => sendRoom({ ...s, cash: +x })), moneyText(s.cash)),
+          field("Speed", pick("Game speed", opt(SPEEDS, s.speed, (x) => `${x}%`), s.speed, (x) => sendRoom({ ...s, speed: +x })), speedText(s.speed)),
+          aiField(host)),
+        h("div", { class: "mpbots", role: "group", "aria-label": "Computer players" },
+          h("div", { class: "mpbots-head" }, h("span", {}, "Computer players"), edit),
+          s.ai.length ? s.ai.map((a, k) => h("div", { class: `mpbot pc${k + 1}` }, h("i", { class: "swatch" }), h("strong", {}, diffName(a.difficulty)),
+            h("span", { class: "muted" }, [generalName(a.faction), a.team == null ? null : `team ${a.team + 1}`, a.start ? `start ${a.start}` : null].filter(Boolean).join(", "))))
+            : h("span", { class: "muted small" }, "None")),
+        v && v.error ? (host ? callout("bad", `Can't read ${s.map}: ${v.error}`) : callout("warn", `You don't have this map. Ask ${hostName} to send it.`)) : null,
+        s.game !== mine.id ? callout("warn", `The room plays ${g ? g.name : s.game}. You have ${mine.name} selected.`,
           g && g.installed ? h("button", { type: "button", class: "btn small", onclick: () => { prefs.set({ game: g.id }); notifyMods(); } }, `Switch to ${g.name}`) : null) : null));
     }
-    const problem = s && v && v.error
-      ? (host ? callout("bad", `Can't read ${s.map}: ${v.error}`) : callout("warn", `You don't have ${s.map}. Ask the room master to send it. You can still start the game.`))
-      : null;
-    const table = s && s.ai.length ? h("div", { class: "skgrid", role: "group", "aria-label": "Computer players" },
-      h("div", { class: "skrowhead muted small" }, h("span"), h("span", {}, "Player"), h("span", {}, "General"), h("span", {}, "Team"), h("span", {}, "Start")),
-      s.ai.map((a, k) => h("div", { class: `skrow2 static pc${k + 1}` }, h("i", { class: "swatch" }), h("span", { class: "skwho" }, diffName(a.difficulty)),
-        h("span", { class: "skcell" }, generalName(a.faction)), h("span", { class: "skcell" }, a.team == null ? "No team" : `Team ${a.team + 1}`), h("span", { class: "skcell" }, a.start ? `Start ${a.start}` : "Random")))) : null;
-    const who = d.players.length < 2 ? "Nobody else is here yet. Share the server, room and password."
-      : `In the room: ${d.players.map((p) => { const tags = [p.host && "host", p.me && "you"].filter(Boolean).join(", "); return `${p.name || "Player"}${tags ? ` (${tags})` : ""}`; }).join(", ")}`;
     const start = h("button", { type: "button", class: "btn primary", "data-key": "start", disabled: starting, onclick: async () => {
       starting = true; draw();
       const ok = await startGame();
       setTimeout(() => { starting = false; draw(); }, ok ? 5000 : 0);
     } }, icon("play"), "Start the game");
-    const foot = h("div", { class: "nextstep" }, h("div", { class: "stack tight" }, h("span", {}, host ? "Start the game and choose Multiplayer: the host creates the game as set up above." : "Start the game and choose Multiplayer: join the game the host creates.")), start);
+    const who = h("div", { class: "mpwho", role: "list", "aria-label": "In the room" },
+      d.players.map((p) => h("span", { class: "who" + (p.me ? " me" : ""), role: "listitem" }, p.name || "Player", p.host ? h("small", {}, "host") : null)),
+      d.players.length < 2 ? h("span", { class: "muted small" }, "Nobody else here yet") : null);
+    const foot = h("div", { class: "mpfoot" }, who, h("div", { class: "mpgo" }, h("span", { class: "muted small" }, host ? "In the game, open Multiplayer and create it." : `In the game, open Multiplayer and join ${hostName}.`), start));
     // the card is redrawn whenever the room changes: keep the keyboard where it was
     const f = card.contains(document.activeElement) ? document.activeElement : null;
     const key = f && (f.dataset.key || f.getAttribute("aria-label"));
-    fill(card,
-      h("div", { class: "row between" }, h("h2", {}, "Multiplayer"), h("div", { class: "row" }, fb.el, badge)),
-      body, problem, table, h("p", { class: "muted small" }, who), foot);
+    fill(card, body, foot);
     const again = key && [...card.querySelectorAll("[data-key], [aria-label]")].find((el) => (el.dataset.key || el.getAttribute("aria-label")) === key);
     if (again) again.focus();
   }
@@ -2016,7 +2014,7 @@ function zhMultiplayerCard() {
     if (!connected) { sig = ""; hostSeeded = false; return; }
     const d = last = store.zhlobby;
     if (!d) {
-      if (sig !== "wait") { sig = "wait"; fill(card, h("h2", {}, "Multiplayer"), h("p", { class: "muted small row" }, h("span", { class: "spin", "aria-hidden": "true" }), "Joining the room…")); }
+      if (sig !== "wait") { sig = "wait"; fill(card, h("p", { class: "muted small row" }, h("span", { class: "spin", "aria-hidden": "true" }), "Joining the room…")); }
       return;
     }
     if (d.am_host && !d.settings && !hostSeeded) seedHost();
@@ -2036,14 +2034,36 @@ function zhMultiplayerCard() {
   window.addEventListener("maps-changed", onMaps);
   refreshers.add(zhRedraw);
   draw();
-  return { el: card, dispose: () => { window.removeEventListener("zhlobby", draw); window.removeEventListener("net", draw); window.removeEventListener("maps-changed", onMaps); refreshers.delete(zhRedraw); } };
+  return { el: card, use, chosen: () => (current(last) || {}).map || null, host: () => !!(last && last.am_host),
+    dispose: () => { window.removeEventListener("zhlobby", draw); window.removeEventListener("net", draw); window.removeEventListener("maps-changed", onMaps); refreshers.delete(zhRedraw); } };
+}
+
+/** The multiplayer page, in the sidebar under Online while connected: the room's game on top (Zero Hour: map, computer
+ *  players, cash, speed, Start; Red Alert 2: the lobby with everyone's seat) and the Maps page's list below, where the
+ *  host picks the map with one click and anyone sends theirs to the room. Quicker than the game's own menus. */
+function multiplayerPage() {
+  const ra2 = isRa2();
+  let org = null;
+  const setup = ra2 ? ra2LobbyCard(() => org.find()) : zhMultiplayerCard(() => org.find());
+  org = ra2 ? ra2MapList(setup) : mapOrganiser(null, setup);
+  const where = h("span", { class: "muted small" });
+  const away = h("div", { class: "card", hidden: true }, emptyState("online", "You are not in a room", "",
+    h("button", { class: "btn primary", onclick: () => go("online") }, "Open Online")));
+  const maps = h("div", { class: "card" }, org.el);
+  function draw() {
+    const on = store.relay.startsWith("Connected as");
+    away.hidden = on; maps.hidden = !on;
+    where.textContent = on ? `${store.cfg.room ? `Room ${store.cfg.room}` : "The open room"}${store.cfg.server ? ` on ${splitServer(store.cfg.server).host}` : ""}` : "";
+  }
+  window.addEventListener("zhlobby", draw);
+  draw();
+  const el = h("div", { class: "page" }, h("div", { class: "page-head" }, h("h1", {}, "Multiplayer"), where), away, setup.el, maps);
+  return { el, dispose: () => { window.removeEventListener("zhlobby", draw); setup.dispose(); org.dispose(); } };
 }
 
 function onlinePage() {
   const conn = connectionCard();
   const ra2 = isRa2();
-  const roomSettings = ra2 ? ra2LobbyCard() : roomCard();
-  const multiplayer = ra2 ? null : zhMultiplayerCard();
   const saved = splitServer(store.cfg.server);
   const server = h("input", { type: "text", placeholder: "play.example.com", value: saved.host, "aria-label": "Server address" });
   const port = h("input", { type: "text", inputmode: "numeric", placeholder: DEFAULT_PORT, value: saved.port, "aria-label": "Server port" });
@@ -2051,15 +2071,11 @@ function onlinePage() {
   const pw = h("input", { type: "password", autocomplete: "off", "aria-label": "Room password" });
   const remember = h("input", { type: "checkbox", checked: true });
   const nameBox = h("input", { type: "text", maxlength: 12, placeholder: store.cfg.default_player_name || "Player", value: store.cfg.player_name || "", "aria-label": "Player name" });
-  const nameNote = h("span", { class: "muted small" });
-  const showName = (used) => { nameNote.textContent = `Other players see ${used} in the game's lobby.`; };
-  showName(store.cfg.player_name || store.cfg.default_player_name || "your computer's name");
   nameBox.addEventListener("change", async () => {
     try {
       const used = await invoke("set_player_name", { name: nameBox.value });
       store.cfg.player_name = nameBox.value.trim() === "" ? "" : used;
       nameBox.value = store.cfg.player_name;
-      showName(used);
     } catch (e) { say(errText(e), "bad"); }
   });
   const state = h("div", { class: "row" });
@@ -2120,8 +2136,8 @@ function onlinePage() {
     refresh();
   } }, "Connect");
   const nextText = h("span", {});
-  const next = h("div", { class: "nextstep", role: "status", hidden: true }, h("div", { class: "stack tight" }, h("strong", {}, "You are connected"), h("span", { class: "muted small" }, nextText)),
-    ra2 ? null : h("button", { class: "btn primary", onclick: () => startGame() }, icon("play"), "Start the game"));
+  const next = h("div", { class: "nextstep", role: "status", hidden: true }, h("strong", {}, nextText),
+    h("button", { class: "btn primary", onclick: () => go("multiplayer") }, icon("team"), "Set up the game"));
   async function refresh() {
     const s = store.relay;
     const connected = s.startsWith("Connected as");
@@ -2132,10 +2148,11 @@ function onlinePage() {
     // because typing in it changes nothing until you disconnect.
     btn.className = on ? "btn" : "btn primary";
     for (const f of [server, port, room, pw, remember]) f.disabled = on;
-    // RA2 shows its own lobby card under this form; Generals still needs the next-step hint.
-    next.hidden = !connected || ra2 || !!store.zhlobby; // the Multiplayer card has its own Start once the room answers
-    if (connected && !ra2) nextText.textContent = `${store.cfg.room ? `You are in room ${store.cfg.room}` : "You are in the server's open room"}${store.cfg.server ? ` on ${store.cfg.server}` : ""}. Start the game and choose Multiplayer: everyone in this room is in the lobby.`;
-    state.replaceChildren(pill(s === "Connecting..." ? "Connecting…" : s, connected ? "ok" : on ? "warn" : s === "Offline" ? "" : "bad"));
+    next.hidden = !connected;
+    if (connected) nextText.textContent = store.cfg.room ? `You're in ${store.cfg.room}` : "You're in the open room";
+    const st = pill(s === "Connecting..." ? "Connecting…" : connected ? "Connected" : s, connected ? "ok" : on ? "warn" : s === "Offline" ? "" : "bad");
+    if (connected) st.title = `Your address in the room: ${s.slice("Connected as ".length)}`;
+    state.replaceChildren(st);
     // Why it is not working, in the words of what to check.
     let c = null;
     if (s === "Connecting...") { try { c = await invoke("relay_connection"); } catch { /* none */ } }
@@ -2170,18 +2187,15 @@ function onlinePage() {
     h("div", { class: "card" },
       h("div", { class: "row between" }, h("h2", {}, "Join a room"), state),
       h("div", { class: "hostport" }, h("label", { class: "field" }, h("span", {}, "Server"), server), h("label", { class: "field" }, h("span", {}, "Port"), port)),
-      h("div", { class: "grid2" }, h("label", { class: "field" }, h("span", {}, "Room"), room), h("label", { class: "field" }, h("span", {}, "Room password"), pw)),
+      h("div", { class: "grid3" }, h("label", { class: "field" }, h("span", {}, "Room"), room), h("label", { class: "field" }, h("span", {}, "Room password"), pw), h("label", { class: "field" }, h("span", {}, "Your name"), nameBox)),
       h("div", { class: "row between" }, h("label", { class: "switch" }, remember, "Remember the password"), h("div", { class: "row" }, save, btn)),
       next,
       problem,
       h("details", { class: "help-inline" }, h("summary", {}, "How rooms work"),
-        h("p", { class: "muted small" }, ra2 ? "Everyone who joins the same room with the same password lands in the same lobby, and the first one in hosts. Red Alert 2 rooms are separate from Generals rooms of the same name." : "Join a room on a Rallypoint server, then use the game's LAN lobby: everyone in the same room with the same password ends up in the same game. A room that doesn't exist yet is created with your password and disappears when everyone has left. A saved password stays in Rallypoint's settings file on this computer, readable only by you."))),
-    multiplayer && multiplayer.el,
-    roomSettings.el,
+        h("p", { class: "muted small" }, ra2 ? "Same room and password, same lobby. The first one in hosts. Red Alert 2 rooms are separate from Generals ones." : "Same room and password, same game. A new room takes your password and closes when everyone has left. A remembered password stays on this computer."))),
     saved$,
-    conn.el,
-    h("div", { class: "card" }, h("h2", {}, "Your name"), h("div", { class: "settings" }, setting("Name in the lobby", nameNote, nameBox))));
-  return { el, dispose: () => { refreshers.delete(refresh); conn.dispose(); roomSettings.dispose(); if (multiplayer) multiplayer.dispose(); } };
+    conn.el);
+  return { el, dispose: () => { refreshers.delete(refresh); conn.dispose(); } };
 }
 
 function diagnosePanel() {
@@ -2202,34 +2216,34 @@ function diagnosePanel() {
     } catch (e) { fb.bad(errText(e)); }
     run.disabled = false;
   } }, "Check my install");
-  return h("div", { class: "stack" }, setting("Check my install", h("span", {}, "If the game stops with \u201cYou have encountered a serious error\u201d, this looks for missing game files and a missing original Generals. ", fb.el), run), out);
+  return h("div", { class: "stack" }, setting("Check my install", h("span", {}, "Looks for missing game files after \u201cYou have encountered a serious error\u201d. ", fb.el), run), out);
 }
 
 /** The Enhanced renderer's effects: a switch for each on/off one, a menu for the rest. Saved one by one; they apply at the next start. */
 const EFFECT_TEXT = {
-  PostProcessing: ["Post processing", "Bloom, ambient occlusion and anti-aliasing. Off turns all three off."],
+  PostProcessing: ["Post processing", "Bloom, ambient occlusion and anti-aliasing together."],
   Bloom: ["Bloom", "Bright lights and explosions glow."],
   AmbientOcclusion: ["Ambient occlusion", "Soft shade where things meet the ground."],
   AmbientOcclusionQuality: ["Ambient occlusion quality", "Full resolution is sharper and slower.", { half: "Half resolution", full: "Full resolution" }],
   AntiAliasingFXAA: ["Anti-aliasing (FXAA)", "Smooths jagged edges."],
   SoftShadows: ["Soft shadows", "Shadow edges soften with distance."],
   ShadowQuality: ["Shadow quality", "Sharper shadows cost more graphics memory.", { low: "Low", medium: "Medium", high: "High" }],
-  DynamicLights: ["Dynamic lights", "Explosions and muzzle flashes light up what is around them."],
+  DynamicLights: ["Dynamic lights", "Explosions light up what is around them."],
   PixelLighting: ["Per-pixel lighting", "Units and buildings get a soft sun highlight."],
   AnisotropicFiltering: ["Texture filtering", "Ground textures stay sharp at a low angle.", { 0: "Off", 4: "4x", 8: "8x", 16: "16x" }],
   CloudShadows: ["Cloud shadows", "Moving cloud shadows on the ground."],
-  CloudShadowStrength: ["Cloud shadow strength", "How dark the cloud shadows are. Needs Cloud shadows.", { subtle: "Subtle", normal: "Normal", strong: "Strong" }],
+  CloudShadowStrength: ["Cloud shadow strength", "Needs Cloud shadows.", { subtle: "Subtle", normal: "Normal", strong: "Strong" }],
   Clouds: ["Clouds", "Visible clouds when you zoom far out."],
   UpdatedWater: ["Updated water", "Waves, depth colour and foam."],
   WaterReflections: ["Water reflections", "The scene mirrored in the water."],
   Shockwaves: ["Explosion shockwaves", "A heat ripple rings out from big explosions."],
-  ScorchRelief: ["Scorch craters", "Scorch marks are lit as shallow craters."],
-  BloomStrength: ["Glow strength", "How much bright lights and explosions glow. Needs Bloom.", { subtle: "Subtle", normal: "Normal", strong: "Strong" }],
-  ColorLook: ["Colour look", "Vivid has more colour and contrast. Cinematic has cool shadows and warm highlights.", { standard: "Standard", vivid: "Vivid", cinematic: "Cinematic" }],
+  ScorchRelief: ["Scorch craters", "Scorch marks become shallow craters."],
+  BloomStrength: ["Glow strength", "Needs Bloom.", { subtle: "Subtle", normal: "Normal", strong: "Strong" }],
+  ColorLook: ["Colour look", "Vivid: more colour. Cinematic: cool shadows, warm highlights.", { standard: "Standard", vivid: "Vivid", cinematic: "Cinematic" }],
   Sharpen: ["Sharpening", "A crisper picture after the anti-aliasing.", { off: "Off", low: "Low", high: "High" }],
-  Vignette: ["Vignette", "The corners of the battlefield darken a little. Menus and the control bar stay as they are."],
-  SoftParticles: ["Soft particles", "Smoke, dust and fire fade where they meet the ground instead of cutting a hard line."],
-  SmokeShading: ["Smoke shading", "Smoke and dust are darker near the ground and lighter on top, so a column looks like it has depth."],
+  Vignette: ["Vignette", "Darker corners."],
+  SoftParticles: ["Soft particles", "No hard line where smoke meets the ground."],
+  SmokeShading: ["Smoke shading", "Smoke columns get depth."],
 };
 const EFFECT_PRESETS = [["performance", "Performance"], ["balanced", "Balanced (default)"], ["cinematic", "Cinematic"]];
 const betaTag = () => h("span", { class: "pill warn beta" }, "Beta");
@@ -2305,7 +2319,6 @@ function effectsPanel(fb) {
   draw();
   return h("div", { class: "card" },
     h("div", { class: "row between" }, h("h2", {}, "Enhanced effects ", betaTag()), presetHost),
-    h("p", { class: "muted small" }, "Performance drops the costly effects. Cinematic adds a stronger glow, cool shadows, sharpening and a vignette."),
     groups);
 }
 
@@ -2366,15 +2379,15 @@ function graphicsCards() {
   const renderer = store.cfg.renderer_available ? h("div", { class: "card" },
     h("h2", {}, "Renderer"),
     h("div", { class: "choices", role: "radiogroup", "aria-label": "Renderer" }, tiles),
-    h("p", { class: "muted small" }, "Either way only the picture changes, so you can play online with anyone.")) : null;
+    h("p", { class: "muted small" }, "Only the picture changes: online play works either way.")) : null;
   return [
     renderer,
     store.cfg.renderer_available ? effects : null,
     h("div", { class: "card" }, h("h2", {}, "Camera and quality"),
       h("div", { class: "settings" },
-        setting("Command bar", "Control Bar Pro redraws the bar and its menus for big screens. It is drawn for one resolution, picked from the one set on the Play page: choose it again after changing that. If it looks wrong with a mod, switch back.", bar),
+        setting("Command bar", "Pro redraws the bar for big screens, at the Play page's resolution.", bar),
         setting("Camera distance", "How far out you can zoom. The original game stops at 300.", camera),
-        setting("High-quality settings", "Shadows, soft water edges, trees, heat effects, extra animations and 5000 particles. Volumes and controls are not changed.", apply),
+        setting("High-quality settings", "More shadows, trees, effects and particles.", apply),
         store.cfg.os === "linux" ? setting("Span all monitors", "Fullscreen uses the monitor under your mouse. Tick this to stretch the game over every monitor instead (surround). Pick your combined screen size on the Play page.", span) : null,
         store.cfg.engines_bundled ? setting("Game engine", "The 64-bit engine is new. If a game misbehaves, switch to the 32-bit one and tell us what happened.", arch) : null),
       fb.el),
@@ -2433,8 +2446,8 @@ function syncCard() {
   } }, "Compare…");
   const bundle = h("button", { class: "btn primary", onclick: () => openBundleDialog(fb) }, "Download");
   return h("div", { class: "card" }, h("h2", {}, "Logs"),
-    setting("Record sync logs", "Writes the first ten seconds of every game in detail, then a snapshot every few seconds, so two players can see where their games first differed, even minutes in. Both players should have it on.", h("label", { class: "switch" }, on)),
-    setting("Debug logs", "One zip in your Downloads folder with the game logs, sync logs, settings (never passwords or keys) and crash report. You see what goes in before it is made.", bundle),
+    setting("Record sync logs", "Finds where two games went out of sync. Both players need it on.", h("label", { class: "switch" }, on)),
+    setting("Debug logs", "A zip of logs and settings for a bug report. Never passwords.", bundle),
     setting("Compare with another player", "Choose the zip of their sync-logs folder.", compare),
     setting("Sync log folder", null, h("button", { class: "btn", onclick: () => invoke("open_sync_logs_folder").catch((e) => fb.bad(errText(e))) }, "Open")),
     fb.el, result);
@@ -2448,7 +2461,7 @@ function forgetSteamRow() {
     try { const n = await invoke("steam_forget_login"); fb.ok(n ? "Removed the saved Steam sign-in." : "There was no saved Steam sign-in."); } catch (e) { fb.bad(errText(e)); }
     btn.disabled = false;
   } }, "Forget");
-  return setting("Saved Steam sign-in", h("span", {}, "Rallypoint clears it when a download ends. This removes one an earlier version left. ", fb.el), btn);
+  return setting("Saved Steam sign-in", h("span", {}, "Left behind by an older version. ", fb.el), btn);
 }
 
 /** Tabs for a page with more than one screenful: one section shows at a time. `sections` is [id, label, build()]. */
@@ -2575,7 +2588,7 @@ function ra2SaveRules(p) {
   prefs.set(n);
 }
 const RA2_CREDIT_OPTS = RA2_CREDITS.map((c) => [c, `$${c.toLocaleString("en-US")}`]);
-/** The match rules: three values and two switches, the same in a skirmish and a room. With `set(patch)` they are
+/** The match rules: three values and two switches in one row, the same in a skirmish and a room. With `set(patch)` they are
  *  controls; without it (a guest in a room) they are the host's choices as plain text in the same places. */
 function ra2Rules(cur, set) {
   const text = (opts, v) => (opts.find(([x]) => x === v) || [v, String(v)])[1];
@@ -2583,9 +2596,9 @@ function ra2Rules(cur, set) {
     set ? pick(name, opts, v, (x) => set(patch(x))) : h("span", { class: "fieldvalue" }, text(opts, v)));
   const flag = (name, desc, key) => {
     const on = cur[key] !== false;
-    if (!set) return h("div", { class: "field" }, h("span", {}, name), h("span", { class: "fieldvalue" + (on ? "" : " off") }, on ? "On" : "Off"));
-    const box = h("input", { type: "checkbox", role: "switch", checked: on, onchange: () => set({ [key]: box.checked }) });
-    return h("label", { class: "rulesw" }, h("span", { class: "stack tight" }, h("b", {}, name), h("span", { class: "muted small" }, desc)), h("span", { class: "switch small" }, box));
+    if (!set) return h("div", { class: "field", title: desc }, h("span", {}, name), h("span", { class: "fieldvalue" + (on ? "" : " off") }, on ? "On" : "Off"));
+    const box = h("input", { type: "checkbox", role: "switch", checked: on, "aria-label": name, onchange: () => set({ [key]: box.checked }) });
+    return h("label", { class: "field", title: desc }, h("span", {}, name), h("span", { class: "switch small rulesw" }, box));
   };
   return h("div", { class: "rules" + (set ? "" : " readonly"), role: "group", "aria-label": "Match rules" },
     field("Starting credits", RA2_CREDIT_OPTS, cur.credits, (x) => ({ credits: +x })),
@@ -2713,13 +2726,13 @@ function ra2PlayPage() {
   if (hasFiles) loadRa2Maps().then((all) => { maps = playable(all); update(); });
 
   const hero = h("div", { class: "card hero" }, heroArt,
-    h("div", { class: "stack tight herotext" }, h("h2", {}, "Yuri's Revenge"), h("p", { class: "muted" }, "Command & Conquer: Red Alert 2"),
-      hasFiles ? h("p", { class: "muted small gamepath" }, store.cfg.ra2.game_dir) : h("p", { class: "msg bad" }, "Rallypoint doesn't have your game files yet.")),
+    h("div", { class: "stack tight herotext" }, h("h2", {}, "Yuri's Revenge"),
+      hasFiles ? null : h("p", { class: "msg bad" }, "Rallypoint doesn't have your game files yet.")),
     h("div", { class: "row heroact" }, hasFiles
-      ? [h("button", { class: "btn primary big", onclick: () => go("maps") }, icon("play"), "Set up a skirmish"), h("span", { class: "muted small" }, "Pick the map, your country, teams and where everyone starts.")]
+      ? [h("button", { class: "btn primary big", onclick: () => go("maps") }, icon("play"), "Set up a skirmish")]
       : h("button", { class: "btn primary big", onclick: () => openWizard() }, "Find game files")));
   const skOptions = h("div", { class: "card skcard" },
-    h("div", { class: "stack tight" }, h("h3", {}, "Quick Skirmish"), h("p", { class: "muted" }, "A random map against the computer, started straight away.")),
+    h("h3", {}, "Quick Skirmish"),
     h("div", { class: "skoptions" },
       h("div", { class: "skgroup" }, h("span", { class: "muted small" }, "Opponents"), skAi.el),
       h("div", { class: "skgroup" }, h("span", { class: "muted small" }, "Difficulty"), skDiff.el),
@@ -2888,13 +2901,14 @@ function openRa2Skirmish(entries, start, from) {
   close.focus();
 }
 
-/** Maps for Red Alert 2, laid out like the Generals page: search, player chips, sort, one row per map with Skirmish,
- *  then a "Get more maps" card. The list is read when the page opens and again whenever the window is focused again. */
 /** Maps that came out of the game's own archives (the extracted catalogue) are on everyone's computer: nothing to send. */
 const ra2Shareable = (m) => !/[\\/]maps-cache[\\/]/.test(String(m.path));
-function ra2MapsPage() {
+/** Red Alert 2's map list: search, player chips, sort, one row per map. On the Maps page each row has Skirmish and Send.
+ *  With `room` (the Multiplayer page's lobby card) only maps with starts are listed, with Send, and Use for the host.
+ *  The list is read when it opens and again whenever the window is focused again. */
+function ra2MapList(room = null, onReload = null) {
   const LIMIT = 150;
-  let maps = [], q = "", pf = "", sortBy = "name", shown = LIMIT, community = null;
+  let maps = [], q = "", pf = "", sortBy = "name", shown = LIMIT;
   const search = h("input", { type: "text", placeholder: "Search maps by name", "aria-label": "Search maps by name", oninput: () => { q = search.value.trim().toLowerCase(); shown = LIMIT; draw(); } });
   const searchClear = h("button", { class: "searchclear", "aria-label": "Clear the search", hidden: true, onclick: () => { q = ""; search.value = ""; shown = LIMIT; draw(); search.focus(); } }, "×");
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Number of players" });
@@ -2905,9 +2919,11 @@ function ra2MapsPage() {
   const list = h("div", { class: "maplist" });
   const empty = h("div", { class: "listempty", role: "status", hidden: true });
   const more = h("button", { class: "btn small", hidden: true, onclick: () => { shown += LIMIT; draw(); } }, "Show more");
+  const auto = room && shareAutoAccept(); // a guest's "take the host's maps" switch, under the list
+  const roomFoot = room && h("div", { class: "listfoot" }, auto.el);
   const tips = mapTips((m) => invoke("ra2_map_view", { file: fileOf(m.path) }), (m) => m.path);
   const byName = (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-  const base = () => maps.filter((m) => !q || m.name.toLowerCase().includes(q));
+  const base = () => maps.filter((m) => (!q || m.name.toLowerCase().includes(q)) && !(room && m.players < 2));
   const visible = () => {
     const v = base().filter((m) => pf === "" || m.players === Number(pf));
     if (sortBy === "size") v.sort((a, b) => b.size_kb - a.size_kb || byName(a, b));
@@ -2929,18 +2945,34 @@ function ra2MapsPage() {
         return c;
       }));
   }
+  const nameOf = (m) => { const n = h("span", { class: "mapname" }, m.name); tips.attach(n, m); return n; };
   function draw() {
-    const v = visible();
+    const v = visible(), total = base().length;
     drawChips();
-    result.textContent = maps.length ? (v.length === maps.length ? `${maps.length} maps` : `${v.length} of ${maps.length} maps`) : "";
+    result.textContent = total ? (v.length === total ? `${total} map${total === 1 ? "" : "s"}` : `${v.length} of ${total} maps`) : "";
     clear.hidden = !(q || pf !== "");
     searchClear.hidden = !q;
     empty.hidden = !!v.length; list.hidden = !v.length;
     fill(empty, maps.length
       ? [h("strong", {}, "No maps match"), h("span", { class: "muted small" }, q ? `Nothing is called “${search.value.trim()}” with these filters.` : "No map fits these filters."), h("button", { class: "btn small", onclick: () => clear.click() }, "Clear filters")]
+      : room ? [h("strong", {}, "No maps yet"), h("span", { class: "muted small" }, "Install the community packs on the Maps page."), h("button", { class: "btn small", onclick: () => go("maps") }, "Open Maps")]
       : [h("strong", {}, "No maps yet"), h("span", { class: "muted small" }, "Install the community packs below, or put .map, .mpr and .yrm files in your map folder.")]);
-    fill(list, v.slice(0, shown).map((m) => h("div", { class: "maprow ra2" + (ra2Shareable(m) ? " sharable" : "") },
-      h("span", { class: "maptext" }, (() => { const n = h("span", { class: "mapname" }, m.name); tips.attach(n, m); return n; })()),
+    if (room) {
+      const host = room.host(), chosen = room.chosen();
+      roomFoot.hidden = host;
+      fill(list, v.slice(0, shown).map((m) => {
+        const file = fileOf(m.path), on = file === chosen;
+        const use = h("button", { class: "btn small", "aria-label": `Use ${m.name} for the room`, onclick: async () => {
+          use.disabled = true;
+          if (await room.use(m)) say(`${m.name} is the room's map`, "ok"); else use.disabled = false;
+        } }, "Use");
+        return h("div", { class: "maprow room" + (on ? " chosen" : "") },
+          h("span", { class: "maptext" }, nameOf(m)),
+          h("span", { class: "small mapplayers" }, `${m.players} players`),
+          h("span", { class: "rowacts" }, ra2Shareable(m) ? shareButton(file) : null, !host ? null : on ? pill("Room's map", "ok") : use));
+      }));
+    } else fill(list, v.slice(0, shown).map((m) => h("div", { class: "maprow ra2" + (ra2Shareable(m) ? " sharable" : "") },
+      h("span", { class: "maptext" }, nameOf(m)),
       h("span", { class: "small mapplayers" }, m.players >= 2 ? `${m.players} players` : "Solo"),
       h("span", { class: "muted small mapsize" }, sizeText(m.size_kb)),
       m.players >= 2 ? h("button", { class: "btn small", "aria-label": `Set up a skirmish on ${m.name}`, title: "Choose countries, colours, teams and start positions", onclick: (e) => { const list = playable(v); openRa2Skirmish(list, list.indexOf(m), e.currentTarget); } }, icon("play"), "Skirmish") : h("span", {}),
@@ -2950,55 +2982,66 @@ function ra2MapsPage() {
   }
   async function reload(first) {
     if (first) fill(empty, h("div", { class: "maps-skel", "aria-hidden": "true" }, skeletonLines(6)), h("span", { class: "sr", role: "status" }, "Reading your maps")), empty.hidden = false, list.hidden = true;
-    try { community = await invoke("ra2_community_packs"); } catch (_) { community = null; }
     maps = await loadRa2Maps();
     draw();
-    drawPacks();
+    if (onReload) onReload();
   }
   // The folder can change while the launcher is in the background (a download, a copied map): look again on return.
   const onFocus = () => reload(false);
   window.addEventListener("focus", onFocus);
   window.addEventListener("maps-changed", onFocus); // a map was sent to us
-
+  // the room's map or its host changed: the rows say so (the lobby is polled every second, so only on a change)
+  let roomSig = "";
+  const onRoom = () => { const k = `${room.host()}|${room.chosen()}`; if (k !== roomSig) { roomSig = k; draw(); } };
+  if (room) window.addEventListener("lobby", onRoom);
+  reload(true);
+  const el = h("div", { class: "organiser" + (room ? " room" : "") },
+    room ? null : h("h2", {}, "Your maps"),
+    h("div", { class: "organiser-bar" }, h("div", { class: "searchbox" }, search, searchClear), room ? chips : null),
+    room ? null : chips,
+    h("div", { class: "listbox" },
+      h("div", { class: "listhead" }, h("div", { class: "row" }, result, clear), h("label", { class: "sortpick" }, h("span", { class: "muted small" }, "Sort by"), sortSel)),
+      list, empty, room ? roomFoot : null),
+    h("div", { class: "row center" }, more));
+  /** Bring the list into view with the search ready (the lobby card's Change map). */
+  const find = () => { el.scrollIntoView({ behavior: scrollMotion(), block: "start" }); search.focus({ preventScroll: true }); };
+  return { el, find, reload: () => reload(false), dispose: () => { tips.remove(); window.removeEventListener("focus", onFocus); window.removeEventListener("maps-changed", onFocus); window.removeEventListener("lobby", onRoom); if (auto) auto.dispose(); } };
+}
+/** Maps for Red Alert 2, laid out like the Generals page: the list, then a "Get more maps" card. */
+function ra2MapsPage() {
+  let community = null;
   const packStatus = h("p", { class: "muted small" });
+  async function drawPacks() {
+    try { community = await invoke("ra2_community_packs"); } catch (_) { community = null; }
+    const c = community, have = c && c.installed_files || 0;
+    const total = c ? (c.packs || []).reduce((n, x) => n + (x.maps || 0), 0) : 0;
+    installPacks.hidden = !c || !c.available || have > 0;
+    installPacks.disabled = false;
+    packStatus.textContent = !c || !c.available ? "Put map files in your map folder." : have ? "Community packs installed." : `${(c.packs || []).length} community packs, ${total} maps.`;
+  }
+  const maps = ra2MapList(null, drawPacks);
   const installPacks = h("button", { class: "btn primary", onclick: async () => {
     installPacks.disabled = true;
     packStatus.textContent = "Installing the community map packs…";
     try {
       const [packs, files] = await invoke("ra2_install_community_packs");
       say(`Installed ${packs} pack${packs === 1 ? "" : "s"} (${files} maps)`, "ok");
-      await reload(false);
+      await maps.reload();
     } catch (e) { say(errText(e), "bad"); packStatus.textContent = errText(e); installPacks.disabled = false; }
   } }, "Install community packs");
   async function openFolder() { try { await invoke("ra2_open_maps_folder"); } catch (e) { say(errText(e), "bad"); } }
-  function drawPacks() {
-    const c = community, have = c && c.installed_files || 0;
-    const total = c ? (c.packs || []).reduce((n, x) => n + (x.maps || 0), 0) : 0;
-    installPacks.hidden = !c || !c.available || have > 0;
-    installPacks.disabled = false;
-    packStatus.textContent = !c || !c.available ? "Put map files in your map folder and they show up above." : have ? `Community packs are installed (${have} files).` : `${(c.packs || []).length} community packs with ${total} maps are ready to install.`;
-  }
-  reload(true);
   const el = h("div", { class: "page" },
     pageHead("Maps"),
-    h("div", { class: "skbanner" }, h("span", { class: "skbanner-icon", "aria-hidden": "true" }, icon("play")), h("div", {}, h("h3", {}, "Play a skirmish on any map"), h("p", { class: "muted small" }, "Press Skirmish on a map below to choose who plays, their countries, colours, teams and where they start."))),
-    h("div", { class: "card" },
-      h("div", { class: "organiser" },
-        h("h2", {}, "Your maps"),
-        h("div", { class: "organiser-bar" }, h("div", { class: "searchbox" }, search, searchClear)),
-        chips,
-        h("div", { class: "listbox" },
-          h("div", { class: "listhead" }, h("div", { class: "row" }, result, clear), h("label", { class: "sortpick" }, h("span", { class: "muted small" }, "Sort by"), sortSel)),
-          list, empty),
-        h("div", { class: "row center" }, more))),
+    h("div", { class: "card" }, maps.el),
     h("div", { class: "card" }, h("h2", {}, "Get more maps"), packStatus, h("div", { class: "row" }, installPacks, h("button", { class: "btn", onclick: openFolder }, icon("folder"), "Open map folder"))));
-  return { el, dispose: () => { tips.remove(); window.removeEventListener("focus", onFocus); window.removeEventListener("maps-changed", onFocus); } };
+  return { el, dispose: () => maps.dispose() };
 }
 
-/** The online lobby: the host's map with its starts, who is in the room, their seats, the options, and Start. Shown
- *  while connected. Ready belongs to the current settings: any change by the host clears it (see `ra2lobby`). */
-function ra2LobbyCard() {
-  let sig = "", seeded = false, hostSeeded = false, maps = null, hostAi = [], mySeat = null, active = -1, cleared = false;
+/** Red Alert 2's room on the Multiplayer page: the map with its starts (click one to take it), the rules, everyone's
+ *  seat, and Start (host) or Ready (guest). The host picks the map from the list under it (`use`). Ready belongs to the
+ *  current settings: any change by the host clears it (see `ra2lobby`). */
+function ra2LobbyCard(findMap) {
+  let sig = "", seeded = false, hostSeeded = false, maps = null, hostAi = [], mySeat = null, active = -1, cleared = false, last = null;
   const views = {}; // map file -> map_view result, or { error }
   const card = h("div", { class: "card", hidden: true });
   const fb = liveStatus();
@@ -3017,7 +3060,8 @@ function ra2LobbyCard() {
         map: settings.map, credits: settings.credits, speed: settings.speed,
         ...opts, ai: hostAi,
       });
-    } catch (e) { fb.bad(errText(e)); }
+      return true;
+    } catch (e) { fb.bad(errText(e)); return false; }
   }
   async function loadView(file) {
     views[file] = null;
@@ -3025,10 +3069,10 @@ function ra2LobbyCard() {
     sig = ""; draw();
   }
   async function draw() {
-    const d = store.lobby;
+    const d = last = store.lobby;
     card.hidden = !store.relay.startsWith("Connected as");
     if (card.hidden) { sig = ""; seeded = hostSeeded = false; return; }
-    if (!d) { if (sig !== "wait") { sig = "wait"; fill(card, h("h2", {}, "Lobby"), h("p", { class: "muted small row" }, h("span", { class: "spin", "aria-hidden": "true" }), "Joining the lobby…")); } return; }
+    if (!d) { if (sig !== "wait") { sig = "wait"; fill(card, h("p", { class: "muted small row" }, h("span", { class: "spin", "aria-hidden": "true" }), "Joining the room…")); } return; }
     const me = d.players.find((p) => p.me);
     if (!seeded) { seeded = true; mySeat = { side: store.cfg.ra2.side, color: store.cfg.ra2.color, start: -1, team: -1, ready: false }; sendSeat(); }
     else if (me) {
@@ -3049,6 +3093,16 @@ function ra2LobbyCard() {
     sig = next;
     render(store.lobby);
   }
+  /** The host's pick from the map list. Computer players that no longer fit are dropped, the rest go back to random starts. */
+  function use(m) {
+    const d = last;
+    if (!d || !d.am_host) return Promise.resolve(false);
+    prefs.set({ ra2Map: fileOf(m.path) });
+    hostAi = hostAi.slice(0, Math.max(0, m.players - d.players.length)).map((a) => ({ ...a, start: -1 }));
+    active = -1;
+    card.scrollIntoView({ behavior: scrollMotion(), block: "start" });
+    return sendRoom({ ...(d.settings || ra2RulesNow()), map: fileOf(m.path) });
+  }
   /** Who is on start n: a name, a colour, and whether it is the selected place (you, or the host's chosen computer). */
   function ownerOf(d, n) {
     const s = d.settings;
@@ -3059,14 +3113,11 @@ function ra2LobbyCard() {
     return null;
   }
   function mapPanel(d) {
-    const s = d.settings, v = s && views[s.map];
-    const canvas = h("canvas", { class: "mapview-canvas", width: MAP_VIEW, height: MAP_VIEW, role: "img", "aria-label": s ? `Map preview: ${s.map_name}` : "Map preview" });
+    const s = d.settings, v = views[s.map];
+    const canvas = h("canvas", { class: "mapview-canvas", width: MAP_VIEW, height: MAP_VIEW, role: "img", "aria-label": `Map preview: ${s.map_name}` });
     const marks = h("div", { class: "startmarks" });
-    const note = h("p", { class: "muted small" });
-    if (!v || v.error) {
-      const c = canvas.getContext("2d"); c.fillStyle = css("--bg"); c.fillRect(0, 0, MAP_VIEW, MAP_VIEW);
-      note.textContent = !s ? "" : !v ? "Loading the map…" : `You don't have this map, or it can't be read: ${v.error}`;
-    } else {
+    if (!v || v.error) { const c = canvas.getContext("2d"); c.fillStyle = css("--bg"); c.fillRect(0, 0, MAP_VIEW, MAP_VIEW); }
+    else {
       const spots = paintMap(canvas, v, (n) => { const o = ownerOf(d, n); return o ? { color: markerColor(o.color), halo: o.mine } : null; });
       // the markers as buttons over the picture, so they can be reached with the keyboard
       fill(marks, spots.map((sp) => {
@@ -3077,9 +3128,8 @@ function ra2LobbyCard() {
         b.style.left = `${(sp.x / MAP_VIEW) * 100}%`; b.style.top = `${(sp.y / MAP_VIEW) * 100}%`;
         return b;
       }));
-      note.textContent = !v.rgba ? "This map has no preview picture." : "";
     }
-    return h("div", { class: "mapcol" }, h("div", { class: "stage" }, h("div", { class: "markwrap" }, canvas, marks)), note);
+    return h("div", { class: "stage" + (v ? "" : " loading") }, h("div", { class: "markwrap" }, canvas, marks));
   }
   function takeStart(d, n, mine) {
     const start = mine ? -1 : n;
@@ -3088,87 +3138,73 @@ function ra2LobbyCard() {
     render(store.lobby);
   }
   function readyButton() {
-    const b = h("button", { type: "button", class: "btn readybtn" + (mySeat.ready ? "" : " primary"), "data-key": "ready", "aria-pressed": String(mySeat.ready), onclick: () => {
+    return h("button", { type: "button", class: "btn readybtn" + (mySeat.ready ? "" : " primary"), "data-key": "ready", "aria-pressed": String(mySeat.ready), onclick: () => {
       mySeat.ready = !mySeat.ready; cleared = false;
       sendSeat(); render(store.lobby);
     } }, mySeat.ready ? icon("check") : null, mySeat.ready ? "Ready" : "Ready up");
-    return b;
   }
   function render(d) {
-    const s = d.settings, starts = s ? s.starts : 8;
-    const hostName = (d.players.find((p) => p.host) || {}).name || "another player";
-    const badge = pill(d.am_host ? "You are the host" : `Host: ${hostName}`, d.am_host ? "ok" : "");
-    // the host's choices: map, credits, speed
-    let options;
-    if (d.am_host) {
-      const all = maps || [];
-      const cur = s || { map: "", ...ra2RulesNow() };
-      const set = (patch) => {
-        if ("map" in patch) prefs.set({ ra2Map: patch.map });
-        ra2SaveRules(patch);
-        sendRoom({ ...cur, ...patch });
-      };
-      const mapSel = pick("Map", all.map((m) => [fileOf(m.path), `${m.name} (${m.players})`]), cur.map, (v) => set({ map: v }));
-      mapSel.disabled = !all.length;
-      options = h("div", { class: "mapside" },
-        h("label", { class: "field" }, h("span", {}, "Map"), all.length ? mapSel : h("span", { class: "muted small" }, "No skirmish maps yet. Add some on the Maps page.")),
-        h("h3", { class: "ruleshead" }, "Rules"), ra2Rules(cur, set));
-    } else {
-      options = s ? h("div", { class: "mapside" },
-        h("div", { class: "stack tight" }, h("h3", {}, s.map_name), h("p", { class: "muted small" }, `${s.starts} starts, chosen by the host`)),
-        h("h3", { class: "ruleshead" }, "Rules"), ra2Rules(s, null))
-        : h("div", { class: "mapside" }, h("p", { class: "muted small" }, "Waiting for the host to choose a map."));
-    }
-    const select = (k) => () => { if (d.am_host && active !== k) { active = k; render(store.lobby); } };
+    const s = d.settings, starts = s ? s.starts : 8, host = d.am_host;
+    const v = s && views[s.map];
+    const hostName = (d.players.find((p) => p.host) || {}).name || "the host";
+    if (host && s) hostAi = s.ai.map((a) => ({ ...a }));
+    const change = (label) => h("button", { type: "button", class: "btn small", "data-key": "change", onclick: () => findMap() }, label);
+    const sendable = host && s && maps && maps.some((m) => fileOf(m.path) === s.map && ra2Shareable(m));
+    const body = !s ? (host ? emptyState("maps", "Choose a map", "Press Use on any map below.", change("Find a map")) : emptyState("maps", `Waiting for ${hostName} to choose a map`))
+      : h("div", { class: "mpsetup" }, mapPanel(d), h("div", { class: "mpside" },
+        h("div", { class: "mphead" },
+          h("div", {}, h("h2", {}, s.map_name), h("p", { class: "muted small" }, `${s.starts} players`)),
+          h("div", { class: "row" }, sendable ? shareButton(s.map) : null, host ? change("Change map") : null)),
+        ra2Rules(s, host ? (patch) => { ra2SaveRules(patch); sendRoom({ ...s, ...patch }); } : null),
+        v && v.error ? (host ? callout("bad", `Can't read ${s.map_name}: ${v.error}`) : callout("warn", `You don't have this map. Ask ${hostName} to send it.`)) : null,
+        v && !v.error && !v.rgba ? h("p", { class: "muted small" }, "This map has no preview picture.") : null));
+    const select = (k) => () => { if (host && active !== k) { active = k; render(store.lobby); } };
     const head = h("div", { class: "skrowhead muted small" }, h("span", {}), h("span", {}, "Player"), h("span", {}, "Side"), h("span", {}, "Colour"), h("span", {}, "Start"), h("span", {}, "Team"), h("span", {}, "Status"));
     const people = d.players.map((p) => {
       const seat = p.me ? mySeat : p;
       const name = h("span", { class: "skwho" }, p.name || "Player", p.me ? h("span", { class: "muted small" }, " (you)") : null);
       const cells = p.me ? seatCells("you", mySeat, starts, (patch) => { Object.assign(mySeat, patch); sendSeat(); render(store.lobby); }) : seatText(p);
       const state = p.host ? pill("Host") : pill(p.ready ? "Ready" : "Not ready", p.ready ? "ok" : "");
-      const pickable = d.am_host && p.me;
+      const pickable = host && p.me;
       return h("div", { class: "skrow2" + (pickable ? "" : " static") + (pickable && active < 0 ? " active" : "") + ra2RowClass(seat.color), onclick: pickable ? select(-1) : null, onfocusin: pickable ? select(-1) : null }, ra2Swatch(seat.color), name, cells, state);
     });
     const ais = (s ? s.ai : []).map((a, k) => {
-      const who = d.am_host ? pick(`Computer ${k + 1}`, RA2_DIFFS.map(([v, t]) => [v, `${t} AI`]), a.difficulty, (v) => { hostAi[k].difficulty = v; sendRoom(s); })
+      const who = host ? pick(`Computer ${k + 1}`, RA2_DIFFS.map(([v, t]) => [v, `${t} AI`]), a.difficulty, (v) => { hostAi[k].difficulty = v; sendRoom(s); })
         : h("span", { class: "skwho" }, `${(RA2_DIFFS.find(([v]) => v === a.difficulty) || RA2_DIFFS[0])[1]} AI`);
-      const cells = d.am_host ? seatCells(`computer ${k + 1}`, a, starts, (patch) => { Object.assign(hostAi[k], patch); sendRoom(s); }) : seatText(a);
-      const state = d.am_host ? h("button", { class: "btn small ghost", onclick: (e) => { e.stopPropagation(); hostAi.splice(k, 1); if (active === k) active = -1; sendRoom(s); } }, "Remove") : h("span", {});
-      return h("div", { class: "skrow2" + (d.am_host ? "" : " static") + (k === active ? " active" : "") + ra2RowClass(a.color), onclick: d.am_host ? select(k) : null, onfocusin: d.am_host ? select(k) : null }, ra2Swatch(a.color), who, cells, state);
+      const cells = host ? seatCells(`computer ${k + 1}`, a, starts, (patch) => { Object.assign(hostAi[k], patch); sendRoom(s); }) : seatText(a);
+      const state = host ? h("button", { class: "btn small ghost", onclick: (e) => { e.stopPropagation(); hostAi.splice(k, 1); if (active === k) active = -1; sendRoom(s); } }, "Remove") : h("span", {});
+      return h("div", { class: "skrow2" + (host ? "" : " static") + (k === active ? " active" : "") + ra2RowClass(a.color), onclick: host ? select(k) : null, onfocusin: host ? select(k) : null }, ra2Swatch(a.color), who, cells, state);
     });
-    if (d.am_host && s) hostAi = s.ai.map((a) => ({ ...a }));
-    const room = d.players.length + (s ? s.ai.length : 0);
-    const addAi = d.am_host && s ? h("button", { class: "btn small", disabled: room >= starts, title: room >= starts ? "Every start on this map is taken" : "", onclick: () => { hostAi.push({ difficulty: "medium", side: -1, color: -1, start: -1, team: -1 }); sendRoom(s); } }, icon("plus"), "Add a computer player") : null;
-    let foot;
-    if (d.am_host) {
-      const start = h("button", { class: "btn primary", disabled: !!d.blocked, onclick: async () => {
-        start.disabled = true;
+    const full = d.players.length + (s ? s.ai.length : 0) >= starts;
+    const addAi = host && s ? h("button", { class: "btn small", disabled: full, title: full ? "Every start on this map is taken" : "", onclick: () => { hostAi.push({ difficulty: "medium", side: -1, color: -1, start: -1, team: -1 }); sendRoom(s); } }, icon("plus"), "Add a computer player") : h("span", {});
+    let go, note = "";
+    if (host) {
+      go = h("button", { class: "btn primary", "data-key": "start", disabled: !!d.blocked, onclick: async () => {
+        go.disabled = true;
         try { const setup = await invoke("ra2_lobby_start"); await launchRa2(setup); } catch (e) { fb.bad(errText(e)); }
-        start.disabled = false;
+        go.disabled = false;
       } }, icon("play"), "Start the game");
-      foot = h("div", { class: "row between lobbyfoot" }, h("span", { class: "muted small" }, d.blocked || "Everyone is ready."), h("div", { class: "row" }, fb.el, start));
+      note = d.blocked || "Everyone is ready.";
     } else {
-      const say = mySeat.ready ? "Waiting for the host to start." : cleared ? "The host changed the game. Ready up again when you are set." : s ? "Ready up when you are set." : "Waiting for the host to choose a map.";
-      const ready = readyButton();
-      ready.disabled = !s;
-      foot = h("div", { class: "row between lobbyfoot" }, h("span", { class: cleared && !mySeat.ready ? "small" : "muted small", role: "status" }, say), h("div", { class: "row" }, fb.el, ready));
+      go = readyButton();
+      go.disabled = !s;
+      if (s) note = mySeat.ready ? `Waiting for ${hostName} to start.` : cleared ? `${hostName} changed the game. Ready up again.` : "";
     }
+    const foot = h("div", { class: "mpfoot" }, addAi, h("div", { class: "mpgo" }, fb.el, h("span", { class: cleared && !host && !mySeat.ready ? "small" : "muted small", role: "status" }, note), go));
     // the card is redrawn whenever the room changes: keep the keyboard where it was
     const f = card.contains(document.activeElement) ? document.activeElement : null;
     const key = f && (f.dataset.key || f.getAttribute("aria-label"));
-    fill(card,
-      h("div", { class: "row between" }, h("h2", {}, "Lobby"), badge),
-      h("div", { class: "ra2setup" }, mapPanel(d), options),
-      h("div", { class: "skgrid ra2 lobby", role: "group", "aria-label": "Players in the room" }, head, people, ais),
-      addAi ? h("div", { class: "row" }, addAi) : null,
-      d.players.length < 2 ? h("p", { class: "muted small" }, "Nobody else is here yet. Share the server, room and password.") : null,
-      foot);
+    fill(card, body, h("div", { class: "skgrid ra2 lobby", role: "group", "aria-label": "Players in the room" }, head, people, ais), foot);
     const again = key && [...card.querySelectorAll("[data-key], [aria-label]")].find((el) => (el.dataset.key || el.getAttribute("aria-label")) === key);
     if (again) again.focus();
   }
+  // a map that arrived since the last look (sent by the host) is there now
+  const onMaps = () => { for (const k of Object.keys(views)) if (views[k] && views[k].error) delete views[k]; sig = ""; draw(); };
   window.addEventListener("lobby", draw);
+  window.addEventListener("maps-changed", onMaps);
   draw();
-  return { el: card, dispose: () => window.removeEventListener("lobby", draw) };
+  return { el: card, use, chosen: () => (last && last.settings ? last.settings.map : null), host: () => !!(last && last.am_host),
+    dispose: () => { window.removeEventListener("lobby", draw); window.removeEventListener("maps-changed", onMaps); } };
 }
 
 function ra2DisplayLabel(r, nat) {
@@ -3219,10 +3255,10 @@ function ra2DisplayFields(fb) {
   const ui = pick("Interface size", RA2_UI_SCALES, r.ui_scale || 0, (v) => save({ ui_scale: +v }));
   const zoom = pick("World zoom", RA2_WORLD_ZOOMS, r.world_zoom || 0, (v) => save({ world_zoom: +v }));
   return h("div", { class: "settings" },
-    setting("Window size", "Pick Screen size to match your display.", res),
-    setting("Windowed", "Play in a window. Off plays full screen.", h("label", { class: "switch" }, win)),
-    setting("Interface size", "How big the sidebar, menus and text are. Automatic suits your screen.", ui),
-    setting("World zoom", "Automatic draws the map sharp, so a bigger screen shows more of it. Pick a bigger size if units look too small.", zoom));
+    setting("Window size", "", res),
+    setting("Windowed", "", h("label", { class: "switch" }, win)),
+    setting("Interface size", "Sidebar, menus and text.", ui),
+    setting("World zoom", "Bigger if units look too small.", zoom));
 }
 
 const RA2_SCALE_FILTERS = [["", "Automatic"], ["sharp", "Sharp smooth"], ["bilinear", "Smooth"], ["nearest", "Hard pixels"], ["integer", "Whole sizes only"]];
@@ -3250,14 +3286,14 @@ function ra2GraphicsCard() {
   const lvl = (key, label) => pick(label, RA2_LEVELS, g[key] || 0, (v) => save({ [key]: +v }));
   return h("div", { class: "card" }, h("div", { class: "row between" }, h("h2", {}, "Graphics"), fb.el),
     h("div", { class: "settings" },
-      setting("Scaling", "How the picture is stretched to your screen. Automatic keeps whole sizes crisp and smooths the rest.", pick("Scaling", RA2_SCALE_FILTERS, g.scale || "", (v) => save({ scale: v }))),
-      setting("Soften hard pixels", "Blends a little smoothing into Hard pixels and Whole sizes only.", lvl("smooth", "Soften hard pixels")),
-      setting("Sprite smoothing", "How units and buildings are smoothed. The game is flat 2D art, so there is no anti-aliasing or anisotropic filtering to switch on; this is its smoothing.", pick("Sprite smoothing", RA2_SPRITE_UPSCALERS, g.sprites || "", (v) => save({ sprites: v }))),
-      setting("Smooth zoom", "The mouse wheel glides to its zoom, around the pointer.", sw("zoom_smooth", "Smooth zoom")),
-      setting("Wider zoom range", "Zoom out further and in closer. Zooming far out draws more, so it can cost frame rate.", sw("zoom_wide", "Wider zoom range")),
-      setting("Glow", "Lasers, explosions and superweapons glow. Very bright terrain glows a little too.", lvl("bloom", "Glow")),
-      setting("Dark corners", "A soft shade towards the corners of the map view.", lvl("vignette", "Dark corners")),
-      setting("Colour look", "A tint over the map view. The sidebar keeps its own colours.", pick("Colour look", RA2_GRADES, g.grade || "", (v) => save({ grade: v })))));
+      setting("Scaling", "How the picture fits your screen.", pick("Scaling", RA2_SCALE_FILTERS, g.scale || "", (v) => save({ scale: v }))),
+      setting("Soften hard pixels", "Only with Hard pixels or Whole sizes only.", lvl("smooth", "Soften hard pixels")),
+      setting("Sprite smoothing", "Units and buildings. The game's anti-aliasing.", pick("Sprite smoothing", RA2_SPRITE_UPSCALERS, g.sprites || "", (v) => save({ sprites: v }))),
+      setting("Smooth zoom", "The wheel zooms around the pointer.", sw("zoom_smooth", "Smooth zoom")),
+      setting("Wider zoom range", "Far out can cost frame rate.", sw("zoom_wide", "Wider zoom range")),
+      setting("Glow", "Lasers, explosions and superweapons.", lvl("bloom", "Glow")),
+      setting("Dark corners", "", lvl("vignette", "Dark corners")),
+      setting("Colour look", "The sidebar keeps its colours.", pick("Colour look", RA2_GRADES, g.grade || "", (v) => save({ grade: v })))));
 }
 
 /** Game sound on or off. */
@@ -3265,7 +3301,7 @@ function ra2SoundCard() {
   const fb = liveStatus();
   const box = h("input", { type: "checkbox", checked: store.cfg.ra2.sound !== false, "aria-label": "Sound", onchange: () => ra2SaveSettings({ sound: box.checked }, fb) });
   return h("div", { class: "card" }, h("div", { class: "row between" }, h("h2", {}, "Sound"), fb.el),
-    h("div", { class: "settings" }, setting("Game sound", "Turn off to play in silence.", h("label", { class: "switch" }, box))));
+    h("div", { class: "settings" }, setting("Game sound", "", h("label", { class: "switch" }, box))));
 }
 
 /** Side and colour defaults for skirmish / lobby seats. */
@@ -3277,25 +3313,21 @@ function ra2PlayerDefaultsCard() {
   const color = pick("Default colour", [[-1, "Any free one"], ...RA2_COLORS.map((c, i) => [i, c])], r.color, (v) => save({ color: +v }));
   return h("div", { class: "card" }, h("div", { class: "row between" }, h("h2", {}, "You"), fb.el), h("div", { class: "settings" },
     nameSetting(),
-    setting("Side", "The side you start with in new games.", side),
-    setting("Colour", "If someone has it already, you get the next free one.", color)));
+    setting("Side", "", side),
+    setting("Colour", "If it is taken, you get the next free one.", color)));
 }
 
 /** The lobby name, shared by both games. */
 function nameSetting() {
   const box = h("input", { type: "text", maxlength: 12, placeholder: store.cfg.default_player_name || "Player", value: store.cfg.player_name || "", "aria-label": "Player name" });
-  const note = h("span", { class: "muted small" });
-  const show = (used) => { note.textContent = `Other players see ${used}.`; };
-  show(store.cfg.player_name || store.cfg.default_player_name || "your computer's name");
   box.addEventListener("change", async () => {
     try {
       const used = await invoke("set_player_name", { name: box.value });
       store.cfg.player_name = box.value.trim() === "" ? "" : used;
       box.value = store.cfg.player_name;
-      show(used);
     } catch (e) { say(errText(e), "bad"); }
   });
-  return setting("Name", note, box);
+  return setting("Name", "", box);
 }
 
 function ra2SettingsPage() {
@@ -3309,7 +3341,7 @@ function ra2SettingsPage() {
       h("div", { class: "card" }, h("h2", {}, "Troubleshooting"), firstRunSetupRow(), resetRow()),
       h("p", { class: "muted small about" }, `Rallypoint ${store.cfg.version} on ${store.cfg.os}. Launcher and server are MIT licensed. Not affiliated with or endorsed by Electronic Arts.`)]],
   ], tab, (id) => { store.settingsTab = id; });
-  const el = h("div", { class: "page" }, pageHead("Settings", "Game files, sound, graphics and updates for Red Alert 2."), t.bar, t.body);
+  const el = h("div", { class: "page" }, pageHead("Settings"), t.bar, t.body);
   return { el, dispose: files.dispose };
 }
 
@@ -3352,8 +3384,8 @@ function needsSetup() {
 }
 
 // ---------------------------------------------------------------- shell
-const PAGES = { play: ["Play", "play", playPage], mods: ["Mods", "mods", modsPage], maps: ["Maps", "maps", mapsPage], online: ["Online", "online", onlinePage], settings: ["Settings", "settings", settingsPage] };
-const RA2_PAGES = { play: ["Play", "play", ra2PlayPage], maps: ["Maps", "maps", ra2MapsPage], online: ["Online", "online", onlinePage], settings: ["Settings", "settings", ra2SettingsPage] };
+const PAGES = { play: ["Play", "play", playPage], mods: ["Mods", "mods", modsPage], maps: ["Maps", "maps", mapsPage], online: ["Online", "online", onlinePage], multiplayer: ["Multiplayer", "team", multiplayerPage], settings: ["Settings", "settings", settingsPage] };
+const RA2_PAGES = { play: ["Play", "play", ra2PlayPage], maps: ["Maps", "maps", ra2MapsPage], online: ["Online", "online", onlinePage], multiplayer: ["Multiplayer", "team", multiplayerPage], settings: ["Settings", "settings", ra2SettingsPage] };
 const pages = () => (isRa2() ? RA2_PAGES : PAGES);
 let current = null, sideFiles, sideNet;
 
@@ -3368,6 +3400,7 @@ function go(name) {
   document.getElementById("pagehost").replaceChildren(current.el);
   document.getElementById("main").dataset.page = name; // the page's own colour (style.css: main[data-page])
   document.querySelectorAll(".nav").forEach((n) => (n.dataset.page === name ? n.setAttribute("aria-current", "page") : n.removeAttribute("aria-current")));
+  mpNav();
 }
 
 function updateSidebar() {
@@ -3385,9 +3418,26 @@ function updateSidebar() {
     reading(d.rtt_ms == null ? "…" : String(d.rtt_ms), d.rtt_ms == null ? "" : " ms", "ping", lvl(d.rtt_ms, 60, 120), "Ping to the server"),
     reading(d.server ? String(d.server.room_players) : "…", "", "players", "", "Players in your room"),
     reading(d.loss_pct == null ? "…" : String(d.loss_pct), d.loss_pct == null ? "" : "%", "loss", lvl(d.loss_pct, 0, 2), "Packets that got no answer")) : null;
+  mpNav();
   fill(sideNet, status(s.startsWith("Connected as") ? "Online" : s === "Offline" ? "Offline" : s === "Connecting..." ? "Connecting…" : "Not connected", s.startsWith("Connected as") ? "ok" : s === "Offline" || s === "Connecting..." ? "" : "bad"), meta);
 }
 window.addEventListener("net", () => updateSidebar());
+
+/** Multiplayer is a step of being online: its nav item slides in under Online once connected, and out again after.
+ *  It stays while it is the page on screen, so a reconnect never pulls the page away from under the player. */
+const mpNavWanted = () => store.relay.startsWith("Connected as") || store.page === "multiplayer";
+let mpNavTimer = 0;
+function mpNav() {
+  const b = document.querySelector('.nav[data-page="multiplayer"]');
+  if (!b) return;
+  const want = mpNavWanted(), shown = !b.hidden && !b.classList.contains("leaving");
+  if (want === shown) return;
+  clearTimeout(mpNavTimer);
+  b.classList.remove("arriving", "leaving");
+  if (want) { b.hidden = false; b.classList.add("arriving"); } else b.classList.add("leaving");
+  // a timer, not animationend: with reduced motion there is no animation to end
+  mpNavTimer = setTimeout(() => { b.classList.remove("arriving", "leaving"); b.hidden = !want; }, 260);
+}
 
 // ---------------------------------------------------------------- the game card (who you are playing, and the one place to change it)
 const GAME_INFO = {
@@ -3432,7 +3482,7 @@ document.addEventListener("keydown", (e) => {
 
 function shell() {
   sideFiles = h("div"); sideNet = h("div");
-  const nav = Object.entries(pages()).map(([id, [label, ic]]) => h("button", { class: "nav", "data-page": id, onclick: () => go(id) }, icon(ic), h("span", {}, label)));
+  const nav = Object.entries(pages()).map(([id, [label, ic]]) => h("button", { class: "nav" + (id === "multiplayer" ? " sub" : ""), "data-page": id, hidden: id === "multiplayer" && !mpNavWanted(), onclick: () => go(id) }, icon(ic), h("span", {}, label)));
   document.getElementById("root").append(h("div", { class: "app" },
     h("aside", { class: "sidebar" },
       h("div", { class: "brand" }, h("img", { src: "logo.png", alt: "" }), h("div", { class: "brand-text" }, h("b", {}, "Rallypoint"), h("span", {}, "Command & Conquer"))), gameSwitch(),

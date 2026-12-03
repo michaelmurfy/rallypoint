@@ -246,7 +246,10 @@ Object.assign(handlers, {
   map_share_dismiss: ({ incoming, who, id }) => { const l = incoming ? sh.incoming : sh.outgoing; const k = l.findIndex((x) => (incoming ? x.from : x.to) === who && x.id === id); if (k >= 0) l.splice(k, 1); },
   map_share_auto_accept: ({ on }) => { sh.auto = on; },
 });
-if (shareOn) { const base = handlers.relay_status; handlers.relay_status = () => "Connected as 10.77.0.2"; void base; const bd = handlers.relay_diagnostics; handlers.relay_diagnostics = () => ({ ...(hash.includes("online") ? bd() : { rtt_ms: 40, avg_ms: 45, jitter_ms: 5, loss_pct: 0, samples: 20, up_kbps: 30, down_kbps: 50, server_identity: "3F2A-91C0-77AB-0E15", identity_saved: true, ai_level: 0, desync: null, server: null }), room_master: false }); }
+if (shareOn) { const base = handlers.relay_status; handlers.relay_status = () => "Connected as 10.77.0.2"; void base; const bd = handlers.relay_diagnostics; handlers.relay_diagnostics = () => (hash.includes("online") ? bd() : { rtt_ms: 40, avg_ms: 45, jitter_ms: 5, loss_pct: 0, samples: 20, up_kbps: 30, down_kbps: 50, server_identity: "3F2A-91C0-77AB-0E15", identity_saved: true, ai_level: 0, desync: null, server: null, room_master: false }); }
+// #zhonline...: a named room on a server; #connectdemo: offline for 1.5 s, then connected (the Multiplayer nav item slides in)
+if (hash.includes("zhonline")) Object.assign(state.cfg, { server: "play.example.com:7777", room: "friday-night" });
+if (hash.includes("connectdemo")) { const t0 = Date.now(), on = () => Date.now() - t0 > 1500; const rs = handlers.relay_status, rd = handlers.relay_diagnostics, zp = handlers.zh_lobby_poll; handlers.relay_status = () => (on() ? rs() : "Offline"); handlers.relay_diagnostics = () => (on() ? rd() : null); handlers.zh_lobby_poll = () => (on() ? zp() : null); }
 window.__TAURI__ = {
   core: { invoke: async (cmd, args) => { if (!(cmd in handlers)) throw new Error("mock: no handler for " + cmd); return handlers[cmd](args || {}); } },
   webview: { getCurrentWebview: () => ({ onDragDropEvent: () => {} }) },

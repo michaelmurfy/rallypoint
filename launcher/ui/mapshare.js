@@ -356,7 +356,7 @@ function shareAutoAccept() {
     try { await invoke("map_share_auto_accept", { on: box.checked }); } catch (e) { say(errText(e), "bad"); box.checked = !box.checked; }
     pollShare();
   } });
-  const row = h("label", { class: "switch" }, box, "Accept maps from the room master without asking");
+  const row = h("label", { class: "switch small" }, box, "Take the host's maps without asking");
   const sync = () => { box.checked = !!(share.view && share.view.auto_accept); };
   share.listeners.add(sync);
   sync();
