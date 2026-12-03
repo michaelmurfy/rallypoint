@@ -1,12 +1,14 @@
+## Rallypoint 1.1.0-beta.3
+
+**Multiplayer gets its own page, and a fresh start when you want one.**
+
+- **Multiplayer page.** While connected, a page under Online shows the room's setup on top and the map list below: search, filters, **Send** for everyone, **Use** for the host, and guests take maps without being asked. Zero Hour's setup card is about half its old height, and Red Alert 2's lobby moved here off the Online page.
+- **Quieter everywhere.** Online is just the join form and a Connection card folded to its verdict, and help text is trimmed across Play, Maps, Mods and Settings.
+- **Reset Rallypoint.** Settings can put the launcher back to a first run: settings, saved sign-ins, mods, caches, logs and updates go, and the game's `Options.ini` is restored from the backup. Your game install, your Documents maps and switched-off maps stay; the downloaded game files go only if you ask.
+
 ## Rallypoint 1.1.0-beta.2
 
-**Set up a multiplayer game from the Online page.** This should have been in beta.1 and was left behind by a slip in how it was merged.
-
-- **Multiplayer card.** While connected, the room master picks the map, computer players (difficulty, general, team, start), starting cash, game speed and mod. Everyone in the room sees the same setup with a map preview, then Start launches the game on the relay.
-- **Reuses the map viewer.** Pick a map with **Use for multiplayer**. The last setup is remembered, so a rematch is one click.
-- **Missing map?** Guests without it get a warning and the send-a-map flow.
-- **Stronger AI is shared.** Anyone in the room can now set the level and it syncs for everyone. The master can tick a lock so only they can change it.
-- **Relay update needed for the lock.** An older relay still works, but hides the lock and lets only the master change the level. **Running your own relay? Update it** (`rallypoint update`).
+Lets the room master set up a multiplayer game from the Online page: map, computer players, cash, speed and mod, reusing the map viewer, with Stronger AI shared across the room and an optional lock (older relays hide the lock).
 
 ## Rallypoint 1.1.0-beta.1
 
