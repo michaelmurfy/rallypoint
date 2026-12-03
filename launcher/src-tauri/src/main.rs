@@ -1,7 +1,7 @@
 // No console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use generals_core::{ra2, ra2flags, ra2launch, ra2lobby, ra2maps, generals, bundle, agent::{Agent, Status}, assets::{self, AssetJob}, config::Config, diagnose, engine, graphics, syncdiff, icons, launch, maps, mods, steam, maporg, mapshare, mapview, selfupdate, update};
+use generals_core::{ra2, ra2flags, ra2launch, ra2lobby, ra2maps, generals, bundle, agent::{Agent, Status}, assets::{self, AssetJob}, config::Config, diagnose, engine, graphics, syncdiff, icons, launch, maps, mods, steam, maporg, mapshare, mapview, selfupdate, update, zh_lobby};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -546,6 +546,15 @@ fn relay_set_ai(relay: tauri::State<Relay>, level: u8) -> Result<(), String> {
     let guard = relay.0.lock().unwrap();
     let agent = guard.as_ref().ok_or("You are not connected to a server")?;
     agent.set_ai(level);
+    Ok(())
+}
+
+/// The room master locks the "Stronger AI" level so only they may change it (or unlocks it again). The relay ignores anyone else.
+#[tauri::command]
+fn relay_set_ai_lock(relay: tauri::State<Relay>, locked: bool) -> Result<(), String> {
+    let guard = relay.0.lock().unwrap();
+    let agent = guard.as_ref().ok_or("You are not connected to a server")?;
+    agent.set_ai_lock(locked);
     Ok(())
 }
 
@@ -1296,6 +1305,90 @@ fn map_share_auto_accept(app: tauri::AppHandle, on: bool) -> Result<(), String> 
     c.save(&path).map_err(|e| e.to_string())
 }
 
+// ---- Zero Hour lobby -------------------------------------------------------------------------------
+
+/// The launcher's Zero Hour lobby (see `zh_lobby`), fed by `zh_lobby_poll`; times are milliseconds since `.1`.
+struct ZhLobby(Mutex<zh_lobby::Lobby>, std::time::Instant);
+impl Default for ZhLobby {
+    fn default() -> Self {
+        ZhLobby(Mutex::default(), std::time::Instant::now())
+    }
+}
+
+/// One round of the lobby: read what the room sent, say who we are, and return what the page shows. `None` unless
+/// connected. The page calls it every second while Zero Hour is the game.
+#[tauri::command]
+fn zh_lobby_poll(app: tauri::AppHandle, relay: tauri::State<Relay>, lobby: tauri::State<ZhLobby>) -> Option<zh_lobby::LobbyView> {
+    let name = config_path(&app).map(|p| Config::load(&p).lobby_name()).unwrap_or_default();
+    let guard = relay.0.lock().unwrap();
+    let mut l = lobby.0.lock().unwrap();
+    let Some(Status::Connected(vip)) = guard.as_ref().map(|a| a.status()) else {
+        *l = zh_lobby::Lobby::default();
+        return None;
+    };
+    let agent = guard.as_ref()?;
+    let now = lobby.1.elapsed().as_millis() as u64;
+    l.set_self(vip[3], &name, agent.diagnostics().and_then(|d| d.room_master));
+    // Only one game's page polls at a time, so this is the only reader of the lobby channel.
+    for (from, blob) in agent.take_lobby() {
+        l.receive(now, from, &blob);
+    }
+    l.prune(now);
+    for blob in l.outgoing() {
+        agent.send_lobby(&blob);
+    }
+    Some(l.view())
+}
+
+/// The host picks the map (from its own maps) and the options; the start positions come from the file, not the page.
+#[tauri::command]
+fn zh_lobby_room(
+    app: tauri::AppHandle,
+    lobby: tauri::State<ZhLobby>,
+    map: String,
+    official: bool,
+    game: String,
+    cash: Option<u32>,
+    speed: u32,
+    ai: Vec<zh_lobby::AiSeat>,
+) -> Result<(), String> {
+    if !maporg::is_safe_name(&map) {
+        return Err("That isn't a map name".into());
+    }
+    let starts = if official {
+        let c = Config::load(&config_path(&app)?);
+        if c.game_dir.is_empty() {
+            return Err("Rallypoint doesn't have your Zero Hour folder yet".into());
+        }
+        let mod_folders = if game == "zh" {
+            None
+        } else {
+            let m = catalog()?.into_iter().find(|m| m.id == game).ok_or("Unknown game")?;
+            Some(vec![m.path])
+        };
+        let dirs = official_dirs(&app, Path::new(&c.game_dir), mod_folders)?;
+        if !maporg::is_official(&dirs, &map) {
+            return Err(format!("{map:?} isn't a map you have (is it switched on?)"));
+        }
+        maporg::official(&dirs, &map_library(&app)?.join("official.json"))
+            .into_iter()
+            .find(|m| m.name.eq_ignore_ascii_case(&map))
+            .map(|m| m.players)
+            .ok_or_else(|| format!("{map:?} isn't a map you have (is it switched on?)"))?
+    } else {
+        let dir = maps_dir(&app)?.join(&map);
+        if !dir.is_dir() {
+            return Err(format!("{map:?} isn't a map you have (is it switched on?)"));
+        }
+        mapview::player_count(&dir).ok_or_else(|| format!("{map:?} couldn't be read"))?
+    };
+    if !(2..=8).contains(&starts) {
+        return Err(format!("{map:?} is for {starts} players, which isn't a multiplayer map"));
+    }
+    let settings = zh_lobby::RoomSettings { map, official, game, starts, cash, speed, ai, rev: 0 };
+    lobby.0.lock().unwrap().set_settings(settings)
+}
+
 // ---- Red Alert 2 -----------------------------------------------------------------------------------
 
 /// The launcher's Red Alert 2 lobby (see `ra2lobby`), fed by `ra2_lobby_poll`; times are milliseconds since `.1`.
@@ -1308,7 +1401,7 @@ impl Default for Ra2Lobby {
 
 /// Which game the launcher shows: "generals" or "ra2". Rooms are per game, so a change leaves the relay room.
 #[tauri::command]
-fn set_game(app: tauri::AppHandle, relay: tauri::State<Relay>, lobby: tauri::State<Ra2Lobby>, game: String) -> Result<(), String> {
+fn set_game(app: tauri::AppHandle, relay: tauri::State<Relay>, lobby: tauri::State<Ra2Lobby>, zh: tauri::State<ZhLobby>, game: String) -> Result<(), String> {
     if game != "generals" && game != "ra2" {
         return Err("Unknown game".into());
     }
@@ -1317,6 +1410,7 @@ fn set_game(app: tauri::AppHandle, relay: tauri::State<Relay>, lobby: tauri::Sta
     if c.is_ra2() != (game == "ra2") {
         *relay.0.lock().unwrap() = None;
         *lobby.0.lock().unwrap() = ra2lobby::Lobby::default();
+        *zh.0.lock().unwrap() = zh_lobby::Lobby::default();
     }
     c.game = game;
     c.save(&path).map_err(|e| e.to_string())
@@ -1645,6 +1739,7 @@ fn main() {
         .manage(Editor::default())
         .manage(MapJobs::default())
         .manage(Ra2Lobby::default())
+        .manage(ZhLobby::default())
         .manage(MapShareState::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -1653,9 +1748,9 @@ fn main() {
             update_check, update_install, update_progress, whats_new_take, changelog, open_release_page,
             maps_info, maps_install_pack, maps_status, maps_cancel, maps_install_path, maps_organiser, maps_official, official_map_view, maps_players, skirmish_generals, skirmish_ai_names, map_view, maps_set_enabled, maps_delete, maps_open_pack_page,
             map_share_view, map_share_send, map_share_reply, map_share_cancel, map_share_dismiss, map_share_auto_accept,
-            relay_connect, relay_disconnect, room_password_save, room_passwords_saved, relay_connection, relay_forget_key, relay_status, relay_diagnostics, relay_set_ai,
+            relay_connect, relay_disconnect, room_password_save, room_passwords_saved, relay_connection, relay_forget_key, relay_status, relay_diagnostics, relay_set_ai, relay_set_ai_lock,
             mods_list, mods_get, mods_poll, downloads_dir, mods_cancel_watch, mods_install, mods_remove, open_mods_folder, game_art, open_homepage, open_download_page, icons_install, set_control_bar,
-            launch_game, launch_editor,
+            launch_game, launch_editor, zh_lobby_poll, zh_lobby_room,
             set_game, ra2_detect, ra2_country_flags, ra2_game_art, ra2_check_dir, ra2_set_settings, ra2_set_gfx, ra2_maps, ra2_map_view, ra2_open_maps_folder, ra2_community_packs, ra2_install_community_packs, ra2_launch, ra2_lobby_poll, ra2_lobby_seat, ra2_lobby_room, ra2_lobby_start
         ])
         .run(tauri::generate_context!())

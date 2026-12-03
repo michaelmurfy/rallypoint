@@ -37,6 +37,18 @@ setInterval(advance, 500);
 const ra2Maps = [["Little Big Lake", 4, "yr"], ["Golden State Fwy", 6, "yr"], ["Heck Freezes Over", 8, "ra2"], ["Isle of War", 2, "yr"], ["Dune Patrol", 2, "ra2"], ["Tour of Egypt", 6, "ra2"], ["Kill Bill", 2, "yr"], ["Cold War", 4, "ra2"], ["Mission: Last Stand", 1, "yr"]]
   .map(([name, players, game], i) => ({ path: `/Users/me/Library/Application Support/GeneralsZH/RA2Maps/${name.replace(/[^A-Za-z ]/g, "")}.${game === "yr" ? "yrm" : "mpr"}`, name, players, game, size_kb: 60 + i * 23 }));
 const lobby = { seat: { side: -1, color: -1, start: -1, team: -1, ready: false }, settings: null, changedAt: 0 };
+// Zero Hour multiplayer (#zhonline@online as the master, #zhguest as a guest, #zhempty for no setup yet,
+// #zhnomap for a map the guest does not have, #zhlock for a locked room, #zhold for a server without the lock,
+// #zhviewer to open the setup dialog straight away)
+const zhGuest = hash.includes("zhguest");
+const zh = { settings: null };
+const zhPreset = () => ({
+  map: "Tournament Desert", official: false, game: "zh", starts: 4, cash: 20000, speed: 100, rev: 7,
+  ai: [
+    { difficulty: "brutal", faction: "FactionChinaTankGeneral", team: 1, start: 3 },
+    { difficulty: "easy", faction: null, team: null, start: null },
+  ],
+});
 const guestHost = hash.includes("ra2guest");
 // what the guest sees of the host's room; any change clears the guest's ready, as in ra2lobby
 const guestRoom = { map: "Little Big Lake.yrm", map_name: "Little Big Lake", starts: 4, credits: 10000, speed: 2, ai: [{ difficulty: "brutal", side: 7, color: 6, start: 3, team: 1 }] };
@@ -77,6 +89,16 @@ const handlers = {
     if (JSON.stringify(next) !== JSON.stringify(lobby.settings)) { lobby.settings = next; lobby.changedAt = Date.now(); }
   },
   ra2_lobby_start: () => { throw new Error("Waiting for Dana to be ready"); },
+  zh_lobby_poll: () => {
+    if (!hash.includes("online")) return null;
+    const settings = hash.includes("zhempty") ? zh.settings : (zh.settings || zhPreset());
+    const picked = hash.includes("zhnomap") && settings ? { ...settings, map: "Host Only Assault" } : settings;
+    const me = { name: "Michaels-Mac", host: !zhGuest, me: true };
+    const sam = { name: "Sam", host: zhGuest, me: false }, dana = { name: "Dana", host: false, me: false };
+    return { am_host: !zhGuest, settings: picked && structuredClone(picked), players: zhGuest ? [sam, me, dana] : [me, sam, dana] };
+  },
+  zh_lobby_room: (s) => { zh.settings = { ...s, starts: 4, rev: (zh.settings ? zh.settings.rev : 7) + 1 }; },
+  relay_set_ai_lock: ({ locked }) => { zh.lock = locked; },
   ra2_lobby_poll: () => {
     if (!hash.includes("online") && !guestHost) return null;
     const me = { id: 2, name: "Michaels-Mac", host: !guestHost, me: true, ...lobby.seat, ...(hash.includes("guestready") ? { ready: true } : {}) };
@@ -108,6 +130,7 @@ const handlers = {
   maps_delete: ({ names }) => { const before = state.orgMaps.length; state.orgMaps = state.orgMaps.filter((m) => !names.includes(m.name)); return before - state.orgMaps.length; },
   maps_open_pack_page: () => {},
   map_view: ({ name }) => {
+    if (name === "Host Only Assault") throw new Error("isn't a map you have (is it switched on?)");
     const w = 128, h = 128, px = new Uint8Array(w * h * 4);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const k = (y * w + x) * 4, n = Math.sin(x / 9) * Math.cos(y / 11) * 40;
@@ -157,7 +180,7 @@ const handlers = {
   set_camera_height: () => {}, set_control_bar: async ({ choice }) => { await new Promise((r) => setTimeout(r, 400)); state.other = state.other.filter((o) => o.folder !== "Control Bar Pro"); if (choice === "pro") state.other.push({ folder: "Control Bar Pro", bigs: 5, mb: 17 }); }, set_engine_arch: () => {}, set_renderer: () => {}, set_effect: () => "custom", set_effect_preset: ({ name }) => state.cfg.effects.map(([k, v]) => [k, name === "cinematic" && k === "ColorLook" ? "cinematic" : name === "cinematic" && k === "Vignette" ? "yes" : v]), graphics_apply_high: async () => { await new Promise((r) => setTimeout(r, 600)); },
   open_mods_folder: () => {}, open_download_page: () => {}, open_homepage: () => {},
   relay_set_ai: ({ level }) => { state.roomAi = level; },
-  relay_diagnostics: () => (hash.includes("online") || hash.includes("ra2guest") ? { rtt_ms: 42 + Math.round(18 * Math.sin(Date.now() / 7000) + 10 * Math.random()), avg_ms: 45, jitter_ms: 6, loss_pct: Math.random() < 0.12 ? 2 : 0, samples: 20, up_kbps: 38 + Math.round(20 * Math.random()), down_kbps: 61 + Math.round(40 * Math.random()), server_identity: "3F2A-91C0-77AB-0E15", identity_saved: true, room_master: !hash.includes("guest"), ai_level: state.roomAi || 0, desync: hash.includes("desync") ? { frame: 100, certain: false, players: [{ vip: "10.77.0.1", crc: "12C26F6A", odd: false }, { vip: "10.77.0.2", crc: "E67396AE", odd: false }] } : null, server: { version: "0.1.0-beta.4", uptime_secs: 273600, rooms: 4, players: 11, max_rooms: 256, max_players: 2048, room_players: 3, load_pct: 2 + Math.round(10 * Math.random()), pps: 420, kbps: 310 } } : null),
+  relay_diagnostics: () => (hash.includes("online") || hash.includes("ra2guest") ? { rtt_ms: 42 + Math.round(18 * Math.sin(Date.now() / 7000) + 10 * Math.random()), avg_ms: 45, jitter_ms: 6, loss_pct: Math.random() < 0.12 ? 2 : 0, samples: 20, up_kbps: 38 + Math.round(20 * Math.random()), down_kbps: 61 + Math.round(40 * Math.random()), server_identity: "3F2A-91C0-77AB-0E15", identity_saved: true, room_master: !hash.includes("guest"), ai_level: state.roomAi || 0, ai_locked: hash.includes("zhold") ? null : (zh.lock ?? hash.includes("zhlock")), desync: hash.includes("desync") ? { frame: 100, certain: false, players: [{ vip: "10.77.0.1", crc: "12C26F6A", odd: false }, { vip: "10.77.0.2", crc: "E67396AE", odd: false }] } : null, server: { version: "0.1.0-beta.4", uptime_secs: 273600, rooms: 4, players: 11, max_rooms: 256, max_players: 2048, room_players: 3, load_pct: 2 + Math.round(10 * Math.random()), pps: 420, kbps: 310 } } : null),
   room_password_save: ({ server, room, password }) => { state.pw = state.pw || {}; const k = (server + "|" + room).toLowerCase(); if (password) state.pw[k] = true; else delete state.pw[k]; },
   room_passwords_saved: ({ pairs }) => pairs.map(([s, r]) => !!(state.pw || {})[(s + "|" + r).toLowerCase()]),
   relay_connection: () => (hash.includes("noanswer") ? { address: "203.0.113.5:7777", stage: "contacting the server", waited_secs: 14, replies: 0, reconnects: 0, address_changed: false, hint: "Nothing has answered from 203.0.113.5:7777 in 14 seconds. Check the server address and port, that the server is running, and that no firewall or router is blocking UDP to that port." } : { address: "203.0.113.5:7777", stage: "connected", waited_secs: 0, replies: 40, reconnects: 0, address_changed: false, hint: "" }),
@@ -242,3 +265,4 @@ if (hash.includes("hostchange")) setTimeout(() => { if (lobby.settings) { lobby.
 }
 
 if (hash.includes("sharedetails")) { let n = 0; const t = setInterval(() => { const b = document.querySelector("[data-k=details]"); if (b && b.getAttribute("aria-expanded") === "false") { b.click(); clearInterval(t); } else if (++n > 40) clearInterval(t); }, 150); }
+if (hash.includes("zhviewer")) { let n = 0; const t = setInterval(() => { const b = document.querySelector('[data-key="change"]'); if (b && !b.disabled) { b.click(); clearInterval(t); } else if (++n > 60) clearInterval(t); }, 200); }

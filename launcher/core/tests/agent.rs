@@ -146,6 +146,51 @@ fn handshake_and_relay_between_two_clients() {
 }
 
 #[test]
+fn stronger_ai_level_and_lock_sync_between_two_players() {
+    let (server, stop) = spawn_relay("AAA\nBBB\n");
+    let a = start(&server, "AAA");
+    assert!(matches!(wait(&a, |s| matches!(s, Status::Connected(_))), Status::Connected(_)));
+    let b = start(&server, "BBB");
+    assert!(matches!(wait(&b, |s| matches!(s, Status::Connected(_))), Status::Connected(_)));
+    // `a` joined first, so it is the room's master.
+    let level = |x: &Agent| (x.room_ai(), x.room_ai_locked());
+    let wait_level = |want: (Option<u8>, Option<bool>)| {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(12) {
+            if level(&a) == want && level(&b) == want {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("room stayed at {:?} / {:?}, wanted {want:?}", level(&a), level(&b));
+    };
+    wait_level((Some(0), Some(false))); // unlocked room, default level
+    // unlocked: anyone may set it
+    b.set_ai(2);
+    wait_level((Some(2), Some(false)));
+    // only the master may lock it (3 s is past a 2 s ping round, so a wrongly accepted change would have landed)
+    b.set_ai_lock(true);
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(level(&a), (Some(2), Some(false)));
+    a.set_ai_lock(true);
+    wait_level((Some(2), Some(true)));
+    // locked: anyone but the master is ignored
+    b.set_ai(3);
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(level(&a), (Some(2), Some(true)));
+    assert_eq!(level(&b), (Some(2), Some(true)));
+    a.set_ai(3);
+    wait_level((Some(3), Some(true)));
+    // the page sees the same through diagnostics
+    assert_eq!(a.diagnostics().unwrap().ai_locked, Some(true));
+    assert_eq!(b.diagnostics().unwrap().ai_locked, Some(true));
+    // ... and the master can unlock it again
+    a.set_ai_lock(false);
+    wait_level((Some(3), Some(false)));
+    stop.store(true, Ordering::Relaxed);
+}
+
+#[test]
 fn bad_and_duplicate_serials_are_rejected() {
     let (server, stop) = spawn_relay("AAA\n!CCC\n");
     let bad = start(&server, "nope");
