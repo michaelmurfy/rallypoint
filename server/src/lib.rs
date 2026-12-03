@@ -171,6 +171,8 @@ pub struct Server {
     sync: HashMap<String, RoomSync>,
     /// The "Stronger AI" level each room plays with, set by its master.
     room_ai: HashMap<String, u8>,
+    /// Whether each room's level is locked to its master (missing means unlocked). While unlocked any player may set it.
+    room_ai_locked: HashMap<String, bool>,
     join_seq: u64,
     /// serial -> virtual address last used in each room, kept while the room lives.
     room_vips: HashMap<String, HashMap<String, u8>>,
@@ -247,6 +249,7 @@ impl Server {
             sync: HashMap::new(),
             room_vips: HashMap::new(),
             room_ai: HashMap::new(),
+            room_ai_locked: HashMap::new(),
             join_seq: 0,
             all_signups: vec![],
             bad_serials: HashMap::new(),
@@ -408,6 +411,7 @@ impl Server {
         self.sync.retain(|name, _| used.contains(name));
         self.room_vips.retain(|name, _| used.contains(name));
         self.room_ai.retain(|name, _| used.contains(name));
+        self.room_ai_locked.retain(|name, _| used.contains(name));
         self.map_xfers.retain(|(room, ..), _| used.contains(room));
         self.map_room_bytes.retain(|name, _| used.contains(name));
         for l in lines {
@@ -542,13 +546,25 @@ impl Server {
         let replies: Vec<(SocketAddr, Packet)> = match pkt {
             Packet::Ping => {
                 // The room's settings ride along with every ping answer, so a change reaches everyone within one ping.
+                // The legacy `Room` goes to old clients; the fuller `RoomAi` says whether the level is locked.
                 let master = self.is_master(&room, from);
-                vec![(from, Packet::Ping), (from, Packet::Room { master, ai: self.room_ai.get(&room).copied().unwrap_or(0) })]
+                let ai = self.room_ai.get(&room).copied().unwrap_or(0);
+                let locked = self.room_ai_locked.get(&room).copied().unwrap_or(false);
+                vec![(from, Packet::Ping), (from, Packet::Room { master, ai }), (from, Packet::RoomAi { master, ai, locked })]
             }
             Packet::SetAi { level } => {
-                if self.is_master(&room, from) && level <= generals_proto::MAX_AI_LEVEL && self.room_ai.get(&room).copied().unwrap_or(0) != level {
-                    self.note(format!("room '{room}': master {} set Stronger AI to {level}", fmt_vip(my_vip)));
+                // While the room is unlocked any player may set the level; once locked, only the master is heard.
+                let locked = self.room_ai_locked.get(&room).copied().unwrap_or(false);
+                if level <= generals_proto::MAX_AI_LEVEL && self.room_ai.get(&room).copied().unwrap_or(0) != level && (self.is_master(&room, from) || !locked) {
+                    self.note(format!("room '{room}': {} set Stronger AI to {level}", fmt_vip(my_vip)));
                     self.room_ai.insert(room.clone(), level);
+                }
+                vec![]
+            }
+            Packet::SetAiLock { locked } => {
+                if self.is_master(&room, from) && self.room_ai_locked.get(&room).copied().unwrap_or(false) != locked {
+                    self.note(format!("room '{room}': master {} {} Stronger AI changes", fmt_vip(my_vip), if locked { "locked" } else { "unlocked" }));
+                    self.room_ai_locked.insert(room.clone(), locked);
                 }
                 vec![]
             }
@@ -1331,7 +1347,7 @@ mod tests {
         let passed = (0..LOBBY_PER_SEC + 10).filter(|_| !w.send(addr(1), lobby(1), 5).is_empty()).count();
         assert_eq!(passed as u32, LOBBY_PER_SEC);
         assert_eq!(w.send(addr(1), lobby(1), 6).len(), 2, "the cap is per second");
-        assert_eq!(w.send(addr(1), Packet::Ping, 5).len(), 2, "pings are not counted against it");
+        assert_eq!(w.send(addr(1), Packet::Ping, 5).len(), 3, "pings are not counted against it (Ping + Room + RoomAi)");
     }
 
     #[test]
@@ -1429,14 +1445,46 @@ mod tests {
         let room = |w: &mut World, who| w.send(who, Packet::Ping, 1).into_iter().find_map(|(_, p)| if let Packet::Room { master, ai } = p { Some((master, ai)) } else { None }).unwrap();
         assert_eq!(room(&mut w, a), (true, 0));
         assert_eq!(room(&mut w, b), (false, 0));
-        w.send(b, Packet::SetAi { level: 3 }, 1); // not the master: ignored
-        assert_eq!(room(&mut w, b), (false, 0));
+        // unlocked, so anyone may set it; last write wins
+        w.send(b, Packet::SetAi { level: 3 }, 1);
+        assert_eq!(room(&mut w, a), (true, 3));
         w.send(a, Packet::SetAi { level: 2 }, 1);
         assert_eq!(room(&mut w, a), (true, 2));
         assert_eq!(room(&mut w, b), (false, 2), "everyone is told");
         // the master leaves: the next player is master and the level stays
         w.send(a, Packet::Leave, 2);
         assert_eq!(room(&mut w, b), (true, 2));
+    }
+
+    #[test]
+    fn locking_the_ai_level_leaves_further_changes_to_the_master() {
+        let mut w = World::standard();
+        let (a, b) = (addr(1), addr(2));
+        w.quick(a, "AAA", "r", 0);
+        w.quick(b, "BBB", "r", 0);
+        let room = |w: &mut World, who| w.send(who, Packet::Ping, 1).into_iter().find_map(|(_, p)| if let Packet::RoomAi { master, ai, locked } = p { Some((master, ai, locked)) } else { None }).unwrap();
+        let legacy = |w: &mut World, who| w.send(who, Packet::Ping, 1).into_iter().find_map(|(_, p)| if let Packet::Room { master, ai } = p { Some((master, ai)) } else { None }).unwrap();
+        assert_eq!(room(&mut w, a), (true, 0, false), "new rooms are unlocked");
+        assert_eq!(legacy(&mut w, a), (true, 0), "old clients still get the legacy Room");
+        // only the master may lock it
+        w.send(b, Packet::SetAiLock { locked: true }, 1);
+        assert_eq!(room(&mut w, a), (true, 0, false));
+        w.send(a, Packet::SetAiLock { locked: true }, 1);
+        assert_eq!(room(&mut w, a), (true, 0, true));
+        assert_eq!(room(&mut w, b), (false, 0, true), "everyone is told");
+        // locked: anyone but the master is ignored
+        w.send(b, Packet::SetAi { level: 3 }, 1);
+        assert_eq!(room(&mut w, b), (false, 0, true));
+        assert_eq!(legacy(&mut w, b), (false, 0), "the legacy Room agrees");
+        w.send(a, Packet::SetAi { level: 2 }, 1);
+        assert_eq!(room(&mut w, b), (false, 2, true));
+        // only the master may unlock it again
+        w.send(b, Packet::SetAiLock { locked: false }, 1);
+        assert_eq!(room(&mut w, b), (false, 2, true));
+        w.send(a, Packet::SetAiLock { locked: false }, 1);
+        assert_eq!(room(&mut w, b), (false, 2, false));
+        w.send(b, Packet::SetAi { level: 1 }, 1);
+        assert_eq!(room(&mut w, a), (true, 1, false));
     }
 
     #[test]

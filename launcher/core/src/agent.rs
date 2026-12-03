@@ -183,6 +183,9 @@ pub struct Diagnostics {
     /// `None` until the relay has said.
     pub room_master: Option<bool>,
     pub ai_level: Option<u8>,
+    /// Whether the room's level is locked so only the master may change it. `None` until a `RoomAi` arrives (an old
+    /// relay only sends the legacy `Room`, which carries no lock).
+    pub ai_locked: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -214,6 +217,8 @@ struct Health {
     server: Option<ServerView>,
     desync: Option<DesyncView>,
     room: Option<(bool, u8)>,
+    /// `None` until a `RoomAi` arrives, which means an old relay.
+    locked: Option<bool>,
 }
 
 impl Health {
@@ -258,6 +263,7 @@ impl Health {
             desync: self.desync.clone(),
             room_master: self.room.map(|r| r.0),
             ai_level: self.room.map(|r| r.1),
+            ai_locked: self.locked,
         }
     }
 }
@@ -530,6 +536,11 @@ impl Agent {
                                 match session.and_then(|c| c.open(&data)) {
                                     Some(Packet::Ping) => health.lock().unwrap().pong(Instant::now()),
                                     Some(Packet::Room { master, ai }) => health.lock().unwrap().room = Some((master, ai)),
+                                    Some(Packet::RoomAi { master, ai, locked }) => {
+                                        let mut h = health.lock().unwrap();
+                                        h.room = Some((master, ai));
+                                        h.locked = Some(locked);
+                                    }
                                     Some(Packet::Stats(s)) => {
                                         health.lock().unwrap().server = Some(ServerView {
                                             version: s.version,
@@ -754,7 +765,8 @@ impl Agent {
         *self.status.lock().unwrap()
     }
 
-    /// The room master asks for a "Stronger AI" level (0 to 3) for everyone; the relay ignores anyone else.
+    /// Ask for a "Stronger AI" level (0 to 3) for everyone. While the room is unlocked anyone may set it; once the
+    /// master locks it, the relay ignores anyone else.
     pub fn set_ai(&self, level: u8) {
         send_sealed(&self.relay, &self.crypto, &Packet::SetAi { level: level.min(generals_proto::MAX_AI_LEVEL) });
     }
@@ -762,6 +774,18 @@ impl Agent {
     /// The level the room plays with, once the relay has said (a second or two after joining).
     pub fn room_ai(&self) -> Option<u8> {
         self.health.lock().unwrap().room.map(|r| r.1)
+    }
+
+    /// The room master locks the "Stronger AI" level so only they may change it (or unlocks it again); the relay
+    /// ignores anyone else.
+    pub fn set_ai_lock(&self, locked: bool) {
+        send_sealed(&self.relay, &self.crypto, &Packet::SetAiLock { locked });
+    }
+
+    /// Whether the room's level is locked to the master. `None` until a `RoomAi` arrives (a second or two after
+    /// joining a new relay; an old relay never sends one).
+    pub fn room_ai_locked(&self) -> Option<bool> {
+        self.health.lock().unwrap().locked
     }
 
     /// Latency, loss, traffic and the relay's own numbers; `None` unless connected.
@@ -937,5 +961,23 @@ mod tests {
         let v = h.view();
         assert_eq!(v.samples as usize, WINDOW);
         assert_eq!(v.loss_pct, Some(50));
+    }
+
+    #[test]
+    fn room_settings_and_lock_from_the_relay() {
+        let mut h = Health::default();
+        let v = h.view();
+        assert_eq!((v.room_master, v.ai_level, v.ai_locked), (None, None, None));
+        // the legacy Room (an old relay): room only, still no lock
+        h.room = Some((false, 2));
+        let v = h.view();
+        assert_eq!((v.room_master, v.ai_level, v.ai_locked), (Some(false), Some(2), None));
+        // RoomAi: room plus the lock
+        h.room = Some((true, 3));
+        h.locked = Some(true);
+        let v = h.view();
+        assert_eq!((v.room_master, v.ai_level, v.ai_locked), (Some(true), Some(3), Some(true)));
+        h.locked = Some(false);
+        assert_eq!(h.view().ai_locked, Some(false));
     }
 }

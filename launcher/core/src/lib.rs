@@ -28,3 +28,4 @@ pub mod selfupdate;
 pub mod steam;
 pub mod syncdiff;
 pub mod update;
+pub mod zh_lobby;

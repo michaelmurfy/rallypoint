@@ -84,6 +84,12 @@ pub enum Packet {
     /// Server -> client, with every ping answer: this room's settings. `master` says whether the receiver is the room's master;
     /// `ai` is the level every player's game must start with.
     Room { master: bool, ai: u8 },
+    /// Client -> server: lock the room's "Stronger AI" level so only the master may change it (or unlock it again).
+    /// Only the room's master is heard.
+    SetAiLock { locked: bool },
+    /// Server -> client, with every ping answer alongside the legacy `Room`: this room's settings including the lock.
+    /// `locked` says whether only the master may change the level.
+    RoomAi { master: bool, ai: u8, locked: bool },
     /// Red Alert 2 game traffic (CnCNet tunnel v2, see `MAX_TUNNEL_PAYLOAD`). Agent -> server: `vip` is the destination.
     /// Server -> agent: the source. Carried only between players of the same room, and only if `is_ra2_game_packet`.
     Tunnel { vip: Vip, payload: Vec<u8> },
@@ -304,6 +310,8 @@ impl Packet {
             }
             Packet::SetAi { level } => vec![18, *level],
             Packet::Room { master, ai } => vec![19, *master as u8, *ai],
+            Packet::SetAiLock { locked } => vec![30, *locked as u8],
+            Packet::RoomAi { master, ai, locked } => vec![31, *master as u8, *ai, *locked as u8],
             Packet::Tunnel { vip, payload } => [&[26][..], vip, payload].concat(),
             Packet::Lobby { vip, payload } => [&[27][..], vip, payload].concat(),
             Packet::Map { vip, msg } => [&[28][..], vip, &msg.encode()].concat(),
@@ -383,6 +391,8 @@ impl Packet {
             }
             18 if rest.len() == 1 && rest[0] <= MAX_AI_LEVEL => Packet::SetAi { level: rest[0] },
             19 if rest.len() == 2 && rest[1] <= MAX_AI_LEVEL => Packet::Room { master: rest[0] != 0, ai: rest[1] },
+            30 if rest.len() == 1 => Packet::SetAiLock { locked: rest[0] != 0 },
+            31 if rest.len() == 3 && rest[1] <= MAX_AI_LEVEL => Packet::RoomAi { master: rest[0] != 0, ai: rest[1], locked: rest[2] != 0 },
             26 if (5..=4 + MAX_TUNNEL_PAYLOAD).contains(&rest.len()) => Packet::Tunnel { vip: rest[..4].try_into().ok()?, payload: rest[4..].to_vec() },
             27 if (4..=4 + MAX_LOBBY_PAYLOAD).contains(&rest.len()) => Packet::Lobby { vip: rest[..4].try_into().ok()?, payload: rest[4..].to_vec() },
             28 if rest.len() > 4 => Packet::Map { vip: rest[..4].try_into().ok()?, msg: MapMsg::decode(&rest[4..])? },
@@ -585,6 +595,9 @@ mod tests {
             Packet::StatsRequest,
             Packet::SetAi { level: 3 },
             Packet::Room { master: true, ai: 2 },
+            Packet::SetAiLock { locked: true },
+            Packet::SetAiLock { locked: false },
+            Packet::RoomAi { master: false, ai: 1, locked: true },
             Packet::Tunnel { vip: [10, 77, 0, 2], payload: vec![9; MAX_TUNNEL_PAYLOAD] },
             Packet::Lobby { vip: [0; 4], payload: vec![] },
             Packet::Lobby { vip: [10, 77, 0, 3], payload: vec![1; MAX_LOBBY_PAYLOAD] },
@@ -594,6 +607,22 @@ mod tests {
         ] {
             assert_eq!(Packet::decode(&p.encode()), Some(p));
         }
+    }
+
+    #[test]
+    fn ai_lock_packets_layout_and_limits() {
+        assert_eq!(Packet::SetAi { level: 2 }.encode(), [18, 2]);
+        assert_eq!(Packet::Room { master: true, ai: 2 }.encode(), [19, 1, 2]);
+        assert_eq!(Packet::SetAiLock { locked: true }.encode(), [30, 1]);
+        assert_eq!(Packet::SetAiLock { locked: false }.encode(), [30, 0]);
+        assert_eq!(Packet::RoomAi { master: true, ai: 3, locked: true }.encode(), [31, 1, 3, 1]);
+        assert_eq!(Packet::decode(&[30]), None);
+        assert_eq!(Packet::decode(&[30, 1, 0]), None);
+        assert_eq!(Packet::decode(&[31, 1, 3]), None);
+        assert_eq!(Packet::decode(&[31, 1, MAX_AI_LEVEL + 1, 0]), None, "level over the maximum");
+        assert_eq!(Packet::decode(&[18, MAX_AI_LEVEL + 1]), None);
+        assert_eq!(Packet::decode(&[19, 1, MAX_AI_LEVEL + 1]), None);
+        assert_eq!(Packet::decode(&[31, 0, 2, 7]), Some(Packet::RoomAi { master: false, ai: 2, locked: true }), "flags are nonzero, like the legacy tags");
     }
 
     /// Golden bytes; the engine's RelayWire.h test checks the same layout.
