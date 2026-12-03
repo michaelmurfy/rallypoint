@@ -59,7 +59,6 @@ public:
 	virtual void liteupdate() = 0;															///< does a lightweight update for passing messages around.
 
 	virtual void setLocalAddress(UnsignedInt ip, UnsignedInt port) = 0;	///< Tell the network what local ip and port to bind to.
-	virtual Bool getSecondsUntilNextFrame(Real &seconds, Real &period) = 0;		///< Rallypoint: time until the next logic frame is due (negative: overdue) and the frame period. False outside a game.
 	virtual Bool isFrameDataReady() = 0;												///< Are the commands for the next frame available?
 	virtual Bool isStalling() = 0;
 	virtual void parseUserList( const GameInfo *game ) = 0;						///< Parse a userlist, creating connections

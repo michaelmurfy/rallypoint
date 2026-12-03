@@ -286,7 +286,6 @@ public:
   virtual void addSeismicSimulation( const SeismicSimulationNode& sim ) = 0;
 #endif
   virtual WorldHeightMap* getLogicHeightMap() {return nullptr;};
-  virtual UnsignedInt getLogicHeightHash() {return 0;}	///< Rallypoint: hash of every height, for the sync log
   virtual WorldHeightMap* getClientHeightMap() {return nullptr;};
   ////////////////////////////////////////////////////
   ////////////////////////////////////////////////////

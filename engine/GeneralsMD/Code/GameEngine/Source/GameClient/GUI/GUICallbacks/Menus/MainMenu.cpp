@@ -488,9 +488,6 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	buttonSinglePlayer = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonSinglePlayerID );
 	buttonMultiPlayer = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonMultiPlayerID );
 	buttonSkirmish = TheWindowManager->winGetWindowFromId( parentMainMenu, skirmishID );
-	// The 1.04 patch's MainMenu.wnd has a Custom Mission button whose text no language file defines ("MISSING: 'GUI:CustomMission'").
-	if (GameWindow *customMission = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonCustomMission" ) ))
-		customMission->winHide( TRUE );
 	buttonOnline = TheWindowManager->winGetWindowFromId( parentMainMenu, onlineID );
 	buttonNetwork = TheWindowManager->winGetWindowFromId( parentMainMenu, networkID );
 	buttonOptions = TheWindowManager->winGetWindowFromId( parentMainMenu, optionsID );
@@ -1342,15 +1339,15 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 			}
 			else if( controlID == buttonMultiPlayerID)
 			{
-				// Rallypoint: Online (the retired GameSpy lobby) is gone, so Multiplayer opens the LAN lobby directly.
 				if(dontAllowTransitions)
 					break;
 				dontAllowTransitions = TRUE;
-				buttonPushed = TRUE;
-				TheShell->push( "Menus/LanLobbyMenu.wnd" );
-				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
-				TheTransitionHandler->reverse("MainMenuDefaultMenu");
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_SELECTED]);
+				//buttonPushed = TRUE;
+				buttonPushed = FALSE;
+				dropDownWindows[DROPDOWN_MULTIPLAYER]->winHide(FALSE);
+				TheTransitionHandler->remove("MainMenuDefaultMenu");
+				TheTransitionHandler->reverse("MainMenuDefaultMenuBack");
+				TheTransitionHandler->setGroup("MainMenuMultiPlayerMenu");
 			}
 			else if( controlID == buttonLoadReplayID)
 			{

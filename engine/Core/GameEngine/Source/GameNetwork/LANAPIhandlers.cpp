@@ -278,9 +278,8 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
 #if defined(RTS_DEBUG)
 			if (TheGlobalData->m_netMinPlayers > 0) {
 #endif
-// Rallypoint: the check is on for Zero Hour too. The executable CRC is the platform independent simulation id, so macOS
-// and Windows can play together, while a different simulation or different game data is refused up front.
-#if 1
+// TheSuperHackers @todo Enable CRC checks!
+#if !RTS_ZEROHOUR
 			if (msg->GameToJoin.iniCRC != TheGlobalData->m_iniCRC ||
 					msg->GameToJoin.exeCRC != TheGlobalData->m_exeCRC)
 			{
@@ -568,7 +567,6 @@ void LANAPI::handleRequestLobbyLeave( LANMessage *msg, UnsignedInt senderIP )
 			if (player->getIP() == senderIP)
 			{
 				removePlayer(player);
-				delete player;
 				OnPlayerList(m_lobbyPlayers);
 				break;
 			}

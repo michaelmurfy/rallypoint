@@ -96,23 +96,6 @@ BezierSegment::BezierSegment(Coord3D cp[4])
 
 
 //-------------------------------------------------------------------------------------------------
-// Plain float maths in a fixed order: D3DXVec4Transform/Dot come from the d3dx DLL on Windows
-// (SSE or 3DNow! code) and from our shim on macOS, and they do not round alike.
-static void bezTransform(D3DXVECTOR4 *out, const D3DXVECTOR4 *v, const D3DXMATRIX *m)
-{
-	float x = v->x * m->m[0][0]; x = x + v->y * m->m[1][0]; x = x + v->z * m->m[2][0]; x = x + v->w * m->m[3][0];
-	float y = v->x * m->m[0][1]; y = y + v->y * m->m[1][1]; y = y + v->z * m->m[2][1]; y = y + v->w * m->m[3][1];
-	float z = v->x * m->m[0][2]; z = z + v->y * m->m[1][2]; z = z + v->z * m->m[2][2]; z = z + v->w * m->m[3][2];
-	float w = v->x * m->m[0][3]; w = w + v->y * m->m[1][3]; w = w + v->z * m->m[2][3]; w = w + v->w * m->m[3][3];
-	out->x = x; out->y = y; out->z = z; out->w = w;
-}
-
-static float bezDot(const D3DXVECTOR4 *a, const D3DXVECTOR4 *b)
-{
-	float r = a->x * b->x; r = r + a->y * b->y; r = r + a->z * b->z; r = r + a->w * b->w;
-	return r;
-}
-
 void BezierSegment::evaluateBezSegmentAtT(Real tValue, Coord3D *outResult) const
 
 {
@@ -126,11 +109,11 @@ void BezierSegment::evaluateBezSegmentAtT(Real tValue, Coord3D *outResult) const
 	D3DXVECTOR4 zCoords(m_controlPoints[0].z, m_controlPoints[1].z, m_controlPoints[2].z, m_controlPoints[3].z);
 
 	D3DXVECTOR4 tResult;
-	bezTransform(&tResult, &tVec, &BezierSegment::s_bezBasisMatrix);
+	D3DXVec4Transform(&tResult, &tVec, &BezierSegment::s_bezBasisMatrix);
 
-	outResult->x = bezDot(&xCoords, &tResult);
-	outResult->y = bezDot(&yCoords, &tResult);
-	outResult->z = bezDot(&zCoords, &tResult);
+	outResult->x = D3DXVec4Dot(&xCoords, &tResult);
+	outResult->y = D3DXVec4Dot(&yCoords, &tResult);
+	outResult->z = D3DXVec4Dot(&zCoords, &tResult);
 }
 
 //-------------------------------------------------------------------------------------------------

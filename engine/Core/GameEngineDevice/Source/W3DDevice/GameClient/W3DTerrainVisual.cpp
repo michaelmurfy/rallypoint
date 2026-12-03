@@ -63,7 +63,6 @@
 #include "WW3D2/coltype.h"
 #include "WW3D2/coltest.h"
 #include "WW3D2/assetmgr.h"
-#include "Common/CRCDebug.h"
 
 
 
@@ -884,18 +883,6 @@ Bool W3DTerrainVisual::getWaterGridHeight( Real worldX, Real worldY, Real *heigh
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-UnsignedInt W3DTerrainVisual::getLogicHeightHash()
-{
-	if (!m_logicHeightMap)
-		return 0;
-	UnsignedInt h = 2166136261u;
-	const UnsignedByte *d = m_logicHeightMap->getDataPtr();
-	const Int n = m_logicHeightMap->getXExtent() * m_logicHeightMap->getYExtent();
-	for (Int k = 0; k < n; k++)
-		h = (h ^ d[k]) * 16777619u;
-	return h;
-}
-
 void W3DTerrainVisual::setRawMapHeight(const ICoord2D *gridPos, Int height)
 {
   // This method writes to the m_logicHeightMap member,
@@ -910,8 +897,6 @@ void W3DTerrainVisual::setRawMapHeight(const ICoord2D *gridPos, Int height)
  		//if (m_logicHeightMap->getHeight(x,y) != height) //ML changed to prevent scissoring with roads
  		if (m_logicHeightMap->getHeight(x,y) > height)
 		{
-			// Rallypoint: every cell that is lowered, in order (a building, a road, a bib), for the sync log.
-			addCRCDebugLineNoCounter("HeightMap lowered: cell %d %d from %d to %d", (int)x, (int)y, (int)m_logicHeightMap->getHeight(x,y), (int)height);
 			m_logicHeightMap->setRawHeight(x, y, height);
 			m_terrainRenderObject->staticLightingChanged(); // OOH! this could benefit from the new Seismic update code
 

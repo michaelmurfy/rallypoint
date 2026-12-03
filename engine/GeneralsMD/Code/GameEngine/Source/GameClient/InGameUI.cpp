@@ -4144,10 +4144,7 @@ void InGameUI::postDraw()
 			{
 				// found one - draw it
 				UnicodeString line;
-				const TCounter *counter = TheScriptEngine->getCounter(timerName);
-				if (counter == nullptr)
-					continue;
-				Int framesLeft = counter->value;
+				Int framesLeft = TheScriptEngine->getCounter(timerName)->value;
 				UnsignedInt readyFrame = TheGameLogic->getFrame();
 				if (framesLeft > 0)
 					readyFrame += framesLeft;

@@ -88,18 +88,6 @@ FramePacer::FramePacer()
 		}
 	}
 #endif
-
-	// Rallypoint: GEN_GAME_SPEED=N (percent, 50 to 200) runs a single-player game at N% of normal speed by stepping the
-	// simulation at 30*N/100 Hz (the logic time scale the in-game hotkeys use). 100 or unset leaves the game as it was.
-	{
-		const char *gs = ::getenv("GEN_GAME_SPEED");
-		const Int pct = (gs && *gs) ? atoi(gs) : 100;
-		if (pct >= 50 && pct <= 200 && pct != 100)
-		{
-			m_enableLogicTimeScale = TRUE;
-			m_logicTimeScaleFPS = ((Int)LOGICFRAMES_PER_SECOND * pct + 50) / 100;
-		}
-	}
 }
 
 FramePacer::~FramePacer()
@@ -113,15 +101,11 @@ void FramePacer::update()
 	// TheSuperHackers @bugfix xezon 05/08/2025 Re-implements the frame rate limiter
 	// with higher resolution counters to cap the frame rate more accurately to the desired limit.
 	const UnsignedInt maxFps = getActualFramesPerSecondLimit();// allowFpsLimit ? getFramesPerSecondLimit() : RenderFpsPreset::UncappedFpsValue;
-	m_updateTime = m_frameRateLimit.wait(maxFps, m_waitLimit);
-	m_waitLimit = -1.0f;
+	m_updateTime = m_frameRateLimit.wait(maxFps);
 }
 
 void FramePacer::setFramesPerSecondLimit( Int fps )
 {
-	// Rallypoint: a faster game speed needs the render cap above the logic rate, or the logic just follows the render frames.
-	if (m_enableLogicTimeScale && m_logicTimeScaleFPS > (Int)LOGICFRAMES_PER_SECOND && fps > 0 && fps < m_logicTimeScaleFPS * 2)
-		fps = m_logicTimeScaleFPS * 2;
 	DEBUG_LOG(("FramePacer::setFramesPerSecondLimit() - setting max fps to %d (TheGlobalData->m_useFpsLimit == %d)", fps, TheGlobalData->m_useFpsLimit));
 	m_maxFPS = fps;
 }
@@ -194,12 +178,6 @@ Int FramePacer::getActualFramesPerSecondLimit() const
 		s_cap = (e && *e) ? atoi(e) : 30;
 	}
 	if (s_cap <= 0) return RenderFpsPreset::UncappedFpsValue;
-	// Rallypoint: fast-forward in a replay runs as fast as it can, as on the other platforms; the 30 cap made the key do nothing.
-	if (TheGameLogic != nullptr && TheGlobalData->m_TiVOFastMode && TheGameLogic->isInReplayGame() && !TheGameLogic->isGamePaused())
-		return RenderFpsPreset::UncappedFpsValue;
-	// Rallypoint: GEN_GAME_SPEED above 100 needs a render cap above the logic rate.
-	if (m_enableLogicTimeScale && m_logicTimeScaleFPS > (Int)LOGICFRAMES_PER_SECOND && s_cap < m_logicTimeScaleFPS * 2)
-		return m_logicTimeScaleFPS * 2;
 	return s_cap;
 #else
 	return isActualFramesPerSecondLimitEnabled() ? getFramesPerSecondLimit() : RenderFpsPreset::UncappedFpsValue;

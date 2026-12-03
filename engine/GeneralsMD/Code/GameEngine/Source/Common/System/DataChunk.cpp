@@ -236,7 +236,7 @@ m_pOut(pOut)
 {
 	AsciiString tmpFileName = TheGlobalData->getPath_UserData();
 	tmpFileName.concat(TEMP_FILENAME);
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	m_tmp_file = ::fopen( ::apple_path::normalize(tmpFileName.str()), "wb" );
 #else
 	m_tmp_file = ::fopen( tmpFileName.str(), "wb" );
@@ -255,7 +255,7 @@ DataChunkOutput::~DataChunkOutput()
 	AsciiString tmpFileName = TheGlobalData->getPath_UserData();
 	tmpFileName.concat(TEMP_FILENAME);
 
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
  	m_tmp_file = ::fopen( ::apple_path::normalize(tmpFileName.str()), "rb" );
 #else
  	m_tmp_file = ::fopen( tmpFileName.str(), "rb" );

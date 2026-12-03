@@ -30,10 +30,10 @@
 
 #include "Common/Debug.h"
 
-// Rallypoint: the per-frame sync log (-SaveDebugCRCPerFrame) is compiled into release builds too. It stays
-// off until the command line asks for it. Without this the flags were silently ignored and no log was written.
 #ifndef NO_DEBUG_CRC
-	#define DEBUG_CRC
+	#ifdef DEBUG_LOGGING
+		#define DEBUG_CRC
+	#endif
 #endif
 
 #ifdef DEBUG_CRC
@@ -45,23 +45,16 @@
 #include "WWMath/matrix3d.h"
 
 	#define AS_INT(x) (*(Int *)(&x))
-	// Rallypoint: the sync log is written for the first 300 frames and then one frame in 100, but every DUMP and
-	// CRCDEBUG_LOG line built its arguments (two AsciiStrings for the file and the name, or a formatted description of the
-	// object) on every frame and only then found out that the frame is not logged. With sync logs on that was a third of
-	// the simulation's time in a big battle, and the object descriptions were built with sync logs off too. The frame is
-	// now asked first. What is written does not change.
-	Bool crcDebugLogsThisFrame();
-	#define CRC_LOGS_THIS_FRAME (TheCRCFirstFrameToLog >= 0 && crcDebugLogsThisFrame())
 	#define DUMPVEL DUMPCOORD3DNAMED(&m_vel, "m_vel")
 	#define DUMPACCEL DUMPCOORD3DNAMED(&m_accel, "m_accel")
 	#define DUMPVECTOR3(x) DUMPVECTOR3NAMED(x, #x)
-	#define DUMPVECTOR3NAMED(x, y) do { if (CRC_LOGS_THIS_FRAME) dumpVector3(x, y, __FILE__, __LINE__); } while (0)
+	#define DUMPVECTOR3NAMED(x, y) dumpVector3(x, y, __FILE__, __LINE__)
 	#define DUMPCOORD3D(x) DUMPCOORD3DNAMED(x, #x)
-	#define DUMPCOORD3DNAMED(x, y) do { if (CRC_LOGS_THIS_FRAME) dumpCoord3D(x, y, __FILE__, __LINE__); } while (0)
+	#define DUMPCOORD3DNAMED(x, y) dumpCoord3D(x, y, __FILE__, __LINE__)
 	#define DUMPMATRIX3D(x) DUMPMATRIX3DNAMED(x, #x)
-	#define DUMPMATRIX3DNAMED(x, y) do { if (CRC_LOGS_THIS_FRAME) dumpMatrix3D(x, y, __FILE__, __LINE__); } while (0)
+	#define DUMPMATRIX3DNAMED(x, y) dumpMatrix3D(x, y, __FILE__, __LINE__)
 	#define DUMPREAL(x) DUMPREALNAMED(x, #x)
-	#define DUMPREALNAMED(x, y) do { if (CRC_LOGS_THIS_FRAME) dumpReal(x, y, __FILE__, __LINE__); } while (0)
+	#define DUMPREALNAMED(x, y) dumpReal(x, y, __FILE__, __LINE__)
 
 	extern Int TheCRCFirstFrameToLog;
 	extern UnsignedInt TheCRCLastFrameToLog;
@@ -72,7 +65,6 @@
 	void dumpReal(Real r, AsciiString name, AsciiString fname, Int line);
 
 	void outputCRCDebugLines();
-	void flushCRCDebugPerFrame();
 	void CRCDebugStartNewGame();
 	void outputCRCDumpLines();
 
@@ -80,9 +72,9 @@
 	void addCRCDebugLineNoCounter(const char *fmt, ...);
 	void addCRCDumpLine(const char *fmt, ...);
 	void addCRCGenLine(const char *fmt, ...);
-	#define CRCDEBUG_LOG(x) do { if (CRC_LOGS_THIS_FRAME) addCRCDebugLine x; } while (0)
+	#define CRCDEBUG_LOG(x) addCRCDebugLine x
 	#define CRCDUMP_LOG(x) addCRCDumpLine x
-	#define CRCGEN_LOG(x) do { if (CRC_LOGS_THIS_FRAME) addCRCGenLine x; } while (0)
+	#define CRCGEN_LOG(x) addCRCGenLine x
 
 	class CRCVerification
 	{

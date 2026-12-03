@@ -84,7 +84,7 @@ const char *gAppPrefix = ""; /// So WB can have a different debug log file name.
 
 static Bool gInitializing = false;
 static Bool gDoPaint = true;
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 // TheSuperHackers @port On macOS there is no Win32 WndProc, so the WM_ACTIVATEAPP
 // branch below that flips isWinMainActive TRUE on focus never runs. Left at the
 // Win32 default of FALSE, TheGameEngine->m_isActive would stay FALSE for the
@@ -301,25 +301,6 @@ static const char *messageToString(unsigned int message)
 }
 #endif
 
-// A fullscreen window is borderless (WS_POPUP). Moving it to another virtual desktop or monitor makes
-// Windows recalculate the frame and put a border back. Drop any frame styles it put back.
-static void keepFullscreenBorderless(HWND hWnd)
-{
-	if (!TheGlobalData || TheGlobalData->m_windowed || !hWnd)
-		return;
-	const LONG frame = WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
-	LONG style = GetWindowLong(hWnd, GWL_STYLE);
-	if (!(style & frame))
-		return;
-	static Bool busy = FALSE;
-	if (busy)
-		return;
-	busy = TRUE;
-	SetWindowLong(hWnd, GWL_STYLE, (style & ~frame) | WS_POPUP | WS_VISIBLE);
-	SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-	busy = FALSE;
-}
-
 // WndProc ====================================================================
 /** Window Procedure */
 //=============================================================================
@@ -355,17 +336,6 @@ LRESULT CALLBACK WndProc( HWND hWnd, UINT message,
 				if( !TheGlobalData->m_windowed )
 					return HTCLIENT;
 				break;
-
-#ifdef WM_NCCALCSIZE // the macOS Win32 shim has no non-client messages (and no frame to put back)
-			//-------------------------------------------------------------------------
-			case WM_NCCALCSIZE:
-			case WM_NCPAINT:
-			case WM_NCACTIVATE:
-				// Do not let Windows carve a caption or border back into the fullscreen window.
-				if (TheGlobalData && !TheGlobalData->m_windowed)
-					return message == WM_NCACTIVATE ? TRUE : 0;
-				break;
-#endif
 
 			//-------------------------------------------------------------------------
 			case WM_POWERBROADCAST:
@@ -447,7 +417,6 @@ LRESULT CALLBACK WndProc( HWND hWnd, UINT message,
 			{
 				if (TheMouse)
 					TheMouse->refreshCursorCapture();
-				keepFullscreenBorderless(hWnd);
 
 				break;
 			}
@@ -461,7 +430,6 @@ LRESULT CALLBACK WndProc( HWND hWnd, UINT message,
 
 				if (TheMouse)
 					TheMouse->refreshCursorCapture();
-				keepFullscreenBorderless(hWnd);
 
 				break;
 			}
@@ -755,26 +723,15 @@ static Bool initializeAppWindows( HINSTANCE hInstance, Int nCmdShow, Bool runWin
 	windowStyle =  WS_POPUP|WS_VISIBLE;
 	if (runWindowed)
 		windowStyle |= WS_MINIMIZEBOX | WS_SYSMENU | WS_DLGFRAME | WS_CAPTION;
-		// Fullscreen stays a bare popup. WS_SYSMENU makes Windows put the border back when the
-		// window moves to another virtual desktop or monitor. Topmost is SetWindowPos below.
+	else
+		windowStyle |= WS_EX_TOPMOST | WS_SYSMENU;
 
 	RECT rect;
 	rect.left = 0;
 	rect.top = 0;
 	rect.right = startWidth;
 	rect.bottom = startHeight;
-	// The manifest makes the process per-monitor DPI aware, so the title bar and borders are drawn at the
-	// display's scale. AdjustWindowRect assumes 96 DPI and would leave the client area too small (or the
-	// window clipped) at 125-200%, so size the frame for the system DPI when the OS offers that.
-	{
-		typedef BOOL (WINAPI *AdjustForDpiFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
-		typedef UINT (WINAPI *GetDpiFn)();
-		HMODULE user32 = GetModuleHandleA("user32.dll");
-		AdjustForDpiFn adjustForDpi = user32 ? (AdjustForDpiFn)GetProcAddress(user32, "AdjustWindowRectExForDpi") : nullptr;
-		GetDpiFn systemDpi = user32 ? (GetDpiFn)GetProcAddress(user32, "GetDpiForSystem") : nullptr;
-		if (!(adjustForDpi && systemDpi && adjustForDpi(&rect, windowStyle, FALSE, 0, systemDpi())))
-			AdjustWindowRect (&rect, windowStyle, FALSE);
-	}
+	AdjustWindowRect (&rect, windowStyle, FALSE);
 	if (runWindowed) {
 		// Makes the normal debug 800x600 window center in the screen.
 		startWidth = DEFAULT_DISPLAY_WIDTH;
@@ -885,12 +842,6 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		{
 			*pEnd = 0;
 		}
-#ifdef _WIN32
-		// Loose game files (Data\Cursors, Data\Movies, Data\Scripts) are opened relative to the working directory.
-		// When the executable is not in the game folder, GEN_ZH_PATH names it.
-		const char* gameDir = ::getenv("GEN_ZH_PATH");
-		if (!(gameDir && gameDir[0] && ::SetCurrentDirectory(gameDir)))
-#endif
 		::SetCurrentDirectory(buffer);
 
 
@@ -910,16 +861,7 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
 
 // Force "splash image" to be loaded from a file, not a resource so same exe can be used in different localizations.
-// GEN_SPLASH is a full path to a mod's picture (Shockwave ships Install_Final_shw.bmp). Without it the
-// game folder's Install_Final.bmp is Zero Hour's, because the working directory is that folder.
-		{
-			const char* splash = ::getenv("GEN_SPLASH");
-			if (splash && splash[0])
-				gLoadScreenBitmap = (HBITMAP)LoadImage(hInstance, splash, IMAGE_BITMAP, 0, 0, LR_SHARED|LR_LOADFROMFILE);
-		}
 #if defined(RTS_DEBUG) || defined RTS_PROFILE_LEGACY
-		if (gLoadScreenBitmap == nullptr)
-		{
 
 			// check both localized directory and root dir
 		char filePath[_MAX_PATH];
@@ -935,12 +877,10 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		else {
 			gLoadScreenBitmap = (HBITMAP)LoadImage(hInstance, fileName, IMAGE_BITMAP, 0, 0, LR_SHARED|LR_LOADFROMFILE);
 		}
-		}
 #else
 
 		// in release, the file only ever lives in the root dir
-		if (gLoadScreenBitmap == nullptr)
-			gLoadScreenBitmap = (HBITMAP)LoadImage(hInstance, "Install_Final.bmp", IMAGE_BITMAP, 0, 0, LR_SHARED|LR_LOADFROMFILE);
+		gLoadScreenBitmap = (HBITMAP)LoadImage(hInstance, "Install_Final.bmp", IMAGE_BITMAP, 0, 0, LR_SHARED|LR_LOADFROMFILE);
 #endif
 
 		CommandLine::parseCommandLineForStartup();
@@ -1026,13 +966,6 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 	TheDmaCriticalSection = nullptr;
 	TheMemoryPoolCriticalSection = nullptr;
 
-#ifdef _WIN64
-	// The game has shut everything down by now, including the memory manager. The C runtime would still run the static
-	// destructors of the pool allocators (AutoPoolClass<...>::Allocator), which walk memory that no longer exists and crash
-	// on x64. The process is ending anyway, so leave without running them.
-	ExitProcess((UINT)exitcode);
-#endif
-
 	return exitcode;
 
 }
@@ -1062,22 +995,10 @@ GameEngine *CreateGameEngine()
 #if !defined(_WIN32)
 #include <unistd.h>	// _exit
 #include <cstdio>	// fflush
-#include <cstring>	// strchr
-#include <string>
 int main(int argc, char* argv[])
 {
-	// Hand the real command line to the engine. Its parser skips the first token (the program name) and only honours a
-	// quote at the start of a token, so quote arguments that contain spaces (mod folders under "Application Support").
-	std::string commandLine = "generalszh";
-	for (int i = 1; i < argc; ++i)
-	{
-		commandLine += ' ';
-		if (strchr(argv[i], ' '))
-			commandLine += std::string("\"") + argv[i] + "\"";
-		else
-			commandLine += argv[i];
-	}
-	SetCommandLineA(commandLine.c_str());
+	(void)argc;
+	(void)argv;
 	int exitcode = WinMain(nullptr, nullptr, (LPSTR)"", 0 /*SW_HIDE*/);
 
 	// The engine already tore itself down inside WinMain (shutdownMemoryManager,

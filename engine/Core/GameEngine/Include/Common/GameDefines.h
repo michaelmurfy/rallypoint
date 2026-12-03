@@ -92,12 +92,8 @@
 #endif
 
 // This is here to easily toggle between the retail compatible with fixed pathfinding fallback and pure fixed pathfinding mode
-// Rallypoint: 0. With 1 the pathfinder keeps the original game's open list (a sorted linked list filled from the head,
-// the single most expensive function in a large battle) until it meets the case that crashed the original, then
-// switches to the fixed code for the rest of the game. Rallypoint games are never played against the original game
-// (builds are matched by kRallypointSimulationId), so the fixed, faster code runs from the first frame.
 #ifndef RETAIL_COMPATIBLE_PATHFINDING
-#define RETAIL_COMPATIBLE_PATHFINDING (0)
+#define RETAIL_COMPATIBLE_PATHFINDING (1)
 #endif
 
 // This is here to easily toggle between the retail compatible pathfinding memory allocation and the new static allocated data mode

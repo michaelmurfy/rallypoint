@@ -131,7 +131,7 @@ void Win32GameEngine::update()
 	* we would call this at least once each time around the game loop to keep
 	* Windows services from backing up */
 //-------------------------------------------------------------------------------------------------
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 // TheSuperHackers @port On macOS there is no Win32 WndProc; the Cocoa window
 // (Metal backend) captures NSEvents into a global queue. Drain the mouse queue
 // here each frame and synthesize the same Win32 messages the Win32Mouse event
@@ -175,7 +175,7 @@ static void Apple_PumpMouseInput()
 
 void Win32GameEngine::serviceWindowsOS()
 {
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	Apple_PumpMouseInput();
 #endif
 	MSG msg;

@@ -234,15 +234,6 @@ AIUpdateInterface::AIUpdateInterface( Thing *thing, const ModuleData* moduleData
 	m_pathExtraDistance = 0;
 	m_pathfindGoalCell.x = m_pathfindGoalCell.y = -1;
 	m_pathfindCurCell.x = m_pathfindCurCell.y = -1;
-	m_stuckNextCheck = 0;
-	m_stuckPos.zero();
-	m_stuckChecks = 0;
-	m_stuckStage = 0;
-	m_stuckSkipWaypoint = FALSE;
-	m_noRouteFrame = 0;
-	m_noRouteGoal.zero();
-	m_noRoutePos.zero();
-	m_noRouteChecks = 0;
 	m_blockedFrames = 0;
 	m_curMaxBlockedSpeed = 0;
 	m_bumpSpeedLimit = FAST_AS_POSSIBLE;
@@ -1009,203 +1000,6 @@ void AIUpdateInterface::friend_notifyStateMachineChanged()
  * The "main loop" of the AI subsystem
  */
 DECLARE_PERF_TIMER(AIUpdateInterface_update)
-// ------------------------------------------------------------------------------------------------
-/** Rallypoint: units of the computer players that have somewhere to go but do not move (boxed in by a chokepoint,
- *  a path that no longer fits, allies that will not budge) used to stand there for the rest of the game.
- *  Every second we compare the position with the last one. After 8 seconds without moving more than a cell:
- *  1. ask for a new path to the same destination; 2. if that did not help, step the unit a couple of cells towards
- *  the destination onto the nearest place it can stand; 3. if that did not help either, give up on the order, so the
- *  AI's team moves on instead of waiting for it forever. Only uses what every player's game has (positions, frame,
- *  paths), so it is the same everywhere; humans' units are never touched. */
-// ------------------------------------------------------------------------------------------------
-// ------------------------------------------------------------------------------------------------
-/** Rallypoint: a computer player's unit was sent somewhere no route leads to: the way into a base closed off with
- *  buildings, usually. The pathfinder then takes it as close as it can get, and it stood there for the rest of the
- *  game, asking for the same path again and again (a whole army, in the report that led here). What a player would
- *  do is shoot a way in. So an armed unit that has stood short of such a destination for 8 seconds attacks the
- *  nearest enemy building within 30 cells; one it cannot see (camouflaged) is fired at where it stands. When the
- *  building is gone the unit's team gives it its next order and a route may exist.
- *  Returns true when it gave an order. Same on every machine: positions, frames and the partition manager only. */
-// ------------------------------------------------------------------------------------------------
-Bool AIUpdateInterface::watchForNoRoute(UnsignedInt now)
-{
-	Object *obj = getObject();
-	const Player *player = obj->getControllingPlayer();
-	const Coord3D *pos = obj->getPosition();
-	const Bool fighting = obj->testStatus(OBJECT_STATUS_IS_ATTACKING) || obj->testStatus(OBJECT_STATUS_IS_FIRING_WEAPON)
-		|| obj->testStatus(OBJECT_STATUS_IS_AIMING_WEAPON);
-	if (m_noRouteFrame == 0 || now - m_noRouteFrame > 30 * LOGICFRAMES_PER_SECOND || fighting
-		|| !player || player->getPlayerType() != PLAYER_COMPUTER || !obj->isAbleToAttack()
-		|| isAiInDeadState() || obj->isEffectivelyDead() || obj->isDisabled() || obj->isContained())
-	{
-		m_noRouteChecks = 0;
-		return FALSE;
-	}
-
-	const Real gx = m_noRouteGoal.x - pos->x, gy = m_noRouteGoal.y - pos->y;
-	const Real mx = pos->x - m_noRoutePos.x, my = pos->y - m_noRoutePos.y;
-	const Real cell = PATHFIND_CELL_SIZE_F;
-	if (m_noRouteChecks == 0 || mx*mx + my*my > cell*cell || gx*gx + gy*gy < 36 * cell*cell)
-	{
-		// first look, still walking to the closest place, or close enough to the destination after all
-		m_noRoutePos = *pos;
-		m_noRouteChecks = (gx*gx + gy*gy < 36 * cell*cell) ? 0 : 1;
-		return FALSE;
-	}
-	if (++m_noRouteChecks < 8)
-		return FALSE;
-	m_noRouteChecks = 0;
-	m_noRouteFrame = 0;
-
-	PartitionFilterRelationship enemies(obj, PartitionFilterRelationship::ALLOW_ENEMIES);
-	PartitionFilterAcceptByKindOf buildings(MAKE_KINDOF_MASK(KINDOF_STRUCTURE), MAKE_KINDOF_MASK(KINDOF_MINE));
-	PartitionFilterAlive alive;
-	PartitionFilter *filters[] = { &enemies, &buildings, &alive, nullptr };
-	Object *wall = ThePartitionManager->getClosestObject(pos, 30 * cell, FROM_CENTER_2D, filters);
-	if (!wall)
-	{
-		fprintf(stderr, "[noroute] frame %u object %u %s at %.0f,%.0f has no way to %.0f,%.0f and no enemy building near\n", now,
-			(unsigned)obj->getID(), obj->getTemplate()->getName().str(), pos->x, pos->y, m_noRouteGoal.x, m_noRouteGoal.y);
-		return FALSE;
-	}
-	const Bool hidden = wall->testStatus(OBJECT_STATUS_STEALTHED) && !wall->testStatus(OBJECT_STATUS_DETECTED);
-	fprintf(stderr, "[noroute] frame %u object %u %s at %.0f,%.0f has no way to %.0f,%.0f: attacks %s at %.0f,%.0f%s\n", now,
-		(unsigned)obj->getID(), obj->getTemplate()->getName().str(), pos->x, pos->y, m_noRouteGoal.x, m_noRouteGoal.y,
-		wall->getTemplate()->getName().str(), wall->getPosition()->x, wall->getPosition()->y, hidden ? " (hidden: fires at the spot)" : "");
-	if (hidden)
-	{
-		const Coord3D spot = *wall->getPosition();
-		aiAttackPosition(&spot, 12, CMD_FROM_AI);
-	}
-	else
-		aiAttackObject(wall, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
-	return TRUE;
-}
-
-void AIUpdateInterface::watchForStuck(UpdateSleepTime &sleep)
-{
-	Object *obj = getObject();
-	const UnsignedInt now = TheGameLogic->getFrame();
-	if (now < m_stuckNextCheck)
-	{
-		// we are watching this unit: wake up for the next check even if the state machine would sleep longer
-		if ((m_stuckChecks > 0 || m_noRouteChecks > 0) && UPDATE_SLEEP(m_stuckNextCheck - now) < sleep)
-			sleep = UPDATE_SLEEP(m_stuckNextCheck - now);
-		return;
-	}
-	m_stuckNextCheck = now + LOGICFRAMES_PER_SECOND;
-
-	if (watchForNoRoute(now))
-	{
-		m_stuckChecks = 0;
-		m_stuckStage = 0;
-		m_stuckPos = *obj->getPosition();
-		sleep = UPDATE_SLEEP_NONE;
-		return;
-	}
-	if (m_noRouteChecks > 0 && UPDATE_SLEEP(LOGICFRAMES_PER_SECOND) < sleep)
-		sleep = UPDATE_SLEEP(LOGICFRAMES_PER_SECOND);
-
-	const Player *player = obj->getControllingPlayer();
-	const Coord3D *pos = obj->getPosition();
-	Path *path = getPath();
-	// A new path was asked for (ours, below, or the state's own): look again when it is there, without forgetting what was tried.
-	if (isMoving() && m_stuckStage > 0 && (isWaitingForPath() || !path))
-		return;
-
-	// A unit that stands still because it is shooting is not stuck. Attack-move and attack-follow keep their move
-	// state while the unit fights, and this used to take their order away after 8 seconds of fighting.
-	const Bool fighting = obj->testStatus(OBJECT_STATUS_IS_ATTACKING) || obj->testStatus(OBJECT_STATUS_IS_FIRING_WEAPON)
-		|| obj->testStatus(OBJECT_STATUS_IS_AIMING_WEAPON);
-
-	if (!player || player->getPlayerType() != PLAYER_COMPUTER || !path || !path->getLastNode() || fighting
-		|| !isMoving() || isWaitingForPath() || isAiInDeadState() || obj->isEffectivelyDead() || obj->isDisabled() || obj->isContained())
-	{
-		m_stuckChecks = 0;
-		m_stuckStage = 0;
-		m_stuckPos = *pos;
-		return;
-	}
-
-	const Real dx = pos->x - m_stuckPos.x;
-	const Real dy = pos->y - m_stuckPos.y;
-	if (dx*dx + dy*dy > PATHFIND_CELL_SIZE_F*PATHFIND_CELL_SIZE_F)
-	{
-		m_stuckChecks = 0;
-		m_stuckStage = 0;
-		m_stuckPos = *pos;
-		return;
-	}
-
-	if (++m_stuckChecks < 8)
-	{
-		if (UPDATE_SLEEP(LOGICFRAMES_PER_SECOND) < sleep)
-			sleep = UPDATE_SLEEP(LOGICFRAMES_PER_SECOND);
-		return;
-	}
-	m_stuckChecks = 0;
-
-	const Coord3D goal = *path->getLastNode()->getPosition();
-	// On a waypoint path the order is the path, not the waypoint we happen to be walking to: a plain move to that
-	// waypoint would leave the unit standing there with its path forgotten. So the unit keeps its order: the path
-	// is thrown away (the state asks for a new one on its next update), and when nothing helps it goes on to the
-	// next waypoint instead of giving up.
-	const StateID state = getStateMachine()->getCurrentStateID();
-	const Bool onWaypointPath = state == AI_FOLLOW_WAYPOINT_PATH_AS_TEAM || state == AI_FOLLOW_WAYPOINT_PATH_AS_INDIVIDUALS
-		|| state == AI_ATTACKFOLLOW_WAYPOINT_PATH_AS_TEAM || state == AI_ATTACKFOLLOW_WAYPOINT_PATH_AS_INDIVIDUALS;
-	fprintf(stderr, "[stuck] frame %u object %u %s at %.0f,%.0f for 8 s, going to %.0f,%.0f, step %d%s\n", now, (unsigned)obj->getID(),
-		obj->getTemplate()->getName().str(), pos->x, pos->y, goal.x, goal.y, (int)m_stuckStage, onWaypointPath ? ", on a waypoint path" : "");
-
-	switch (m_stuckStage)
-	{
-		case 0:
-			m_stuckStage = 1;
-			if (onWaypointPath)
-				destroyPath();
-			else
-				aiMoveToPosition(&goal, CMD_FROM_AI);
-			break;
-
-		case 1:
-		{
-			m_stuckStage = 2;
-			Coord3D to = *pos;
-			const Real gx = goal.x - pos->x, gy = goal.y - pos->y;
-			const Real len = sqrtf(gx*gx + gy*gy);
-			if (len > 1.0f && isDoingGroundMovement() && obj->getLayer() == LAYER_GROUND)
-			{
-				to.x += gx / len * PATHFIND_CELL_SIZE_F * 2;
-				to.y += gy / len * PATHFIND_CELL_SIZE_F * 2;
-				if (TheAI->pathfinder()->adjustToPossibleDestination(obj, getLocomotorSet(), &to))
-				{
-					const Real mx = to.x - pos->x, my = to.y - pos->y;
-					if (mx*mx + my*my <= 16 * PATHFIND_CELL_SIZE_F * PATHFIND_CELL_SIZE_F)
-					{
-						to.z = TheTerrainLogic->getGroundHeight(to.x, to.y);
-						obj->setPosition(&to);
-						TheAI->pathfinder()->updatePos(obj, &to);
-					}
-				}
-			}
-			if (onWaypointPath)
-				destroyPath();
-			else
-				aiMoveToPosition(&goal, CMD_FROM_AI);
-			break;
-		}
-
-		default:
-			m_stuckStage = 0;
-			if (onWaypointPath)
-				m_stuckSkipWaypoint = TRUE;
-			else
-				aiIdle(CMD_FROM_AI);
-			break;
-	}
-	m_stuckPos = *obj->getPosition();
-	sleep = UPDATE_SLEEP_NONE;
-}
-
 UpdateSleepTime AIUpdateInterface::update()
 {
 	//DEBUG_LOG(("AIUpdateInterface frame %d: %08lx",TheGameLogic->getFrame(),getObject()));
@@ -1321,8 +1115,6 @@ UpdateSleepTime AIUpdateInterface::update()
 	UpdateSleepTime tmp = doLocomotor();
 	if (tmp < subMachineSleep)
 		subMachineSleep = tmp;
-
-	watchForStuck(subMachineSleep);
 
 #ifdef ALLOW_DEMORALIZE
 	RELEASE_CRASH(("If ALLOW_DEMORALIZE is ever defined, this code must be redone to do proper SLEEPY updates. (srj)"));
@@ -1938,9 +1730,6 @@ Bool AIUpdateInterface::computePath( PathfindServicesInterface *pathServices, Co
 	}
 	if (theNewPath==nullptr && m_path==nullptr) {
 		Real pathCostFactor = 0.0f;
-		// Rallypoint: there is no way to the destination; what follows only gets as close as it can. Remembered for watchForNoRoute.
-		m_noRouteFrame = TheGameLogic->getFrame();
-		m_noRouteGoal = originalDestination;
 		theNewPath = pathServices->findClosestPath( getObject(), m_locomotorSet, getObject()->getPosition(),
 			destination, m_isBlockedAndStuck, pathCostFactor, FALSE );
 		m_retryPath = true;
