@@ -217,6 +217,76 @@ pub fn create(s: &Sources, out_dir: &Path) -> Result<PathBuf, String> {
     r.map(|_| out)
 }
 
+/// What the Red Alert 2 bundle is made from. Its engine is a different program from Generals', so it has its own log
+/// (`<base>/ra2/engine.log`, see `ra2launch::attach_log`) and its own crash and desync files.
+pub struct Ra2Sources {
+    /// `<app data>/GeneralsZH`: ra2/engine.log, ra2/launch.ini, config.json.
+    pub base: PathBuf,
+    /// The engine's own folder (`<data dir>/ra2engine/RA2`): `Saved Games` holds the `DESYNC_F*.TXT` reports.
+    pub engine_data: Option<PathBuf>,
+    pub game_dir: Option<PathBuf>,
+    pub version: String,
+    pub extra: Vec<(String, String)>,
+    pub home: Option<PathBuf>,
+}
+
+/// A launch file without the tunnel token (it opens this machine's tunnel for one game, so it is not for sharing).
+fn scrub_launch_ini(text: &str) -> String {
+    text.lines().filter(|l| !l.trim_start().to_ascii_lowercase().starts_with("token")).map(|l| format!("{l}\n")).collect()
+}
+
+/// Copy the Red Alert 2 files into `stage` (emptied first).
+pub fn stage_ra2(s: &Ra2Sources, stage: &Path, now: u64) -> std::io::Result<()> {
+    let _ = std::fs::remove_dir_all(stage);
+    std::fs::create_dir_all(stage)?;
+    for f in ["engine.log", "engine.log.1"] {
+        copy_file(&s.base.join("ra2").join(f), &stage.join(f));
+    }
+    if let Ok(t) = std::fs::read_to_string(s.base.join("ra2").join("launch.ini")) {
+        std::fs::write(stage.join("launch.ini"), scrub_launch_ini(&t))?;
+    }
+    if let Ok(t) = std::fs::read_to_string(s.base.join("config.json")) {
+        std::fs::write(stage.join("config.json"), scrub_config(&t))?;
+    }
+    // A desync writes a text report (frames, both checksums, the last 256 fed checksums); the .SAV beside it is 8 MB and stays out.
+    if let Some(d) = &s.engine_data {
+        for p in newest(&d.join("Saved Games"), "desync", 8) {
+            if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("txt")) {
+                copy_file(&p, &stage.join("desync").join(p.file_name().unwrap()));
+            }
+        }
+    }
+    let mut sys = format!("Rallypoint {} (Red Alert 2)\nOS {} {}\nbundle made at unix time {now} ({} UTC)\n", s.version, std::env::consts::OS, std::env::consts::ARCH, stamp(now));
+    if let Some(g) = &s.game_dir {
+        sys.push_str(&format!("\n== game folder {} ==\n{}", g.display(), listing(g, 0).lines().filter(|l| l.to_lowercase().contains(".mix") || l.to_lowercase().contains(".mmx") || l.ends_with('/')).map(|l| format!("{l}\n")).collect::<String>()));
+    }
+    for (title, text) in &s.extra {
+        sys.push_str(&format!("\n== {title} ==\n{text}\n"));
+    }
+    std::fs::write(stage.join("system.txt"), sys)?;
+    if let Some(home) = &s.home {
+        for f in ["engine.log", "engine.log.1", "launch.ini", "config.json", "system.txt"] {
+            redact_file(&stage.join(f), home);
+        }
+        for e in std::fs::read_dir(stage.join("desync")).into_iter().flatten().flatten() {
+            redact_file(&e.path(), home);
+        }
+    }
+    Ok(())
+}
+
+/// Make the Red Alert 2 bundle in `out_dir` and return its path.
+pub fn create_ra2(s: &Ra2Sources, out_dir: &Path) -> Result<PathBuf, String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let work = s.base.join("tmp").join("debug-bundle-ra2");
+    stage_ra2(s, &work, now).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let out = out_dir.join(format!("rallypoint-ra2-debug-{}.zip", stamp(now)));
+    let r = archive(&work, &out);
+    let _ = std::fs::remove_dir_all(&work);
+    r.map(|_| out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +372,34 @@ mod tests {
             assert_eq!(&std::fs::read(&z).unwrap()[..2], b"PK", "a real zip, not a tar with a .zip name");
             assert!(!base.join("tmp/debug-bundle").exists());
         }
+        let _ = std::fs::remove_dir_all(t);
+    }
+
+    #[test]
+    fn the_ra2_bundle_has_the_log_and_no_tunnel_token() {
+        let t = temp("ra2");
+        let (base, eng) = (t.join("app"), t.join("eng"));
+        std::fs::create_dir_all(base.join("ra2")).unwrap();
+        std::fs::create_dir_all(eng.join("Saved Games")).unwrap();
+        std::fs::write(base.join("ra2/engine.log"), "[net] trail f=15 crc=1\n--data /Users/ann smith/RA2").unwrap();
+        std::fs::write(base.join("ra2/engine.log.1"), "[net] older").unwrap();
+        std::fs::write(base.join("ra2/launch.ini"), "[Game]\nMode=network\n[Tunnel]\nPort=1\nToken=00ff00ff\n").unwrap();
+        std::fs::write(base.join("config.json"), r#"{"game":"ra2","serials":{"s":"X"}}"#).unwrap();
+        std::fs::write(eng.join("Saved Games/DESYNC_F900_H1.TXT"), "frame 900 /Users/ann smith").unwrap();
+        std::fs::write(eng.join("Saved Games/DESYNC_F900_H1.SAV"), "big").unwrap();
+        let s = Ra2Sources { base, engine_data: Some(eng), game_dir: None, version: "9.9.9".into(), extra: vec![("relay".into(), "connected".into())], home: Some(PathBuf::from("/Users/ann smith")) };
+        let out = t.join("stage");
+        stage_ra2(&s, &out, 0).unwrap();
+        for f in ["engine.log", "engine.log.1", "launch.ini", "config.json", "system.txt", "desync/DESYNC_F900_H1.TXT"] {
+            assert!(out.join(f).is_file(), "{f}");
+        }
+        assert!(!out.join("desync/DESYNC_F900_H1.SAV").exists());
+        let ini = std::fs::read_to_string(out.join("launch.ini")).unwrap();
+        assert!(ini.contains("Port=1") && !ini.contains("Token") && !ini.contains("00ff00ff"), "{ini}");
+        assert!(!std::fs::read_to_string(out.join("config.json")).unwrap().contains("serials"));
+        let log = std::fs::read_to_string(out.join("engine.log")).unwrap();
+        assert!(log.contains("<home>/RA2") && !log.contains("ann smith"), "{log}");
+        assert!(std::fs::read_to_string(out.join("system.txt")).unwrap().contains("== relay ==\nconnected"));
         let _ = std::fs::remove_dir_all(t);
     }
 }

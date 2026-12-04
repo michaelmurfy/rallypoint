@@ -2391,11 +2391,12 @@ function graphicsCards() {
 }
 
 /** Says what goes into the debug zip before it is made; the replay (it can hold chat) is only added if ticked. */
-function openBundleDialog(fb) {
+function openBundleDialog(fb, game = "generals") {
+  const ra2 = game === "ra2";
   const replay = h("input", { type: "checkbox" });
   const go = h("button", { class: "btn primary", onclick: async () => {
     go.disabled = true; finish(); fb.busy("Collecting the logs…");
-    try { const p = await invoke("make_debug_bundle", { includeReplay: replay.checked }); fb.ok(`Saved ${p}. Send it to the developer.`); } catch (e) { fb.bad(errText(e)); }
+    try { const p = ra2 ? await invoke("make_ra2_debug_bundle") : await invoke("make_debug_bundle", { includeReplay: replay.checked }); fb.ok(`Saved ${p}. Send it to the developer.`); } catch (e) { fb.bad(errText(e)); }
   } }, "Create the zip");
   const cancel = h("button", { class: "btn", onclick: () => finish() }, "Cancel");
   const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Debug logs" },
@@ -2404,10 +2405,13 @@ function openBundleDialog(fb) {
       h("div", { class: "wiz-body" },
         h("p", {}, "This makes one zip in your Downloads folder. Nothing is sent anywhere: you choose who gets it."),
         h("div", { class: "stack tight" },
-          h("p", { class: "small" }, h("b", {}, "Included: "), "the game's last two logs, the sync logs, your settings, the game's crash report and options file, and a list of your game and mod files."),
-          h("p", { class: "small" }, h("b", {}, "Left out: "), "passwords, your server serial and keys, and your Steam account name. Your user name is replaced by <home> in the text files."),
+          h("p", { class: "small" }, h("b", {}, "Included: "), ra2
+            ? "the game's last two logs (they show whether a networked game stalled or went out of sync), the launch file, desync reports, your settings and a list of your game's .mix files."
+            : "the game's last two logs, the sync logs, your settings, the game's crash report and options file, and a list of your game and mod files."),
+          h("p", { class: "small" }, h("b", {}, "Left out: "), ra2 ? "passwords, your server serial and keys, and this game's tunnel token. Your user name is replaced by <home> in the text files."
+            : "passwords, your server serial and keys, and your Steam account name. Your user name is replaced by <home> in the text files."),
           h("p", { class: "small" }, h("b", {}, "Still in it: "), "the server and room names, and the other players' lobby names.")),
-        h("label", { class: "switch" }, replay, "Also include the last replay and crash dump (they can contain the game's chat and some of its memory)")),
+        ra2 ? null : h("label", { class: "switch" }, replay, "Also include the last replay and crash dump (they can contain the game's chat and some of its memory)")),
       h("div", { class: "wiz-foot" }, cancel, go)));
   const onKey = (e) => { if (e.key === "Escape") finish(); };
   function finish() { document.removeEventListener("keydown", onKey); overlay.remove(); }
@@ -3326,6 +3330,15 @@ function nameSetting() {
   return setting("Name", "", box);
 }
 
+/** Troubleshooting for Red Alert 2: the zip a player sends when a networked game stalls, desyncs or a unit will not move. */
+function ra2LogsRow() {
+  const fb = liveStatus();
+  return h("div", {},
+    setting("Debug logs", "One zip in your Downloads folder with the game's last two logs, desync reports and your settings (never passwords or keys). You see what goes in before it is made.",
+      h("button", { class: "btn primary", onclick: () => openBundleDialog(fb, "ra2") }, "Download")),
+    fb.el);
+}
+
 function ra2SettingsPage() {
   const files = gameFilesPanel(() => updateSidebar(), "ra2");
   const tab = ["rallypoint", "graphics"].includes(store.settingsTab) ? store.settingsTab : "game";
@@ -3334,7 +3347,7 @@ function ra2SettingsPage() {
     ["graphics", "Graphics", () => [ra2GraphicsCard()]],
     ["rallypoint", "Rallypoint", () => [
       updatesCard(),
-      h("div", { class: "card" }, h("h2", {}, "Troubleshooting"), firstRunSetupRow(), resetRow()),
+      h("div", { class: "card" }, h("h2", {}, "Troubleshooting"), ra2LogsRow(), firstRunSetupRow(), resetRow()),
       h("p", { class: "muted small about" }, `Rallypoint ${store.cfg.version} on ${store.cfg.os}. Launcher and server are MIT licensed. Not affiliated with or endorsed by Electronic Arts.`)]],
   ], tab, (id) => { store.settingsTab = id; });
   const el = h("div", { class: "page" }, pageHead("Settings"), t.bar, t.body);
