@@ -27,6 +27,9 @@ const WINDOW: usize = 30;
 /// How long the relay may stay silent before the agent joins again. The server forgets a quiet client after 30 s,
 /// and a returning serial takes over its old session, so rejoining early is safe and shortens a dead lobby.
 const SILENCE_LIMIT: Duration = Duration::from_secs(8);
+/// How long the engine may go without sending on the game port before its match counts as over. A match sends many
+/// times a second; loading can pause it for a few seconds.
+const GAME_QUIET: Duration = Duration::from_secs(15);
 /// Red Alert 2 lobby blobs kept until the launcher takes them; the oldest go first.
 const LOBBY_QUEUE: usize = 256;
 /// Received lobby blobs: (last octet of the sender's virtual address, blob).
@@ -284,6 +287,9 @@ pub struct Agent {
     token: [u8; 16],
     /// Raised each time the launcher starts an engine: the engines of earlier games are forgotten (see `EngineSet`).
     engine_epoch: Arc<AtomicU32>,
+    /// When the engine last sent on the game port (not the lobby's): it opens that port when the host presses Start
+    /// (`LANAPI::OnGameStart`) and closes it when the match ends (`GameEngine::reset`). See `in_game`.
+    game_seen: Arc<Mutex<Option<Instant>>>,
     crypto: Arc<Mutex<Option<Arc<Crypto>>>>,
     relay: UdpSocket,
     tunnel_port: u16,
@@ -369,12 +375,13 @@ impl Agent {
         let (serial, room, verifier) = (serial.to_string(), room.to_string(), room_verifier(room, password));
         let token = secure::random_token();
         let engine_epoch = Arc::new(AtomicU32::new(0));
+        let game_seen: Arc<Mutex<Option<Instant>>> = Arc::default();
 
         // local -> relay
         let l2r = {
             let (relay, local, status, stop, ports, crypto, bytes) =
                 (relay.try_clone()?, local.try_clone()?, status.clone(), stop.clone(), ports.clone(), crypto.clone(), bytes.clone());
-            let epoch = engine_epoch.clone();
+            let (epoch, seen) = (engine_epoch.clone(), game_seen.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 2048];
                 // Local addresses that proved (with the token) they are the engine we started. Any other process on this
@@ -396,6 +403,9 @@ impl Agent {
                         // The tunnel is for the game only: its two ports and datagrams the engine made.
                         Some(Packet::Bind { port }) if GAME_PORTS.contains(&port) => {
                             ports.lock().unwrap().insert(port, from);
+                            if port != LOBBY_PORT {
+                                *seen.lock().unwrap() = Some(Instant::now());
+                            }
                         }
                         // The engine's own simulation checksum, for the relay to compare with the other players'.
                         Some(p @ Packet::Crc { .. }) => {
@@ -414,6 +424,9 @@ impl Agent {
                                 continue;
                             }
                             ports.lock().unwrap().insert(src_port, from);
+                            if src_port != LOBBY_PORT {
+                                *seen.lock().unwrap() = Some(Instant::now());
+                            }
                             if matches!(*status.lock().unwrap(), Status::Connected(_)) && send_sealed(&relay, &crypto, &p) {
                                 bytes[0].fetch_add(n as u64, Ordering::Relaxed);
                             }
@@ -684,7 +697,7 @@ impl Agent {
             })
         };
 
-        Ok(Agent { local: local_addr, health, status, progress, address, issued, server_key, learned, pinned: pinned.is_some(), token, engine_epoch, crypto, relay, tunnel_port, tunnel_trust, lobby, maps, stop, threads: vec![l2r, t2r, r2l] })
+        Ok(Agent { local: local_addr, health, status, progress, address, issued, server_key, learned, pinned: pinned.is_some(), token, engine_epoch, game_seen, crypto, relay, tunnel_port, tunnel_trust, lobby, maps, stop, threads: vec![l2r, t2r, r2l] })
     }
 
     /// Where the connection is and what to check, for the Online page.
@@ -708,6 +721,11 @@ impl Agent {
     /// the lobby worked (its sockets came first) and the game never loaded.
     pub fn new_engine(&self) {
         self.engine_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// This player's engine is in a match through the relay: it sent on the game port in the last [`GAME_QUIET`].
+    pub fn in_game(&self) -> bool {
+        self.game_seen.lock().unwrap().is_some_and(|t| t.elapsed() < GAME_QUIET)
     }
 
     /// The loopback port of the Red Alert 2 tunnel: the spawn.ini `[Tunnel] Ip=127.0.0.1 Port=` value. The player's own

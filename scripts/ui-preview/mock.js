@@ -95,9 +95,11 @@ const handlers = {
     if (!hash.includes("online")) return null;
     const settings = hash.includes("zhempty") ? zh.settings : (zh.settings || zhPreset());
     const picked = hash.includes("zhnomap") && settings ? { ...settings, map: "Host Only Assault" } : settings;
-    const me = { name: "Michaels-Mac", host: !zhGuest, me: true, place: zh.place };
-    const sam = { name: "Sam", host: zhGuest, me: false, place: { faction: "FactionAmerica", team: 0, start: 2, color: 2 } }, dana = { name: "Dana", host: false, me: false, place: {} };
-    return { am_host: !zhGuest, can_edit: zh.lockBy !== "Sam", locked_by: zh.lockBy === "me" ? me.name : zh.lockBy, lock_mine: zh.lockBy === "me",
+    // #zhplaying: Sam and this player are in a match, Dana is not
+    const playing = hash.includes("zhplaying");
+    const me = { name: "Michaels-Mac", host: !zhGuest, me: true, place: zh.place, playing };
+    const sam = { name: "Sam", host: zhGuest, me: false, place: { faction: "FactionAmerica", team: 0, start: 2, color: 2 }, playing }, dana = { name: "Dana", host: false, me: false, place: {}, playing: false };
+    return { am_host: !zhGuest, can_edit: !playing && zh.lockBy !== "Sam", locked_by: zh.lockBy === "me" ? me.name : zh.lockBy, lock_mine: zh.lockBy === "me",
       settings: picked && structuredClone(picked), players: zhGuest ? [sam, me, dana] : [me, sam, dana] };
   },
   zh_lobby_room: (s) => {
