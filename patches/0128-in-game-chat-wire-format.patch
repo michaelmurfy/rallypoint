@@ -1,0 +1,189 @@
+In-game chat and beacon text travel as UTF-16 on every platform (the LAN lobby already does since 0011): NetPacketChatCommandData, NetPacketDisconnectChatCommandData and wide-char game-message arguments sized and copied their text with sizeof(WideChar), which is 2 bytes on Windows but 4 on macOS/Linux, so every platform parsed another's chat from the wrong offset (eating the player mask and following commands) and beacon text was garbled the same way. Writers convert through LANWire::text (surrogate pairs intact in chat; a supplementary character in a beacon becomes '?' because argument framing holds one value per argument) and readers convert back; on Windows the bytes are unchanged. kRallypointSimulationId is 15 so mixed versions refuse at the lobby instead of corrupting a game.
+
+diff --git a/Core/GameEngine/Source/GameNetwork/NetPacket.cpp b/Core/GameEngine/Source/GameNetwork/NetPacket.cpp
+index 2c59457..434c980 100644
+--- a/Core/GameEngine/Source/GameNetwork/NetPacket.cpp
++++ b/Core/GameEngine/Source/GameNetwork/NetPacket.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include "GameNetwork/NetPacket.h"
+ #include "GameNetwork/NetCommandMsg.h"
++#include "GameNetwork/LANWire.h"
+ #include "GameNetwork/NetworkDefs.h"
+ #include "GameNetwork/networkutil.h"
+ #include "GameNetwork/GameMessageParser.h"
+@@ -971,12 +972,15 @@ void NetPacket::readGameMessageArgumentFromPacket(GameMessageArgumentDataType ty
+ 		break;
+ 
+ 	case ARGUMENTDATATYPE_WIDECHAR:
+-		WideChar c;
+-		memcpy(&c, data + i, sizeof(c));
+-		i += sizeof(c);
+-		arg.wChar = c;
++	{
++		// One character travels as one UTF-16 unit (see NetPacketGameCommandData::copyBytes).
++		uint16_t u;
++		memcpy(&u, data + i, sizeof(u));
++		i += sizeof(u);
++		arg.wChar = (WideChar)u;
+ 		msg->addArgument(type, arg);
+ 		break;
++	}
+ 
+ 	}
+ 
+@@ -1201,9 +1205,12 @@ NetCommandMsg * NetPacket::readDisconnectChatMessage(UnsignedByte *data, Int &i)
+ 	UnsignedByte length;
+ 	memcpy(&length, data + i, sizeof(UnsignedByte));
+ 	++i;
+-	memcpy(text, data + i, length * sizeof(WideChar));
+-	i += length * sizeof(WideChar);
+-	text[length] = 0;
++	// The text travels as UTF-16 code units (see NetPacketDisconnectChatCommandData::copyBytes).
++	uint16_t wire[256];
++	const Int wireLength = length;
++	memcpy(wire, data + i, (size_t)wireLength * sizeof(uint16_t));
++	i += wireLength * sizeof(uint16_t);
++	LANWire::text(text, 256, wire, (size_t)wireLength);
+ 
+ 	UnicodeString unitext;
+ 	unitext.set(text);
+@@ -1225,9 +1232,12 @@ NetCommandMsg * NetPacket::readChatMessage(UnsignedByte *data, Int &i) {
+ 	Int playerMask;
+ 	memcpy(&length, data + i, sizeof(UnsignedByte));
+ 	++i;
+-	memcpy(text, data + i, length * sizeof(WideChar));
+-	i += length * sizeof(WideChar);
+-	text[length] = 0;
++	// The text travels as UTF-16 code units (see NetPacketChatCommandData::copyBytes).
++	uint16_t wire[256];
++	const Int wireLength = length;
++	memcpy(wire, data + i, (size_t)wireLength * sizeof(uint16_t));
++	i += wireLength * sizeof(uint16_t);
++	LANWire::text(text, 256, wire, (size_t)wireLength);
+ 	memcpy(&playerMask, data + i, sizeof(Int));
+ 	i += sizeof(Int);
+ 
+diff --git a/Core/GameEngine/Source/GameNetwork/NetPacketStructs.cpp b/Core/GameEngine/Source/GameNetwork/NetPacketStructs.cpp
+index 5f42e33..3cbf6cf 100644
+--- a/Core/GameEngine/Source/GameNetwork/NetPacketStructs.cpp
++++ b/Core/GameEngine/Source/GameNetwork/NetPacketStructs.cpp
+@@ -20,8 +20,21 @@
+ #include "GameNetwork/NetPacketStructs.h"
+ 
+ #include "GameNetwork/GameMessageParser.h"
++#include "GameNetwork/LANWire.h"
+ #include "GameNetwork/NetCommandRef.h"
+ 
++// In-game chat travels as UTF-16 code units on every platform (what Windows sends natively), not WideChar:
++// WideChar is 4 bytes on macOS/Linux, so the old layout wrote twice the bytes there and every platform parsed
++// another's packets from the wrong offset. Converts text into wire units, returns how many (at most 255).
++static Int chatWireText(uint16_t wire[256], const UnicodeString &text)
++{
++	LANWire::text(wire, 256, text.str(), (size_t)std::min<Int>(text.getLength(), 255));
++	Int n = 0;
++	while (n < 255 && wire[n] != 0)
++		++n;
++	return n;
++}
++
+ ////////////////////////////////////////////////////////////////////////////////
+ 
+ size_t SmallNetPacketCommandBase::getSize(const SmallNetPacketCommandBaseSelect *select)
+@@ -396,11 +409,12 @@ size_t NetPacketDisconnectVoteCommandBase::copyBytes(UnsignedByte *buffer, const
+ size_t NetPacketChatCommandData::getSize(const NetCommandMsg &msg)
+ {
+ 	const CommandMsg *cmdMsg = static_cast<const CommandMsg *>(&msg);
+-	const Int textLength = std::min<Int>(cmdMsg->getText().getLength(), 255);
++	uint16_t wire[256];
++	const Int textLength = chatWireText(wire, cmdMsg->getText());
+ 
+ 	size_t size = 0;
+ 	size += sizeof(UnsignedByte);
+-	size += textLength * sizeof(WideChar);
++	size += textLength * sizeof(uint16_t);
+ 	size += sizeof(Int);
+ 	return size;
+ }
+@@ -408,11 +422,12 @@ size_t NetPacketChatCommandData::getSize(const NetCommandMsg &msg)
+ size_t NetPacketChatCommandData::copyBytes(UnsignedByte *buffer, const NetCommandRef &ref)
+ {
+ 	const CommandMsg *cmdMsg = static_cast<const CommandMsg *>(ref.getCommand());
+-	const Int textLength = std::min<Int>(cmdMsg->getText().getLength(), 255);
++	uint16_t wire[256];
++	const Int textLength = chatWireText(wire, cmdMsg->getText());
+ 
+ 	size_t size = 0;
+ 	size += network::writePrimitive(buffer + size, (UnsignedByte)textLength);
+-	size += network::writeStringWithoutNull(buffer + size, cmdMsg->getText(), textLength);
++	size += network::writeBytes(buffer + size, (const UnsignedByte *)wire, (size_t)textLength * sizeof(uint16_t));
+ 	size += network::writePrimitive(buffer + size, (Int)cmdMsg->getPlayerMask());
+ 	return size;
+ }
+@@ -437,22 +452,24 @@ size_t NetPacketChatCommandBase::copyBytes(UnsignedByte *buffer, const NetComman
+ size_t NetPacketDisconnectChatCommandData::getSize(const NetCommandMsg &msg)
+ {
+ 	const CommandMsg *cmdMsg = static_cast<const CommandMsg *>(&msg);
+-	const Int textLength = std::min<Int>(cmdMsg->getText().getLength(), 255);
++	uint16_t wire[256];
++	const Int textLength = chatWireText(wire, cmdMsg->getText());
+ 
+ 	size_t size = 0;
+ 	size += sizeof(UnsignedByte);
+-	size += textLength * sizeof(WideChar);
++	size += textLength * sizeof(uint16_t);
+ 	return size;
+ }
+ 
+ size_t NetPacketDisconnectChatCommandData::copyBytes(UnsignedByte *buffer, const NetCommandRef &ref)
+ {
+ 	const CommandMsg *cmdMsg = static_cast<const CommandMsg *>(ref.getCommand());
+-	const Int textLength = std::min<Int>(cmdMsg->getText().getLength(), 255);
++	uint16_t wire[256];
++	const Int textLength = chatWireText(wire, cmdMsg->getText());
+ 
+ 	size_t size = 0;
+ 	size += network::writePrimitive(buffer + size, (UnsignedByte)textLength);
+-	size += network::writeStringWithoutNull(buffer + size, cmdMsg->getText(), textLength);
++	size += network::writeBytes(buffer + size, (const UnsignedByte *)wire, (size_t)textLength * sizeof(uint16_t));
+ 	return size;
+ }
+ 
+@@ -524,7 +541,7 @@ size_t NetPacketGameCommandData::getSize(const NetCommandMsg &msg)
+ 			size += arg->getArgCount() * sizeof(UnsignedInt);
+ 			break;
+ 		case ARGUMENTDATATYPE_WIDECHAR:
+-			size += arg->getArgCount() * sizeof(WideChar);
++			size += arg->getArgCount() * sizeof(uint16_t);
+ 			break;
+ 		}
+ 		arg = arg->getNext();
+@@ -593,9 +610,15 @@ size_t NetPacketGameCommandData::copyBytes(UnsignedByte *buffer, const NetComman
+ 			size += network::writePrimitive(buffer + size, arg.timestamp);
+ 			break;
+ 		case ARGUMENTDATATYPE_WIDECHAR:
+-			size += network::writePrimitive(buffer + size, arg.wChar);
++		{
++			// One character travels as one UTF-16 unit: the argument framing is one value per argument, so a
++			// supplementary character (two units) cannot fit and becomes '?'. Lone surrogates pass through as-is.
++			const uint32_t cp = (uint32_t)arg.wChar;
++			const uint16_t u = (cp < 0x10000) ? (uint16_t)cp : (uint16_t)'?';
++			size += network::writePrimitive(buffer + size, u);
+ 			break;
+ 		}
++		}
+ 	}
+ 
+ 	deleteInstance(parser);
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp b/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
+--- a/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
+@@ -1360,7 +1360,7 @@
+ 		// the same simulation, which is what this number says. Raise it whenever a change alters how the game plays out
+ 		// (math, logic, data handling); builds with different numbers then refuse to join each other instead of
+ 		// starting a game that goes out of sync.
+-		static const UnsignedInt kRallypointSimulationId = 14;
++		static const UnsignedInt kRallypointSimulationId = 15;
+ 		// The "Stronger AI" level changes how computer players play, so players who start with different levels are refused at the lobby.
+ 		const UnsignedInt idBlock[4] = { 0x53545052u /* "RPTS" */, kRallypointSimulationId, mathFingerprint(), (UnsignedInt)AI::boostLevel() };
+ 		exeCRC.computeCRC(idBlock, sizeof(idBlock));
