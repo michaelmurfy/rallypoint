@@ -139,6 +139,9 @@ const SYNC_VERDICTS_PER_ROOM: u8 = 3;
 struct RoomSync {
     /// frame -> (player -> (checksum, claims to be the host))
     frames: BTreeMap<u32, HashMap<Vip, (u32, bool)>>,
+    /// Highest frame each player has reported. Frames restart at 0 every game while this map (and the
+    /// players' addresses) lives as long as the room, so a report below it means a new game started.
+    highest: HashMap<Vip, u32>,
     verdicts: u8,
     /// Frames every player agreed on, and the last one.
     agreed: u32,
@@ -767,6 +770,27 @@ impl Server {
     fn record_crc(&mut self, room: &str, vip: Vip, frame: u32, crc: u32, host: bool) -> Vec<(SocketAddr, Packet)> {
         let members: Vec<(SocketAddr, Vip)> = self.sessions.iter().filter(|(_, s)| s.room == room).map(|(a, s)| (*a, s.vip)).collect();
         let sync = self.sync.entry(room.to_string()).or_default();
+        // A new game looks like an old frame: frames restart at 0 while this map lives as long as the room, so a
+        // report below this player's highest frame, or one repeating a frame with a different checksum (a repeated
+        // report of the same game always carries the same one), starts a new game. Its older entries belong to the
+        // previous game - a frame it never finished, after a lost packet, a crash or a quit between the reports -
+        // and must not pair with the new game's fresh reports, so drop them here and renew the room's verdict
+        // budget. Before the budget check, so a fresh game in a capped room is heard again. (A wildly reordered
+        // packet could fake a new game; that only delays a verdict, it can never invent one.)
+        let fresh_game = sync.highest.get(&vip).is_some_and(|&h| frame < h)
+            || sync.frames.get(&frame).is_some_and(|r| r.get(&vip).is_some_and(|&(c, _)| c != crc));
+        if fresh_game {
+            sync.frames.retain(|_, reports| {
+                reports.remove(&vip);
+                !reports.is_empty()
+            });
+            sync.highest.insert(vip, frame);
+            sync.verdicts = 0;
+            sync.agreed = 0;
+            sync.last_agreed = 0;
+        } else {
+            sync.highest.entry(vip).and_modify(|h| *h = (*h).max(frame)).or_insert(frame);
+        }
         if sync.verdicts >= SYNC_VERDICTS_PER_ROOM {
             return vec![]; // enough reports for this room; the log has them
         }
@@ -1631,6 +1655,77 @@ mod tests {
         let out = w.send(guest, Packet::Crc { frame: 100, crc: 2, host: true }, 1);
         let Packet::Desync(v) = &out[0].1 else { panic!() };
         assert_eq!((v.certain, v.host), (false, None));
+    }
+
+    #[test]
+    fn a_previous_games_unfinished_frame_does_not_cry_desync_in_the_next_game() {
+        let mut w = World::standard();
+        let (a, b) = (addr(1), addr(2));
+        w.quick(a, "AAA", "r", 0);
+        w.quick(b, "BBB", "r", 0);
+        // the previous game: A reports frame 400 but B's report never arrives (a lost packet, a crash, a quit)
+        assert!(w.send(a, Packet::Crc { frame: 400, crc: 0x5634FA48, host: false }, 1).is_empty());
+        // the next game restarts at frame 0: that purges A's leftover and the room compares fresh reports only.
+        // B's fresh frame 400 arriving first must still not pair with anything stale.
+        assert!(w.send(a, Packet::Crc { frame: 0, crc: 11, host: false }, 2).is_empty());
+        assert!(w.send(b, Packet::Crc { frame: 0, crc: 11, host: false }, 2).is_empty());
+        assert!(w.send(b, Packet::Crc { frame: 400, crc: 0xC3031C91, host: true }, 3).is_empty(), "still waiting for A, not pairing with the old game");
+        assert!(w.send(a, Packet::Crc { frame: 400, crc: 0xC3031C91, host: false }, 3).is_empty());
+        assert!(w.s.sync["r"].frames.is_empty());
+        assert_eq!(w.s.sync["r"].agreed, 2);
+    }
+
+    #[test]
+    fn a_repeated_frame_with_another_checksum_starts_a_new_game() {
+        let mut w = World::standard();
+        let (a, b) = (addr(1), addr(2));
+        w.quick(a, "AAA", "r", 0);
+        w.quick(b, "BBB", "r", 0);
+        // the previous game died with A's reports for frames 0 and 100 in and B's missing
+        assert!(w.send(a, Packet::Crc { frame: 0, crc: 7, host: false }, 1).is_empty());
+        assert!(w.send(a, Packet::Crc { frame: 100, crc: 70, host: false }, 1).is_empty());
+        // the next game reports frame 0 again with its own checksum: a new game, not a disagreement,
+        // and A's leftover frame 100 must go with it
+        assert!(w.send(a, Packet::Crc { frame: 0, crc: 9, host: false }, 2).is_empty());
+        assert!(w.send(b, Packet::Crc { frame: 0, crc: 9, host: false }, 2).is_empty());
+        assert!(w.send(b, Packet::Crc { frame: 100, crc: 90, host: false }, 3).is_empty());
+        assert!(w.send(a, Packet::Crc { frame: 100, crc: 90, host: false }, 3).is_empty());
+        assert!(w.s.sync["r"].frames.is_empty());
+        assert_eq!(w.s.sync["r"].agreed, 2);
+    }
+
+    #[test]
+    fn a_repeated_report_of_the_same_game_is_not_a_new_game() {
+        let mut w = World::standard();
+        let (a, b) = (addr(1), addr(2));
+        w.quick(a, "AAA", "r", 0);
+        w.quick(b, "BBB", "r", 0);
+        w.send(a, Packet::Crc { frame: 100, crc: 7, host: false }, 1);
+        w.send(b, Packet::Crc { frame: 100, crc: 7, host: false }, 1);
+        assert_eq!(w.s.sync["r"].agreed, 1);
+        // the same report arrives again (a duplicate): the budget and the agreement stand, nothing is compared alone
+        assert!(w.send(a, Packet::Crc { frame: 100, crc: 7, host: false }, 2).is_empty());
+        assert_eq!((w.s.sync["r"].agreed, w.s.sync["r"].verdicts), (1, 0));
+    }
+
+    #[test]
+    fn the_verdict_budget_renews_with_each_game() {
+        let mut w = World::standard();
+        let (a, b) = (addr(1), addr(2));
+        w.quick(a, "AAA", "r", 0);
+        w.quick(b, "BBB", "r", 0);
+        // three divergences use the room's verdict budget up; the fourth is not reported
+        for f in [10, 20, 30] {
+            w.send(a, Packet::Crc { frame: f, crc: 1, host: false }, 1);
+            assert_eq!(w.send(b, Packet::Crc { frame: f, crc: 2, host: false }, 1).len(), 2);
+        }
+        w.send(a, Packet::Crc { frame: 40, crc: 1, host: false }, 1);
+        assert!(w.send(b, Packet::Crc { frame: 40, crc: 2, host: false }, 1).is_empty());
+        // a new game restarts the frames and renews the budget: its divergences are reported again
+        assert!(w.send(a, Packet::Crc { frame: 0, crc: 5, host: false }, 2).is_empty());
+        assert!(w.send(b, Packet::Crc { frame: 0, crc: 5, host: false }, 2).is_empty());
+        w.send(a, Packet::Crc { frame: 50, crc: 1, host: false }, 3);
+        assert_eq!(w.send(b, Packet::Crc { frame: 50, crc: 2, host: false }, 3).len(), 2);
     }
 
     // ---- map sharing -----------------------------------------------------------------------------------------
