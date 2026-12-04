@@ -109,9 +109,21 @@ sed_escape() {
     printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
 }
 
-# The Vulkan driver package to install, or nothing if an ICD is present already.
+# The Vulkan driver package to install, or nothing if a usable one is present already.
+# An ICD file alone is not enough: a VM can ship one for hardware it does not
+# have (virtio JSON on a QXL-only machine), which enumerates no devices and
+# leaves the game with nothing to render on. Without a GPU behind it, fall
+# back to software rendering (lavapipe).
 detect_vulkan_package() {
-    if [ -n "$(find /usr/share/vulkan/icd.d -maxdepth 1 -name '*.json' -print -quit 2>/dev/null)" ]; then
+    if command -v vulkaninfo >/dev/null 2>&1; then
+        if vulkaninfo --summary 2>/dev/null | grep -q "deviceName"; then
+            return 0
+        fi
+    elif [ -n "$(find /usr/share/vulkan/icd.d -maxdepth 1 -name '*.json' -print -quit 2>/dev/null)" ]; then
+        return 0
+    fi
+    if [ -z "$(find /dev/dri -maxdepth 1 -name 'renderD*' -print -quit 2>/dev/null)" ] && [ ! -e /dev/nvidia0 ]; then
+        printf '%s\n' vulkan-swrast
         return 0
     fi
     vendor=
