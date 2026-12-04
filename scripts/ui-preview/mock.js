@@ -40,11 +40,14 @@ const lobby = { seat: { side: -1, color: -1, start: -1, team: -1, ready: false }
 // Zero Hour multiplayer (#zhonline@online as the master, #zhguest as a guest, #zhempty for no setup yet,
 // #zhnomap for a map the guest does not have, #zhlock for a setup Sam has locked, #zhold for a server without the AI lock)
 const zhGuest = hash.includes("zhguest");
-const zh = { settings: null, lockBy: hash.includes("zhlock") ? "Sam" : null }; // lockBy: "Sam", "me" or null
+const zh = { settings: null, lockBy: hash.includes("zhlock") ? "Sam" : null, place: {} }; // lockBy: "Sam", "me" or null
+// what the preview's game calls its colours (the real list comes from the player's own Multiplayer.ini)
+const ZH_COLORS = [["Gold", [221, 226, 13]], ["Red", [255, 0, 0]], ["Blue", [2, 50, 255]], ["Green", [62, 209, 46]],
+  ["Orange", [254, 113, 0]], ["Sky Blue", [50, 215, 230]], ["Purple", [152, 40, 226]], ["Pink", [255, 156, 255]]].map(([name, rgb]) => ({ name, rgb }));
 const zhPreset = () => ({
   map: "Tournament Desert", official: false, game: "zh", starts: 4, cash: 20000, speed: 100, rev: 7,
   ai: [
-    { difficulty: "brutal", faction: "FactionChinaTankGeneral", team: 1, start: 3 },
+    { difficulty: "brutal", faction: "FactionChinaTankGeneral", team: 1, start: 3, color: 1 },
     { difficulty: "easy", faction: null, team: null, start: null },
   ],
 });
@@ -92,15 +95,18 @@ const handlers = {
     if (!hash.includes("online")) return null;
     const settings = hash.includes("zhempty") ? zh.settings : (zh.settings || zhPreset());
     const picked = hash.includes("zhnomap") && settings ? { ...settings, map: "Host Only Assault" } : settings;
-    const me = { name: "Michaels-Mac", host: !zhGuest, me: true };
-    const sam = { name: "Sam", host: zhGuest, me: false }, dana = { name: "Dana", host: false, me: false };
+    const me = { name: "Michaels-Mac", host: !zhGuest, me: true, place: zh.place };
+    const sam = { name: "Sam", host: zhGuest, me: false, place: { faction: "FactionAmerica", team: 0, start: 2, color: 2 } }, dana = { name: "Dana", host: false, me: false, place: {} };
     return { am_host: !zhGuest, can_edit: zh.lockBy !== "Sam", locked_by: zh.lockBy === "me" ? me.name : zh.lockBy, lock_mine: zh.lockBy === "me",
       settings: picked && structuredClone(picked), players: zhGuest ? [sam, me, dana] : [me, sam, dana] };
   },
   zh_lobby_room: (s) => {
     if (zh.lockBy === "Sam") throw new Error("Sam has locked the game");
-    zh.settings = { ...s, starts: 4, rev: (zh.settings ? zh.settings.rev : 7) + 1 };
+    const { limitSuperweapons, ...rest } = s; // the shell takes camelCase arguments
+    zh.settings = { ...rest, limit_superweapons: !!limitSuperweapons, starts: 4, rev: (zh.settings ? zh.settings.rev : 7) + 1 };
   },
+  zh_lobby_place: ({ place }) => { zh.place = Object.fromEntries(Object.entries(place).filter(([, v]) => v != null)); },
+  multiplayer_colors: async () => ZH_COLORS,
   zh_lobby_lock: ({ locked }) => {
     if (zh.lockBy === "Sam") throw new Error("Sam has locked the game");
     zh.lockBy = locked ? "me" : null;

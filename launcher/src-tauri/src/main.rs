@@ -833,6 +833,15 @@ async fn skirmish_generals(app: tauri::AppHandle, game_dir: PathBuf, mod_folders
     tauri::async_runtime::spawn_blocking(move || generals::generals(&game_dir, &layers)).await.map_err(|e| e.to_string())
 }
 
+/// The player colours of the game with these mods, in the game's order (a colour's place is its number).
+#[tauri::command]
+async fn multiplayer_colors(app: tauri::AppHandle, game_dir: PathBuf, mod_folders: Option<Vec<String>>) -> Result<Vec<generals::PlayerColor>, String> {
+    let cat = catalog()?;
+    let ordered = mods::with_bases(&cat, &mod_folders.unwrap_or_default());
+    let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
+    tauri::async_runtime::spawn_blocking(move || generals::colors(&game_dir, &layers)).await.map_err(|e| e.to_string())
+}
+
 /// What the game with these mods calls its three computer levels (easy, medium, hard).
 #[tauri::command]
 async fn skirmish_ai_names(app: tauri::AppHandle, game_dir: PathBuf, mod_folders: Option<Vec<String>>) -> Result<[String; 3], String> {
@@ -1034,7 +1043,7 @@ async fn set_control_bar(app: tauri::AppHandle, choice: String, width: u32, heig
 }
 
 #[tauri::command]
-fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::State<ZhLobby>, game_dir: PathBuf, mod_folders: Option<Vec<String>>, width: u32, height: u32, fullscreen: bool, skirmish: bool, raised_camera: Option<bool>, skirmish_map: Option<String>, skirmish_ai: Option<u32>, skirmish_difficulty: Option<String>, skirmish_start: Option<u32>, skirmish_speed: Option<u32>, skirmish_cash: Option<u32>, ai_boost: Option<u32>, mut skirmish_slots: Option<Vec<launch::SlotSpec>>, room_me: Option<launch::SlotSpec>) -> Result<(), String> {
+fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::State<ZhLobby>, game_dir: PathBuf, mod_folders: Option<Vec<String>>, width: u32, height: u32, fullscreen: bool, skirmish: bool, raised_camera: Option<bool>, skirmish_map: Option<String>, skirmish_ai: Option<u32>, skirmish_difficulty: Option<String>, skirmish_start: Option<u32>, skirmish_speed: Option<u32>, skirmish_cash: Option<u32>, ai_boost: Option<u32>, mut skirmish_slots: Option<Vec<launch::SlotSpec>>, room: Option<bool>) -> Result<(), String> {
     let base = base(&app)?;
     let data = app.path().data_dir().map_err(|e| e.to_string())?;
     let exe = find_engine(&app, &data)
@@ -1071,15 +1080,15 @@ fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::Sta
         }
         None => None,
     };
-    // Start on the Multiplayer page: the room's game (`room_me` is this player's general and team), hosted or joined by the engine.
+    // Host or Join on the Multiplayer page: the room's game, with this player's place from `zh_lobby_place`, set up by the engine.
     let status = relay.0.lock().unwrap().as_ref().map(|a| a.status());
-    let room_env = match (&room_me, status) {
-        (Some(me), Some(Status::Connected(vip))) => {
+    let room_env = match (room.unwrap_or(false), status) {
+        (true, Some(Status::Connected(vip))) => {
             let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
-            zh.0.lock().unwrap().launch_env(vip, me, &generals::generals(&game_dir, &layers))?
+            zh.0.lock().unwrap().launch_env(vip, &generals::generals(&game_dir, &layers))?
         }
-        (Some(_), _) => return Err("You are not in a room (see the Online tab)".into()),
-        (None, _) => vec![],
+        (true, _) => return Err("You are not in a room (see the Online tab)".into()),
+        (false, _) => vec![],
     };
     let skirmish_env = launch::skirmish_env(skirmish_map.as_deref(), skirmish_ai, skirmish_difficulty.as_deref(), skirmish_start, skirmish_speed, skirmish_cash, |name| maps_dir(&app).map(|d| d.join(name).is_dir()).unwrap_or(false) || official_dirs(&app, &game_dir, mod_folders.clone()).is_ok_and(|d| maporg::is_official(&d, name)))?;
     let opts = launch::LaunchOptions {
@@ -1373,6 +1382,7 @@ fn zh_lobby_room(
     game: String,
     cash: Option<u32>,
     speed: u32,
+    limit_superweapons: bool,
     ai: Vec<zh_lobby::AiSeat>,
 ) -> Result<(), String> {
     if !maporg::is_safe_name(&map) {
@@ -1408,8 +1418,14 @@ fn zh_lobby_room(
     if !(2..=8).contains(&starts) {
         return Err(format!("{map:?} is for {starts} players, which isn't a multiplayer map"));
     }
-    let settings = zh_lobby::RoomSettings { map, official, game, starts, cash, speed, ai, host: 0, lock: None, rev: 0 };
+    let settings = zh_lobby::RoomSettings { map, official, game, starts, cash, speed, limit_superweapons, ai, host: 0, lock: None, rev: 0 };
     lobby.0.lock().unwrap().set_settings(settings)
+}
+
+/// This player's own general, team, start and colour, shown to the room and played by Host or Join.
+#[tauri::command]
+fn zh_lobby_place(lobby: tauri::State<ZhLobby>, place: zh_lobby::Place) -> Result<(), String> {
+    lobby.0.lock().unwrap().set_place(place)
 }
 
 /// Lock the room's setup to this player, or let everyone change it again.
@@ -1775,11 +1791,11 @@ fn main() {
             detect_games, check_game_dir, diagnose, open_game_data_folder, assets_start, assets_status, assets_submit, assets_use_code, assets_cancel, steam_forget_login, reset_rallypoint,
             get_config, save_config, set_player_name, set_camera_height, set_engine_arch, set_span_monitors, set_renderer, set_effect, set_effect_preset, graphics_apply_high, set_sync_logs, open_sync_logs_folder, make_debug_bundle, sync_compare, save_game_dir, set_setup_done, set_ra2_setup_done, set_check_updates, set_beta_updates, update_skip,
             update_check, update_install, update_progress, whats_new_take, changelog, open_release_page,
-            maps_info, maps_install_pack, maps_status, maps_cancel, maps_install_path, maps_organiser, maps_official, official_map_view, maps_players, skirmish_generals, skirmish_ai_names, map_view, maps_set_enabled, maps_delete, maps_open_pack_page,
+            maps_info, maps_install_pack, maps_status, maps_cancel, maps_install_path, maps_organiser, maps_official, official_map_view, maps_players, skirmish_generals, skirmish_ai_names, multiplayer_colors, map_view, maps_set_enabled, maps_delete, maps_open_pack_page,
             map_share_view, map_share_send, map_share_reply, map_share_cancel, map_share_dismiss, map_share_auto_accept,
             relay_connect, relay_disconnect, room_password_save, room_passwords_saved, relay_connection, relay_forget_key, relay_status, relay_diagnostics, relay_set_ai, relay_set_ai_lock,
             mods_list, mods_get, mods_poll, downloads_dir, mods_cancel_watch, mods_install, mods_remove, open_mods_folder, game_art, open_homepage, open_download_page, icons_install, set_control_bar,
-            launch_game, launch_editor, zh_lobby_poll, zh_lobby_room, zh_lobby_lock,
+            launch_game, launch_editor, zh_lobby_poll, zh_lobby_room, zh_lobby_place, zh_lobby_lock,
             set_game, ra2_detect, ra2_country_flags, ra2_game_art, ra2_check_dir, ra2_set_settings, ra2_set_gfx, ra2_maps, ra2_map_view, ra2_open_maps_folder, ra2_community_packs, ra2_install_community_packs, ra2_launch, ra2_lobby_poll, ra2_lobby_seat, ra2_lobby_room, ra2_lobby_start
         ])
         .run(tauri::generate_context!())

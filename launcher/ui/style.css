@@ -776,7 +776,7 @@ input:disabled { opacity: .55; cursor: not-allowed; }
 .mphead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .mphead h2 { font-size: 20px; line-height: 1.2; }
 .mphead p { margin-top: 3px; }
-.mprules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.mprules { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 @media (max-width: 560px) { .mprules { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* the setup's lock: a quiet toggle for whoever may change it, a plain note for everyone else */
 .lockbtn svg, .lockedby svg { width: 15px; height: 15px; }
@@ -790,13 +790,25 @@ div.field > span { color: var(--muted); font-weight: 600; }
 .withbtn .iconbtn svg { width: 17px; height: 17px; }
 .mpbots { display: grid; gap: 6px; }
 .mpbots-head { display: flex; align-items: center; justify-content: space-between; min-height: 28px; font-size: 13px; font-weight: 600; color: var(--muted); }
-.mpbot { display: flex; align-items: center; gap: 10px; font-size: 13.5px; min-width: 0; }
-.mpbot .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mpbot.edit { display: grid; grid-template-columns: 12px minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, .9fr) minmax(0, .9fr) auto; gap: 4px; }
-.mpbot.edit select { height: 30px; font-size: 13px; min-width: 0; text-overflow: ellipsis; background-color: transparent; border-color: transparent; padding-left: 8px; padding-right: 26px; background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%; }
-.mpbot.edit select:hover, .mpbot.edit select:focus-visible { border-color: var(--line); background-color: var(--surface); }
-.mpbot.edit .iconbtn { height: 30px; width: 30px; padding: 0; color: var(--muted); }
-.mpbot.edit .iconbtn svg { width: 16px; height: 16px; }
+.mpbots-list { display: grid; gap: 2px; }
+/* every place in the same columns: colour, who, general, team, start, colour name, remove */
+.mpbot { display: grid; grid-template-columns: 12px minmax(0, 1.35fr) minmax(0, 1.35fr) minmax(0, .75fr) minmax(0, .75fr) minmax(0, .95fr) 30px;
+  grid-template-areas: "sw who gen team start color act"; align-items: center; gap: 4px; min-height: 30px; font-size: 13px; min-width: 0; }
+.mpbot > .swatch { grid-area: sw; } .mpbot > .c-who { grid-area: who; } .mpbot > .c-gen { grid-area: gen; } .mpbot > .c-team { grid-area: team; }
+.mpbot > .c-start { grid-area: start; } .mpbot > .c-color { grid-area: color; } .mpbot > .c-act { grid-area: act; }
+.mpbot .cell { padding-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mpbot .name { display: flex; align-items: baseline; gap: 6px; }
+.mpbot .name strong { overflow: hidden; text-overflow: ellipsis; }
+.mpbot .name small { color: var(--muted); font-size: 11px; font-weight: 650; }
+.mpbot select { height: 30px; font-size: 13px; min-width: 0; text-overflow: ellipsis; background-color: transparent; border-color: transparent; padding-left: 8px; padding-right: 26px; background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%; }
+.mpbot select:hover, .mpbot select:focus-visible { border-color: var(--line); background-color: var(--surface); }
+.mpbot .iconbtn { height: 30px; width: 30px; padding: 0; color: var(--muted); }
+.mpbot .iconbtn svg { width: 16px; height: 16px; }
+/* narrow: who on top, the four choices two by two under it */
+@media (max-width: 640px) {
+  .mpbot { grid-template-columns: 12px minmax(0, 1fr) minmax(0, 1fr) 30px; grid-template-areas: "sw who who act" ". gen team ." ". start color ."; row-gap: 0; padding: 4px 0; }
+  .mpbots-list { gap: 6px; }
+}
 .mpfoot { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--line); }
 .mpwho { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .who { display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 10px; border-radius: 999px; background: var(--surface-2); font-size: 12.5px; font-weight: 600; }

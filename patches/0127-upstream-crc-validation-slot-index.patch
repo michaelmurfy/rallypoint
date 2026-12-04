@@ -1,0 +1,140 @@
+# TheSuperHackers/GeneralsGameCode ff6ac21aa: 2026-07-19 bugfix(gamelogic): Map player index to slot index for CRC validation (#2857)
+# Upstream fix, GPL-3.0 with EA's additional terms (see patches/LICENSE.md).
+# Fixes 0034 (82f4b857a), which passed a player index to ConnectionManager::isPlayerConnected, a slot index: a human player
+# numbered 9 or more (maps with several scripted players) read past m_connections[8] and crashed at the first checksum check
+# (macOS 1.1.0-beta.4, Windows 2026-10-28: a connection pointer of 7, which is m_localSlot read as a pointer).
+diff --git a/GeneralsMD/Code/GameEngine/Include/Common/PlayerList.h b/GeneralsMD/Code/GameEngine/Include/Common/PlayerList.h
+index 8fcbe0a91d9..401451ae612 100644
+--- a/GeneralsMD/Code/GameEngine/Include/Common/PlayerList.h
++++ b/GeneralsMD/Code/GameEngine/Include/Common/PlayerList.h
+@@ -52,6 +52,7 @@
+ class DataChunkInput;
+ struct DataChunkInfo;
+ class DataChunkOutput;
++class GameInfo;
+ class Player;
+ class Team;
+ class TeamFactory;
+@@ -150,6 +151,8 @@ class PlayerList : public SubsystemInterface,
+ 	*/
+ 	PlayerMaskType getPlayersWithRelationship( Int srcPlayerIndex, UnsignedInt allowedRelationships );
+ 
++	Int getSlotIndex(Int playerIndex) const;
++
+ protected:
+ 
+ 	// snapshot methods
+@@ -158,10 +161,13 @@ class PlayerList : public SubsystemInterface,
+ 	virtual void loadPostProcess() override;
+ 
+ private:
++	void assignSlotIndices(const GameInfo& gameInfo);
++	void setSlotIndex(Int playerIndex, Int slotIndex);
+ 
+ 	Player				*m_local;
+ 	Int						m_playerCount;
+ 	Player				*m_players[MAX_PLAYER_COUNT];
++	Int						m_slotIndices[MAX_PLAYER_COUNT];
+ 
+ };
+ 
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/RTS/PlayerList.cpp b/GeneralsMD/Code/GameEngine/Source/Common/RTS/PlayerList.cpp
+index 177075bc89a..1cf9041df97 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/RTS/PlayerList.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/RTS/PlayerList.cpp
+@@ -58,9 +58,9 @@
+ #include "GameLogic/Object.h"
+ #endif
+ #include "GameLogic/SidesList.h"
++#include "GameNetwork/GameInfo.h"
+ #include "GameNetwork/NetworkDefs.h"
+ 
+-
+ //-----------------------------------------------------------------------------
+ /*extern*/ PlayerList *ThePlayerList = nullptr;
+ 
+@@ -226,6 +226,10 @@ void PlayerList::newGame()
+ 		p->setDefaultTeam();
+ 	}
+ 
++	if (TheGameInfo)
++	{
++		assignSlotIndices(*TheGameInfo);
++	}
+ }
+ 
+ //-----------------------------------------------------------------------------
+@@ -237,6 +241,8 @@ void PlayerList::init()
+ 	for (int i = 1; i < MAX_PLAYER_COUNT; i++)
+ 		m_players[i]->init(nullptr);
+ 
++	std::fill(m_slotIndices, m_slotIndices + ARRAY_SIZE(m_slotIndices), -1);
++
+ 	// call setLocalPlayer so that becomingLocalPlayer() gets called appropriately
+ 	setLocalPlayer(m_players[0]);
+ 
+@@ -383,7 +389,6 @@ Player *PlayerList::getEachPlayerFromMask( PlayerMaskType& maskToAdjust )
+ 	return nullptr; // mask not found
+ }
+ 
+-
+ //-------------------------------------------------------------------------------------------------
+ PlayerMaskType PlayerList::getPlayersWithRelationship( Int srcPlayerIndex, UnsignedInt allowedRelationships )
+ {
+@@ -482,3 +487,42 @@ void PlayerList::loadPostProcess()
+ 
+ }
+ 
++//-----------------------------------------------------------------------------
++void PlayerList::setSlotIndex(Int playerIndex, Int slotIndex)
++{
++	if (playerIndex >= 0 && playerIndex < ARRAY_SIZE(m_slotIndices))
++	{
++		m_slotIndices[playerIndex] = slotIndex;
++	}
++}
++
++//-----------------------------------------------------------------------------
++Int PlayerList::getSlotIndex(Int playerIndex) const
++{
++	if (playerIndex >= 0 && playerIndex < ARRAY_SIZE(m_slotIndices))
++	{
++		return m_slotIndices[playerIndex];
++	}
++
++	return -1;
++}
++
++//-----------------------------------------------------------------------------
++void PlayerList::assignSlotIndices(const GameInfo& gameInfo)
++{
++	AsciiString playerName;
++
++	for (Int i = 0; i < MAX_SLOTS; ++i)
++	{
++		const GameSlot* slot = gameInfo.getConstSlot(i);
++		if (!slot || !slot->isOccupied())
++			continue;
++
++		playerName.format("player%d", i);
++
++		if (Player* player = findPlayerWithNameKey(TheNameKeyGenerator->nameToKey(playerName)))
++		{
++			setSlotIndex(player->getPlayerIndex(), i);
++		}
++	}
++}
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp b/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp
+index 16cfc933662..5188baf91b8 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp
+@@ -2671,7 +2671,8 @@ void GameLogic::processCommandList( CommandList *list )
+ 				{
+ 					// TheSuperHackers @bugfix Caball009 14/06/2026 Check if player is still connected,
+ 					// to avoid spurious mismatches at low CRC intervals, e.g. every frame.
+-					if (!TheNetwork->isPlayerConnected(it->first))
++					const Int slotIndex = ThePlayerList->getSlotIndex(it->first);
++					if (slotIndex >= 0 && !TheNetwork->isPlayerConnected(slotIndex))
+ 						continue;
+ 
+ 					const UnsignedInt crc = it->second;

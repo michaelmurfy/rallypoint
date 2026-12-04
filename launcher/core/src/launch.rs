@@ -166,10 +166,14 @@ pub struct SlotSpec {
     pub team: Option<u32>,
     /// Start position 1 to 8 on the map; `None` is random.
     pub start: Option<u32>,
+    /// The game's colour number (`generals::colors`); `None` is random. Only the room's game uses it.
+    #[serde(default)]
+    pub color: Option<u8>,
 }
 
 /// The whole table for `GEN_AUTO_SLOTS`: `player,<general|random>,<team|-1>,<start|0>`, `ai,<difficulty>,<general|random>,<team|-1>,<start|0>`
-/// or `closed`, joined by `;`, you first. Generals must be ones the chosen game offers (`generals`), starts must not repeat.
+/// or `closed`, joined by `;`, you first, with `,<colour>` after the start when a place has one. Generals must be ones the
+/// chosen game offers (`generals`), starts and colours must not repeat.
 pub fn skirmish_slots_env(slots: &[SlotSpec], generals: &[crate::generals::General]) -> Result<String, String> {
     if slots.len() < 2 || slots.len() > 8 {
         return Err("a skirmish has 2 to 8 places".into());
@@ -185,7 +189,7 @@ pub fn skirmish_slots_env(slots: &[SlotSpec], generals: &[crate::generals::Gener
 
 /// `GEN_AUTO_SLOTS` for any table, also the one place a player who joins a LAN game sends (`zh_lobby::Lobby::launch_env`).
 pub fn slots_table(slots: &[SlotSpec], generals: &[crate::generals::General]) -> Result<String, String> {
-    let mut starts = std::collections::HashSet::new();
+    let (mut starts, mut colors) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     let mut parts = vec![];
     for s in slots {
         if s.kind == "closed" {
@@ -207,14 +211,19 @@ pub fn slots_table(slots: &[SlotSpec], generals: &[crate::generals::General]) ->
             Some(n) if (1..=8).contains(&n) && starts.insert(n) => n.to_string(),
             Some(_) => return Err("a start position is 1 to 8 and each can be taken once".into()),
         };
+        let color = match s.color {
+            None => String::new(),
+            Some(c) if c < 16 && colors.insert(c) => format!(",{c}"),
+            Some(_) => return Err("each colour can be taken once".into()),
+        };
         match s.kind.as_str() {
-            "player" => parts.push(format!("player,{faction},{team},{start}")),
+            "player" => parts.push(format!("player,{faction},{team},{start}{color}")),
             "ai" => {
                 let d = s.difficulty.as_deref().unwrap_or("easy");
                 if !["easy", "medium", "brutal"].contains(&d) {
                     return Err("the difficulty is easy, medium or brutal".into());
                 }
-                parts.push(format!("ai,{d},{faction},{team},{start}"));
+                parts.push(format!("ai,{d},{faction},{team},{start}{color}"));
             }
             other => return Err(format!("{other:?} isn't a kind of place")),
         }
@@ -363,7 +372,7 @@ mod tests {
 
     #[test]
     fn a_table_is_cut_to_the_maps_start_positions() {
-        let place = |k: &str| SlotSpec { kind: k.into(), difficulty: None, faction: None, team: None, start: None };
+        let place = |k: &str| SlotSpec { kind: k.into(), difficulty: None, faction: None, team: None, start: None, color: None };
         let table = || vec![place("player"), place("ai"), place("ai"), place("ai"), place("ai"), place("ai"), place("ai"), place("closed")];
         let mut t = table();
         fit_table(&mut t, Some(4));
@@ -403,7 +412,7 @@ mod tests {
     fn a_whole_skirmish_table_becomes_one_checked_setting() {
         use crate::generals::General;
         let gens = vec![General { id: "FactionAmerica".into(), name: "USA".into() }, General { id: "FactionChinaTankGeneral".into(), name: "Tank".into() }];
-        let spec = |kind: &str, d: Option<&str>, f: Option<&str>, team: Option<u32>, start: Option<u32>| SlotSpec { kind: kind.into(), difficulty: d.map(String::from), faction: f.map(String::from), team, start };
+        let spec = |kind: &str, d: Option<&str>, f: Option<&str>, team: Option<u32>, start: Option<u32>| SlotSpec { kind: kind.into(), difficulty: d.map(String::from), faction: f.map(String::from), team, start, color: None };
         let table = vec![spec("player", None, Some("FactionAmerica"), Some(0), Some(2)), spec("ai", Some("brutal"), Some("FactionChinaTankGeneral"), Some(1), None), spec("ai", Some("easy"), None, None, Some(4)), spec("closed", None, None, None, None)];
         assert_eq!(skirmish_slots_env(&table, &gens).unwrap(), "player,FactionAmerica,0,2;ai,brutal,FactionChinaTankGeneral,1,0;ai,easy,random,-1,4;closed");
         let bad = |t: Vec<SlotSpec>| skirmish_slots_env(&t, &gens).is_err();
@@ -416,6 +425,10 @@ mod tests {
         assert!(bad(vec![spec("player", None, None, None, None), spec("ai", Some("godlike"), None, None, None)]));
         assert!(bad(vec![spec("player", None, None, None, None), spec("zombie", None, None, None, None), spec("ai", None, None, None, None)]));
         assert!(bad((0..9).map(|i| spec(if i == 0 { "player" } else { "ai" }, None, None, None, None)).collect()), "more than eight places");
+        // a colour follows the start, and each is taken once
+        let tint = |c, s: SlotSpec| SlotSpec { color: Some(c), ..s };
+        assert_eq!(slots_table(&[tint(3, spec("player", None, None, None, None)), tint(0, spec("ai", Some("easy"), None, None, None))], &gens).unwrap(), "player,random,-1,0,3;ai,easy,random,-1,0,0");
+        assert!(slots_table(&[tint(3, spec("player", None, None, None, None)), tint(3, spec("ai", Some("easy"), None, None, None))], &gens).is_err());
     }
 
     #[test]

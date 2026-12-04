@@ -27,6 +27,29 @@ pub struct AiSeat {
     /// 1-based start position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<u32>,
+    /// The game's colour number (`generals::colors`), or unset for random.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
+}
+
+/// A person's own place: their choice alone, shown to everyone so nobody picks a start or colour someone has.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
+}
+
+fn place_ok(p: &Place) -> bool {
+    p.faction.as_ref().is_none_or(|f| f.chars().count() <= 64)
+        && p.team.is_none_or(|t| t <= 3)
+        && p.start.is_none_or(|s| (1..=8).contains(&s))
+        && p.color.is_none_or(|c| c < 16)
 }
 
 /// The room's setup.
@@ -45,6 +68,9 @@ pub struct RoomSettings {
     pub cash: Option<u32>,
     /// Game speed in percent.
     pub speed: u32,
+    /// Limit Superweapons: one of each superweapon per player.
+    #[serde(default)]
+    pub limit_superweapons: bool,
     #[serde(default)]
     pub ai: Vec<AiSeat>,
     /// Who chose the map (the last number of their room address): their game hosts. 0 means the room master.
@@ -67,7 +93,12 @@ fn author(r: &RoomSettings) -> u8 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Msg {
-    Hello { name: String, master: bool },
+    Hello {
+        name: String,
+        master: bool,
+        #[serde(default)]
+        place: Place,
+    },
     State(RoomSettings),
 }
 
@@ -105,13 +136,17 @@ fn settings_ok(r: &RoomSettings) -> bool {
     if r.ai.len() > 7 {
         return false;
     }
-    let mut starts = std::collections::BTreeSet::new();
+    let (mut starts, mut colors) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
     r.ai.iter().all(|a| {
         ["easy", "medium", "brutal"].contains(&a.difficulty.as_str())
             && a.faction.as_ref().is_none_or(|f| f.chars().count() <= 64)
             && a.team.is_none_or(|t| t <= 3)
             && a.start
                 .is_none_or(|s| (1..=8).contains(&s) && starts.insert(s))
+            && a.color.is_none_or(|c| c < 16 && colors.insert(c))
     })
 }
 
@@ -132,9 +167,20 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
         return None;
     }
     match serde_json::from_slice(b).ok()? {
-        Msg::Hello { name, master } => Some(Msg::Hello {
+        Msg::Hello {
+            name,
+            master,
+            place,
+        } => Some(Msg::Hello {
             name: clean_name(&name),
             master,
+            // a place out of range is no choice at all, not a reason to drop the player
+            place: Some(Place {
+                faction: place.faction.as_ref().map(|f| clean(f)),
+                ..place
+            })
+            .filter(place_ok)
+            .unwrap_or_default(),
         }),
         Msg::State(r) => {
             let game = clean(&r.game);
@@ -156,6 +202,7 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
 struct Peer {
     name: String,
     master: bool,
+    place: Place,
     heard_ms: u64,
 }
 
@@ -164,6 +211,7 @@ pub struct PlayerView {
     pub name: String,
     pub host: bool,
     pub me: bool,
+    pub place: Place,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -187,6 +235,8 @@ pub struct Lobby {
     master: Option<bool>,
     peers: BTreeMap<u8, Peer>,
     settings: Option<RoomSettings>,
+    /// This player's own place, as everyone sees it and as Start plays it.
+    place: Place,
 }
 
 impl Lobby {
@@ -263,13 +313,18 @@ impl Lobby {
         }
         let Some(m) = decode(blob) else { return };
         match m {
-            Msg::Hello { name, master } => {
+            Msg::Hello {
+                name,
+                master,
+                place,
+            } => {
                 let p = self.peers.entry(from).or_insert(Peer {
                     name: String::new(),
                     master: false,
+                    place: Place::default(),
                     heard_ms: now_ms,
                 });
-                (p.name, p.master, p.heard_ms) = (name, master, now_ms);
+                (p.name, p.master, p.place, p.heard_ms) = (name, master, place, now_ms);
             }
             Msg::State(r) => {
                 // newer than ours, and not a leap no edit makes (which would leave nobody able to win)
@@ -339,6 +394,7 @@ impl Lobby {
         let mut out = vec![Msg::Hello {
             name: self.name.clone(),
             master: self.master == Some(true),
+            place: self.place.clone(),
         }];
         // the author of a setup who has left can't send it to players who join later: the master takes it over
         if let Some(r) = self.settings.clone() {
@@ -356,14 +412,23 @@ impl Lobby {
         out.iter().filter_map(|m| encode(m).ok()).collect()
     }
 
-    /// The engine's side of Start (patch 0125): the host's game (`host`) creates the LAN game with the room's map, cash and
-    /// computer players and starts it once everyone in the room is in it; the others' games join the host's (`vip` is
-    /// this player's room address, the host's shares its first three numbers). `you` is this player's own general and
-    /// team. Computer players that would take someone's place are left out, from the last.
+    /// This player's general, team, start and colour. Theirs alone, so the lock does not cover it.
+    pub fn set_place(&mut self, p: Place) -> Result<(), String> {
+        if !place_ok(&p) {
+            return Err("That place is out of range".into());
+        }
+        self.place = p;
+        Ok(())
+    }
+
+    /// The engine's side of Start (patches 0125, 0126): the host's game (`host`) creates the LAN game with the room's map,
+    /// cash, superweapon limit and computer players; the others' games join the host's (`vip` is this player's room
+    /// address, the host's shares its first three numbers). Starting is the players': guests Accept, the host presses Start.
+    /// This player's own place is `set_place`'s. Computer players that would take someone's place are left out, from the
+    /// last, and a start or colour a person has chosen is the person's.
     pub fn launch_env(
         &self,
         vip: [u8; 4],
-        you: &crate::launch::SlotSpec,
         generals: &[crate::generals::General],
     ) -> Result<Vec<(String, String)>, String> {
         let r = self
@@ -371,12 +436,18 @@ impl Lobby {
             .as_ref()
             .ok_or("Nobody has chosen a map yet")?;
         let people = 1 + self.peers.len();
+        let p = &self.place;
         let me = crate::launch::SlotSpec {
             kind: "player".into(),
             difficulty: None,
-            start: None,
-            ..you.clone()
+            faction: p.faction.clone(),
+            team: p.team,
+            start: p.start,
+            color: p.color,
         };
+        let places: Vec<&Place> = std::iter::once(p)
+            .chain(self.peers.values().map(|q| &q.place))
+            .collect();
         let var = |k: &str, v: String| (k.to_string(), v);
         if !self.is_host() {
             let [a, b, c, _] = vip;
@@ -403,19 +474,26 @@ impl Lobby {
                     difficulty: Some(a.difficulty.clone()),
                     faction: a.faction.clone(),
                     team: a.team,
-                    start: a.start,
+                    start: a
+                        .start
+                        .filter(|s| !places.iter().any(|q| q.start == Some(*s))),
+                    color: a
+                        .color
+                        .filter(|c| !places.iter().any(|q| q.color == Some(*c))),
                 });
         let table: Vec<_> = std::iter::once(me).chain(ai).collect();
         let mut env = vec![
             var("GEN_AUTO_LAN", "host".into()),
             var("GEN_AUTO_MAP", r.map.clone()),
-            var("GEN_AUTO_LAN_PLAYERS", people.to_string()),
             var(
                 "GEN_AUTO_SLOTS",
                 crate::launch::slots_table(&table, generals)?,
             ),
         ];
         env.extend(r.cash.map(|c| var("GEN_AUTO_CASH", c.to_string())));
+        if r.limit_superweapons {
+            env.push(var("GEN_AUTO_LIMIT_SUPERWEAPONS", "1".into()));
+        }
         Ok(env)
     }
 
@@ -426,11 +504,13 @@ impl Lobby {
             name: self.name.clone(),
             host: host == self.me,
             me: true,
+            place: self.place.clone(),
         })
         .chain(self.peers.iter().map(|(id, p)| PlayerView {
             name: p.name.clone(),
             host: host == *id,
             me: false,
+            place: p.place.clone(),
         }))
         .collect();
         let locker = self.locker();
@@ -460,11 +540,13 @@ mod tests {
             starts: 4,
             cash: Some(10000),
             speed: 100,
+            limit_superweapons: false,
             ai: vec![AiSeat {
                 difficulty: "medium".into(),
                 faction: None,
                 team: None,
                 start: None,
+                color: None,
             }],
             host: 0,
             lock: None,
@@ -495,6 +577,7 @@ mod tests {
             Msg::Hello {
                 name: "Ann".into(),
                 master: true,
+                place: Place::default(),
             },
             Msg::State(settings()),
         ] {
@@ -503,23 +586,35 @@ mod tests {
         assert_eq!(
             String::from_utf8(blob(&Msg::Hello {
                 name: "Ann".into(),
-                master: true
+                master: true,
+                place: Place::default(),
             }))
             .unwrap(),
-            r#"{"t":"hello","name":"Ann","master":true}"#
+            r#"{"t":"hello","name":"Ann","master":true,"place":{}}"#
         );
         assert_eq!(
             decode(b"{\"t\":\"hello\",\"name\":\"[x]=y;\\u0007\",\"master\":false}"),
             Some(Msg::Hello {
                 name: "[x]=y;".into(),
-                master: false
+                master: false,
+                place: Place::default(),
             })
+        );
+        assert_eq!(
+            decode(br#"{"t":"hello","name":"Ann","master":false,"place":{"start":9,"color":1}}"#),
+            Some(Msg::Hello {
+                name: "Ann".into(),
+                master: false,
+                place: Place::default(),
+            }),
+            "a place out of range is no choice, and the player is still here"
         );
         assert_eq!(
             decode(br#"{"t":"hello","name":"0123456789abcdefg","master":false}"#).unwrap(),
             Msg::Hello {
                 name: "0123456789abcdef".into(),
-                master: false
+                master: false,
+                place: Place::default(),
             }
         );
         for bad in [
@@ -685,6 +780,7 @@ mod tests {
             &blob(&Msg::Hello {
                 name: "Ann".into(),
                 master: false,
+                place: Place::default(),
             }),
         );
         assert_eq!(b.host(), 3);
@@ -709,21 +805,15 @@ mod tests {
             id: "FactionUSA".into(),
             name: "USA".into(),
         }];
-        let you = |faction: Option<&str>, team| crate::launch::SlotSpec {
-            kind: "player".into(),
-            difficulty: None,
+        let you = |faction: Option<&str>, team| Place {
             faction: faction.map(String::from),
             team,
-            start: None,
+            ..Place::default()
         };
         let (mut a, mut b) = (Lobby::default(), Lobby::default());
         a.set_self(1, "Ann", Some(true));
         b.set_self(2, "Bob", Some(false));
-        assert!(
-            a.launch_env([10, 77, 0, 1], &you(None, None), &gens)
-                .is_err(),
-            "no map yet"
-        );
+        assert!(a.launch_env([10, 77, 0, 1], &gens).is_err(), "no map yet");
         // a 4-start map with three computer players: two people leave room for two
         let mut r = settings();
         r.ai = vec![
@@ -733,6 +823,7 @@ mod tests {
                 faction: Some("FactionUSA".into()),
                 team: Some(1),
                 start: Some(3),
+                color: Some(2),
             },
             r.ai[0].clone(),
         ];
@@ -743,22 +834,26 @@ mod tests {
         for m in b.outgoing() {
             a.receive(0, 2, &m);
         }
-        let env = |l: &Lobby, y| {
-            l.launch_env([10, 77, 0, l.me], &y, &gens)
+        let env = |l: &mut Lobby, y| {
+            l.set_place(y).unwrap();
+            l.launch_env([10, 77, 0, l.me], &gens)
                 .unwrap()
                 .into_iter()
                 .collect::<BTreeMap<_, _>>()
         };
-        let host = env(&a, you(Some("FactionUSA"), Some(0)));
+        let host = env(&mut a, you(Some("FactionUSA"), Some(0)));
         assert_eq!(host["GEN_AUTO_LAN"], "host");
         assert_eq!(host["GEN_AUTO_MAP"], "Tournament Desert");
-        assert_eq!(host["GEN_AUTO_LAN_PLAYERS"], "2");
+        assert!(
+            !host.contains_key("GEN_AUTO_LIMIT_SUPERWEAPONS"),
+            "superweapons are not limited unless the room says so"
+        );
         assert_eq!(host["GEN_AUTO_CASH"], "10000");
         assert_eq!(
             host["GEN_AUTO_SLOTS"],
-            "player,FactionUSA,0,0;ai,medium,random,-1,0;ai,brutal,FactionUSA,1,3"
+            "player,FactionUSA,0,0;ai,medium,random,-1,0;ai,brutal,FactionUSA,1,3,2"
         );
-        let guest = env(&b, you(None, Some(2)));
+        let guest = env(&mut b, you(None, Some(2)));
         assert_eq!(guest["GEN_AUTO_LAN"], "join");
         assert_eq!(guest["GEN_AUTO_LAN_HOST"], "10.77.0.1");
         assert_eq!(guest["GEN_AUTO_SLOTS"], "player,random,2,0");
@@ -767,8 +862,42 @@ mod tests {
             "the host's game says the map"
         );
         // a general the game doesn't have is refused
+        b.set_place(you(Some("FactionNope"), None)).unwrap();
+        assert!(b.launch_env([10, 77, 0, 2], &gens).is_err());
+        // everyone sees each person's place; a start or colour a person has chosen is theirs, not a computer player's
+        let bob = Place {
+            start: Some(3),
+            color: Some(2),
+            ..Place::default()
+        };
         assert!(b
-            .launch_env([10, 77, 0, 2], &you(Some("FactionNope"), None), &gens)
+            .set_place(Place {
+                color: Some(16),
+                ..bob.clone()
+            })
             .is_err());
+        b.set_place(bob.clone()).unwrap();
+        for m in b.outgoing() {
+            a.receive(0, 2, &m);
+        }
+        assert_eq!(a.view().players[1].place, bob);
+        assert_eq!(
+            env(&mut a, you(None, None))["GEN_AUTO_SLOTS"],
+            "player,random,-1,0;ai,medium,random,-1,0;ai,brutal,FactionUSA,1,0"
+        );
+        assert_eq!(env(&mut b, bob)["GEN_AUTO_SLOTS"], "player,random,-1,3,2");
+        // Limit Superweapons reaches the host's game, and the guests through it
+        let mut r = a.view().settings.unwrap();
+        r.limit_superweapons = true;
+        a.set_settings(r).unwrap();
+        for m in a.outgoing() {
+            b.receive(0, 1, &m);
+        }
+        assert!(b.view().settings.unwrap().limit_superweapons);
+        assert_eq!(
+            env(&mut a, you(None, None))["GEN_AUTO_LIMIT_SUPERWEAPONS"],
+            "1"
+        );
+        assert!(!env(&mut b, you(None, None)).contains_key("GEN_AUTO_LIMIT_SUPERWEAPONS"));
     }
 }

@@ -269,6 +269,67 @@ pub fn generals(base: &Path, layers: &[PathBuf]) -> Vec<General> {
         .collect()
 }
 
+/// A player colour of the game's multiplayer lobby. Its place in the list is the number the game is told.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PlayerColor {
+    /// What the game calls it (`Gold`).
+    pub name: String,
+    pub rgb: [u8; 3],
+}
+
+/// `MultiplayerColor` blocks in file order, with their `RGBColor` and the label of their `TooltipName`.
+pub fn parse_colors(ini: &str) -> Vec<(String, [u8; 3], Option<String>)> {
+    let mut out = vec![];
+    let mut current: Option<(String, Option<[u8; 3]>, Option<String>)> = None;
+    for line in ini.lines() {
+        let l = line.split(';').next().unwrap_or("").trim();
+        if let Some(rest) = l.strip_prefix("MultiplayerColor") {
+            if rest.starts_with(char::is_whitespace) {
+                current = Some((rest.trim().to_string(), None, None));
+                continue;
+            }
+        }
+        if l.eq_ignore_ascii_case("End") {
+            // every block keeps its place, since the place is the colour's number
+            if let Some((name, rgb, label)) = current.take() {
+                out.push((name, rgb.unwrap_or_default(), label));
+            }
+            continue;
+        }
+        if let (Some(c), Some((k, v))) = (current.as_mut(), l.split_once('=')) {
+            let (k, v) = (k.trim(), v.trim());
+            if k.eq_ignore_ascii_case("RGBColor") {
+                // R:255 G:200 B:0
+                let part = |p: &str| v.split_whitespace().find_map(|t| t.strip_prefix(p)?.parse::<u8>().ok());
+                c.1 = part("R:").zip(part("G:")).zip(part("B:")).map(|((r, g), b)| [r, g, b]);
+            } else if k.eq_ignore_ascii_case("TooltipName") {
+                c.2 = Some(v.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The player colours of the game in `base` with the mod folders `layers` laid over it, in the game's order: the
+/// defaults file first, then `Multiplayer.ini`, as the game loads them.
+pub fn colors(base: &Path, layers: &[PathBuf]) -> Vec<PlayerColor> {
+    // shortcut: a `Data\INI\Multiplayer\` folder of more files is not read; no known mod has one.
+    let files = ["data\\ini\\default\\multiplayer.ini", "data\\ini\\multiplayer.ini"];
+    let found: Vec<_> = files.iter().filter_map(|f| find(f, base, layers, MAX_INI)).flat_map(|b| parse_colors(&String::from_utf8_lossy(&b))).collect();
+    if found.is_empty() {
+        return vec![];
+    }
+    let strings = strings(base, layers);
+    found
+        .into_iter()
+        .take(16)
+        .map(|(id, rgb, label)| {
+            let name = label.and_then(|l| strings.get(&l).cloned()).filter(|s| !s.trim().is_empty() && s.chars().count() <= 24).unwrap_or_else(|| id.strip_prefix("Color").filter(|s| !s.is_empty()).unwrap_or(&id).to_string());
+            PlayerColor { name: name.trim().to_string(), rgb }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +413,27 @@ mod tests {
         assert_eq!(generals(&base, &[chaos.clone()])[0].name, "Dr. Thrax");
         assert_eq!(ai_names(&base, &[chaos]), ["Noob Army", "Medium Army", "Turbo Death Army"].map(String::from));
         assert!(parse_str("no end\n\"x").get("no end").is_some_and(|v| v == "x"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn player_colours_in_the_games_order_with_its_names() {
+        let dir = std::env::temp_dir().join(format!("gen-colours-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ini = "MultiplayerSettings\n  StartCountdownTimer = 5\nEnd\n; a comment\nMultiplayerColor ColorGold\n  RGBColor = R:221 G:226 B:13 ; gold\n  RGBNightColor = R:1 G:2 B:3\n  TooltipName = Color:Gold\nEnd\nMultiplayerColor ColorBroken\n  RGBColor = R:300 G:0 B:0\nEnd\nMultiplayerColor ColorSkyBlue\n  RGBColor = R:50 G:215 B:230\nEnd\n";
+        std::fs::write(dir.join("INIZH.big"), big(&[("Data\\INI\\Multiplayer.ini", ini.as_bytes())])).unwrap();
+        std::fs::write(dir.join("EnglishZH.big"), big(&[("Data\\English\\generals.csf", &csf(&[("Color:Gold", "Gold")]))])).unwrap();
+        assert_eq!(
+            colors(&dir, &[]),
+            vec![
+                PlayerColor { name: "Gold".into(), rgb: [221, 226, 13] },
+                PlayerColor { name: "Broken".into(), rgb: [0, 0, 0] },
+                PlayerColor { name: "SkyBlue".into(), rgb: [50, 215, 230] }
+            ],
+            "every colour keeps its number; one without text gets its own name"
+        );
+        assert!(colors(&dir.join("nothing"), &[]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
