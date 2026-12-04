@@ -1034,7 +1034,7 @@ async fn set_control_bar(app: tauri::AppHandle, choice: String, width: u32, heig
 }
 
 #[tauri::command]
-fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, game_dir: PathBuf, mod_folders: Option<Vec<String>>, width: u32, height: u32, fullscreen: bool, skirmish: bool, raised_camera: Option<bool>, skirmish_map: Option<String>, skirmish_ai: Option<u32>, skirmish_difficulty: Option<String>, skirmish_start: Option<u32>, skirmish_speed: Option<u32>, skirmish_cash: Option<u32>, ai_boost: Option<u32>, mut skirmish_slots: Option<Vec<launch::SlotSpec>>) -> Result<(), String> {
+fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::State<ZhLobby>, game_dir: PathBuf, mod_folders: Option<Vec<String>>, width: u32, height: u32, fullscreen: bool, skirmish: bool, raised_camera: Option<bool>, skirmish_map: Option<String>, skirmish_ai: Option<u32>, skirmish_difficulty: Option<String>, skirmish_start: Option<u32>, skirmish_speed: Option<u32>, skirmish_cash: Option<u32>, ai_boost: Option<u32>, mut skirmish_slots: Option<Vec<launch::SlotSpec>>, room_me: Option<launch::SlotSpec>) -> Result<(), String> {
     let base = base(&app)?;
     let data = app.path().data_dir().map_err(|e| e.to_string())?;
     let exe = find_engine(&app, &data)
@@ -1071,6 +1071,16 @@ fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, game_dir: Path
         }
         None => None,
     };
+    // Start on the Multiplayer page: the room's game (`room_me` is this player's general and team), hosted or joined by the engine.
+    let status = relay.0.lock().unwrap().as_ref().map(|a| a.status());
+    let room_env = match (&room_me, status) {
+        (Some(me), Some(Status::Connected(vip))) => {
+            let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
+            zh.0.lock().unwrap().launch_env(vip, me, &generals::generals(&game_dir, &layers))?
+        }
+        (Some(_), _) => return Err("You are not in a room (see the Online tab)".into()),
+        (None, _) => vec![],
+    };
     let skirmish_env = launch::skirmish_env(skirmish_map.as_deref(), skirmish_ai, skirmish_difficulty.as_deref(), skirmish_start, skirmish_speed, skirmish_cash, |name| maps_dir(&app).map(|d| d.join(name).is_dir()).unwrap_or(false) || official_dirs(&app, &game_dir, mod_folders.clone()).is_ok_and(|d| maporg::is_official(&d, name)))?;
     let opts = launch::LaunchOptions {
         log: engine_log(&app).ok(),
@@ -1101,6 +1111,7 @@ fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, game_dir: Path
             if !skirmish && relay_cfg_on {
                 env.extend(launch::ai_boost_env(room_ai.unwrap_or(0).into()));
             }
+            env.extend(room_env);
             env.push(graphics::camera_env(Config::load(&config_path(&app)?).camera()));
             {
                 let c = Config::load(&config_path(&app)?);
@@ -1352,7 +1363,7 @@ fn zh_lobby_poll(app: tauri::AppHandle, relay: tauri::State<Relay>, lobby: tauri
     Some(l.view())
 }
 
-/// The host picks the map (from its own maps) and the options; the start positions come from the file, not the page.
+/// A player picks the map (from their own maps) and the options; the start positions come from the file, not the page.
 #[tauri::command]
 fn zh_lobby_room(
     app: tauri::AppHandle,
@@ -1397,8 +1408,14 @@ fn zh_lobby_room(
     if !(2..=8).contains(&starts) {
         return Err(format!("{map:?} is for {starts} players, which isn't a multiplayer map"));
     }
-    let settings = zh_lobby::RoomSettings { map, official, game, starts, cash, speed, ai, rev: 0 };
+    let settings = zh_lobby::RoomSettings { map, official, game, starts, cash, speed, ai, host: 0, lock: None, rev: 0 };
     lobby.0.lock().unwrap().set_settings(settings)
+}
+
+/// Lock the room's setup to this player, or let everyone change it again.
+#[tauri::command]
+fn zh_lobby_lock(lobby: tauri::State<ZhLobby>, locked: bool) -> Result<(), String> {
+    lobby.0.lock().unwrap().set_lock(locked)
 }
 
 // ---- Red Alert 2 -----------------------------------------------------------------------------------
@@ -1762,7 +1779,7 @@ fn main() {
             map_share_view, map_share_send, map_share_reply, map_share_cancel, map_share_dismiss, map_share_auto_accept,
             relay_connect, relay_disconnect, room_password_save, room_passwords_saved, relay_connection, relay_forget_key, relay_status, relay_diagnostics, relay_set_ai, relay_set_ai_lock,
             mods_list, mods_get, mods_poll, downloads_dir, mods_cancel_watch, mods_install, mods_remove, open_mods_folder, game_art, open_homepage, open_download_page, icons_install, set_control_bar,
-            launch_game, launch_editor, zh_lobby_poll, zh_lobby_room,
+            launch_game, launch_editor, zh_lobby_poll, zh_lobby_room, zh_lobby_lock,
             set_game, ra2_detect, ra2_country_flags, ra2_game_art, ra2_check_dir, ra2_set_settings, ra2_set_gfx, ra2_maps, ra2_map_view, ra2_open_maps_folder, ra2_community_packs, ra2_install_community_packs, ra2_launch, ra2_lobby_poll, ra2_lobby_seat, ra2_lobby_room, ra2_lobby_start
         ])
         .run(tauri::generate_context!())

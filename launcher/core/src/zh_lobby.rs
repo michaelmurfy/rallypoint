@@ -1,8 +1,10 @@
 //! The launcher's own Zero Hour lobby, carried as small JSON blobs between the players of a relay room
-//! (`Agent::send_lobby` / `take_lobby`). Every player says `hello` about once a second; the host (the room master)
-//! also sends the room's `state`. Everything received comes from other players, so it is size-capped, parsed
-//! strictly and range-checked, and only the host is heard on the room's settings. There is no ready or start in
-//! v1: humans place themselves in the LAN lobby of the game itself.
+//! (`Agent::send_lobby` / `take_lobby`). Every player says `hello` about once a second. Anyone in the room can change
+//! the setup (`state`): the newest change wins (`RoomSettings::rev`) and its author sends it again every second, so
+//! late joiners get it; when the author leaves, the room master takes it over. A player can lock the setup to
+//! themselves. Everything received comes from other players, so it is size-capped, parsed strictly and range-checked,
+//! and a state is only taken from its own author. Start hands the room's setup to the engine (`launch_env`): the game
+//! of whoever chose the map creates the LAN game (they surely have the map) and the others' games join it.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -27,7 +29,7 @@ pub struct AiSeat {
     pub start: Option<u32>,
 }
 
-/// What the host chose for the room.
+/// The room's setup.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomSettings {
     /// The map folder name, as in `mapview`.
@@ -45,9 +47,21 @@ pub struct RoomSettings {
     pub speed: u32,
     #[serde(default)]
     pub ai: Vec<AiSeat>,
-    /// Changes with every change the host makes; its address is in the top byte, so a new host never reuses one.
+    /// Who chose the map (the last number of their room address): their game hosts. 0 means the room master.
+    #[serde(default)]
+    pub host: u8,
+    /// Who locked the setup: while they are in the room, only they change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<u8>,
+    /// `count << 8 | author`: one more than the last for every change, so the newest wins everywhere (on a tie, the
+    /// higher address), and the low byte says who made it.
     #[serde(default)]
     pub rev: u32,
+}
+
+/// Who made this version of the setup.
+fn author(r: &RoomSettings) -> u8 {
+    r.rev as u8
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,7 +168,13 @@ pub struct PlayerView {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LobbyView {
+    /// This player's game hosts the room's game.
     pub am_host: bool,
+    /// This player may change the setup (nobody else has locked it).
+    pub can_edit: bool,
+    /// The name of whoever locked the setup, while they are here.
+    pub locked_by: Option<String>,
+    pub lock_mine: bool,
     pub settings: Option<RoomSettings>,
     pub players: Vec<PlayerView>,
 }
@@ -166,10 +186,7 @@ pub struct Lobby {
     /// What the relay said about this player (`None`: an older server, so the lowest address hosts).
     master: Option<bool>,
     peers: BTreeMap<u8, Peer>,
-    /// The settings and who sent them (this player when hosting).
-    settings: Option<(u8, RoomSettings)>,
-    /// The host's count of its own changes, for `RoomSettings::rev`.
-    changes: u32,
+    settings: Option<RoomSettings>,
 }
 
 impl Lobby {
@@ -184,7 +201,21 @@ impl Lobby {
         self.master = master;
     }
 
-    pub fn host(&self) -> u8 {
+    fn present(&self, id: u8) -> bool {
+        id == self.me || self.peers.contains_key(&id)
+    }
+
+    fn name_of(&self, id: u8) -> String {
+        if id == self.me {
+            return self.name.clone();
+        }
+        self.peers
+            .get(&id)
+            .map_or_else(String::new, |p| p.name.clone())
+    }
+
+    /// The room master, or without one (an older relay) the lowest address.
+    fn master(&self) -> u8 {
         if self.master == Some(true) {
             return self.me;
         }
@@ -197,6 +228,29 @@ impl Lobby {
             .chain([self.me])
             .min()
             .unwrap_or(self.me)
+    }
+
+    /// Whose game hosts the room's game: whoever chose the map, while they are here, else the room master.
+    pub fn host(&self) -> u8 {
+        match &self.settings {
+            Some(r) if r.host != 0 && self.present(r.host) => r.host,
+            _ => self.master(),
+        }
+    }
+
+    /// Who holds the lock, while they are here.
+    fn locker(&self) -> Option<u8> {
+        self.settings
+            .as_ref()
+            .and_then(|r| r.lock)
+            .filter(|l| self.present(*l))
+    }
+
+    fn locked_out(&self) -> Result<(), String> {
+        match self.locker() {
+            Some(l) if l != self.me => Err(format!("{} has locked the game", self.name_of(l))),
+            _ => Ok(()),
+        }
     }
 
     pub fn is_host(&self) -> bool {
@@ -217,10 +271,17 @@ impl Lobby {
                 });
                 (p.name, p.master, p.heard_ms) = (name, master, now_ms);
             }
-            Msg::State(r) if from == self.host() => {
-                self.settings = Some((from, r));
+            Msg::State(r) => {
+                // newer than ours, and not a leap no edit makes (which would leave nobody able to win)
+                let newer = self
+                    .settings
+                    .as_ref()
+                    .is_none_or(|c| r.rev > c.rev && r.rev >> 8 <= (c.rev >> 8) + 64);
+                let allowed = self.locker().is_none_or(|l| l == from);
+                if author(&r) == from && r.lock.is_none_or(|l| l == from) && newer && allowed {
+                    self.settings = Some(r);
+                }
             }
-            _ => {}
         }
     }
 
@@ -229,37 +290,48 @@ impl Lobby {
             .retain(|_, p| now_ms.saturating_sub(p.heard_ms) < PEER_TIMEOUT_MS);
     }
 
-    /// The host changed something.
-    fn bump(&mut self) {
-        let me = self.me;
-        if let Some((_, r)) = self.settings.as_mut().filter(|(from, _)| *from == me) {
-            self.changes = self.changes.wrapping_add(1) & 0xFF_FFFF;
-            r.rev = (me as u32) << 24 | self.changes;
-        }
+    /// A change by this player: the next revision, signed with its address.
+    fn change(&mut self, r: RoomSettings) {
+        let count = self.settings.as_ref().map_or(0, |c| c.rev >> 8) + 1;
+        self.settings = Some(RoomSettings {
+            rev: (count & 0xFF_FFFF) << 8 | self.me as u32,
+            ..r
+        });
     }
 
-    /// The host's choice of map and options (the starts come from the host's own copy of the map file).
+    /// This player's choice of map and options (the starts come from its own copy of the map file). Choosing the map
+    /// makes this player's game the host; the lock stays only if it is this player's.
     pub fn set_settings(&mut self, r: RoomSettings) -> Result<(), String> {
-        if !self.is_host() {
-            return Err("Only the host chooses the map and options".into());
+        self.locked_out()?;
+        let cur = self.settings.clone();
+        let host = match &cur {
+            Some(c) if c.map == r.map && c.official == r.official => c.host,
+            _ => self.me,
+        };
+        let lock = cur.as_ref().and_then(|c| c.lock).filter(|l| *l == self.me);
+        let r = RoomSettings { host, lock, ..r };
+        decode(&encode(&Msg::State(r.clone()))?).ok_or("Those settings are out of range")?;
+        if cur.is_some_and(|c| {
+            RoomSettings {
+                rev: c.rev,
+                ..r.clone()
+            } == c
+        }) {
+            return Ok(());
         }
-        let b = encode(&Msg::State(r.clone()))?;
-        decode(&b).ok_or("Those settings are out of range")?;
-        let cur = self.current_settings();
-        let rev = cur.map_or(0, |c| c.rev);
-        let same = cur.is_some_and(|c| RoomSettings { rev, ..r.clone() } == *c);
-        self.settings = Some((self.me, RoomSettings { rev, ..r }));
-        if !same {
-            self.bump();
-        }
+        self.change(r);
         Ok(())
     }
 
-    fn current_settings(&self) -> Option<&RoomSettings> {
-        self.settings
-            .as_ref()
-            .filter(|(from, _)| *from == self.host())
-            .map(|(_, r)| r)
+    /// Lock the setup to this player, or let everyone change it again.
+    pub fn set_lock(&mut self, on: bool) -> Result<(), String> {
+        self.locked_out()?;
+        let cur = self.settings.clone().ok_or("Choose a map first")?;
+        let lock = on.then_some(self.me);
+        if cur.lock != lock {
+            self.change(RoomSettings { lock, ..cur });
+        }
+        Ok(())
     }
 
     /// What to send this time round.
@@ -268,10 +340,83 @@ impl Lobby {
             name: self.name.clone(),
             master: self.master == Some(true),
         }];
-        if self.is_host() {
-            out.extend(self.current_settings().cloned().map(Msg::State));
+        // the author of a setup who has left can't send it to players who join later: the master takes it over
+        if let Some(r) = self.settings.clone() {
+            if !self.present(author(&r)) && self.master() == self.me {
+                let lock = r.lock.filter(|l| *l == self.me);
+                self.change(RoomSettings { lock, ..r });
+            }
         }
+        out.extend(
+            self.settings
+                .clone()
+                .filter(|r| author(r) == self.me)
+                .map(Msg::State),
+        );
         out.iter().filter_map(|m| encode(m).ok()).collect()
+    }
+
+    /// The engine's side of Start (patch 0125): the host's game (`host`) creates the LAN game with the room's map, cash and
+    /// computer players and starts it once everyone in the room is in it; the others' games join the host's (`vip` is
+    /// this player's room address, the host's shares its first three numbers). `you` is this player's own general and
+    /// team. Computer players that would take someone's place are left out, from the last.
+    pub fn launch_env(
+        &self,
+        vip: [u8; 4],
+        you: &crate::launch::SlotSpec,
+        generals: &[crate::generals::General],
+    ) -> Result<Vec<(String, String)>, String> {
+        let r = self
+            .settings
+            .as_ref()
+            .ok_or("Nobody has chosen a map yet")?;
+        let people = 1 + self.peers.len();
+        let me = crate::launch::SlotSpec {
+            kind: "player".into(),
+            difficulty: None,
+            start: None,
+            ..you.clone()
+        };
+        let var = |k: &str, v: String| (k.to_string(), v);
+        if !self.is_host() {
+            let [a, b, c, _] = vip;
+            return Ok(vec![
+                var("GEN_AUTO_LAN", "join".into()),
+                var("GEN_AUTO_LAN_HOST", format!("{a}.{b}.{c}.{}", self.host())),
+                var(
+                    "GEN_AUTO_SLOTS",
+                    crate::launch::slots_table(&[me], generals)?,
+                ),
+            ]);
+        }
+        if people > r.starts as usize {
+            return Err(format!(
+                "{people} people are in the room and {} is for {}",
+                r.map, r.starts
+            ));
+        }
+        let ai =
+            r.ai.iter()
+                .take(r.starts as usize - people)
+                .map(|a| crate::launch::SlotSpec {
+                    kind: "ai".into(),
+                    difficulty: Some(a.difficulty.clone()),
+                    faction: a.faction.clone(),
+                    team: a.team,
+                    start: a.start,
+                });
+        let table: Vec<_> = std::iter::once(me).chain(ai).collect();
+        let mut env = vec![
+            var("GEN_AUTO_LAN", "host".into()),
+            var("GEN_AUTO_MAP", r.map.clone()),
+            var("GEN_AUTO_LAN_PLAYERS", people.to_string()),
+            var(
+                "GEN_AUTO_SLOTS",
+                crate::launch::slots_table(&table, generals)?,
+            ),
+        ];
+        env.extend(r.cash.map(|c| var("GEN_AUTO_CASH", c.to_string())));
+        Ok(env)
     }
 
     pub fn view(&mut self) -> LobbyView {
@@ -288,9 +433,13 @@ impl Lobby {
             me: false,
         }))
         .collect();
+        let locker = self.locker();
         LobbyView {
             am_host: host == self.me,
-            settings: self.current_settings().cloned(),
+            can_edit: locker.is_none_or(|l| l == self.me),
+            locked_by: locker.map(|l| self.name_of(l)),
+            lock_mine: locker == Some(self.me),
+            settings: self.settings.clone(),
             players,
         }
     }
@@ -317,8 +466,27 @@ mod tests {
                 team: None,
                 start: None,
             }],
+            host: 0,
+            lock: None,
             rev: 0,
         }
+    }
+    /// Everyone tells everyone else what they have to say, `n` times.
+    fn talk(ls: &mut [&mut Lobby], n: usize) {
+        for _ in 0..n {
+            let said: Vec<(u8, Vec<Vec<u8>>)> =
+                ls.iter_mut().map(|l| (l.me, l.outgoing())).collect();
+            for l in ls.iter_mut() {
+                for (from, blobs) in &said {
+                    for b in blobs {
+                        l.receive(0, *from, b);
+                    }
+                }
+            }
+        }
+    }
+    fn map_of(l: &mut Lobby) -> String {
+        l.view().settings.map(|r| r.map).unwrap_or_default()
     }
 
     #[test]
@@ -399,40 +567,111 @@ mod tests {
     }
 
     #[test]
-    fn the_master_hosts_and_only_the_host_sets_the_room() {
-        let (mut a, mut b) = (Lobby::default(), Lobby::default());
+    fn anyone_changes_the_room_until_someone_locks_it() {
+        let (mut a, mut b, mut c) = (Lobby::default(), Lobby::default(), Lobby::default());
         a.set_self(1, "Ann", Some(true));
         b.set_self(2, "Bob", Some(false));
-        a.set_settings(settings()).unwrap();
-        for m in a.outgoing() {
-            b.receive(0, 1, &m);
-        }
-        for m in b.outgoing() {
-            a.receive(0, 2, &m);
-        }
-        assert_eq!(
-            (b.host(), b.view().settings.unwrap().map.as_str()),
-            (1, "Tournament Desert")
-        );
-        assert!(
-            b.set_settings(settings()).is_err(),
-            "only the host sets the room"
-        );
-        // a forged state from a non-host is ignored
-        let mut other = settings();
-        other.map = "Forged".into();
-        a.receive(0, 2, &blob(&Msg::State(other)));
-        assert_eq!(a.view().settings.unwrap().map, "Tournament Desert");
-        // sending the same settings again changes nothing
-        let rev = a.view().settings.unwrap().rev;
-        a.set_settings(settings()).unwrap();
-        assert_eq!(a.view().settings.unwrap().rev, rev);
-        a.set_settings(RoomSettings {
+        c.set_self(3, "Cy", Some(false));
+        b.set_settings(settings()).unwrap();
+        talk(&mut [&mut a, &mut b, &mut c], 2);
+        assert_eq!(map_of(&mut a), "Tournament Desert");
+        assert_eq!((a.host(), c.host()), (2, 2), "whoever chose the map hosts");
+        // another player's change wins and keeps the host, as long as the map stays
+        c.set_settings(RoomSettings {
             cash: Some(20000),
             ..settings()
         })
         .unwrap();
-        assert_ne!(a.view().settings.unwrap().rev, rev);
+        talk(&mut [&mut a, &mut b, &mut c], 2);
+        assert_eq!(
+            (b.view().settings.unwrap().cash, a.host()),
+            (Some(20000), 2)
+        );
+        // sending the same settings again changes nothing
+        let rev = a.view().settings.unwrap().rev;
+        c.set_settings(RoomSettings {
+            cash: Some(20000),
+            ..settings()
+        })
+        .unwrap();
+        assert_eq!(c.view().settings.unwrap().rev, rev);
+        // Ann locks it: only she changes it now, and a state forged in her name or with her lock is ignored
+        a.set_lock(true).unwrap();
+        talk(&mut [&mut a, &mut b, &mut c], 2);
+        let v = b.view();
+        assert!(!v.can_edit && !v.lock_mine && v.locked_by.as_deref() == Some("Ann"));
+        assert!(a.view().lock_mine && a.view().can_edit);
+        assert_eq!(
+            b.set_settings(settings()).unwrap_err(),
+            "Ann has locked the game"
+        );
+        assert!(b.set_lock(false).is_err());
+        let mut forged = b.view().settings.unwrap();
+        forged.map = "Forged".into();
+        forged.rev += 1 << 8;
+        a.receive(0, 2, &blob(&Msg::State(forged.clone())));
+        forged.rev = (forged.rev & !0xFF) | 2;
+        forged.lock = None;
+        c.receive(0, 2, &blob(&Msg::State(forged)));
+        assert_eq!(
+            (map_of(&mut a), map_of(&mut c)),
+            ("Tournament Desert".into(), "Tournament Desert".into())
+        );
+        // a choice of map by Ann makes her the host; unlocked, anyone can change it again
+        a.set_settings(RoomSettings {
+            map: "Flash Fire".into(),
+            ..settings()
+        })
+        .unwrap();
+        a.set_lock(false).unwrap();
+        talk(&mut [&mut a, &mut b, &mut c], 2);
+        assert_eq!((c.host(), map_of(&mut c)), (1, "Flash Fire".into()));
+        assert!(b.view().can_edit);
+        // a lock whose holder left is no lock
+        a.set_lock(true).unwrap();
+        talk(&mut [&mut a, &mut b, &mut c], 1);
+        b.prune(PEER_TIMEOUT_MS + 1);
+        assert!(b.view().can_edit && b.view().locked_by.is_none());
+    }
+
+    #[test]
+    fn simultaneous_changes_settle_on_one_and_the_setup_outlives_its_author() {
+        let (mut a, mut b, mut c) = (Lobby::default(), Lobby::default(), Lobby::default());
+        a.set_self(1, "Ann", Some(true));
+        b.set_self(2, "Bob", Some(false));
+        c.set_self(3, "Cy", Some(false));
+        a.set_settings(settings()).unwrap();
+        talk(&mut [&mut a, &mut b, &mut c], 2);
+        b.set_settings(RoomSettings {
+            cash: Some(5000),
+            ..settings()
+        })
+        .unwrap();
+        c.set_settings(RoomSettings {
+            cash: Some(50000),
+            ..settings()
+        })
+        .unwrap();
+        talk(&mut [&mut a, &mut b, &mut c], 2);
+        let cash = |l: &mut Lobby| l.view().settings.unwrap().cash;
+        assert_eq!(
+            (cash(&mut a), cash(&mut b), cash(&mut c)),
+            (Some(50000), Some(50000), Some(50000)),
+            "the higher address wins a tie"
+        );
+        // Cy, its author, leaves: Ann (the master) takes it over, so Dee, who comes later, still gets it
+        let mut d = Lobby::default();
+        d.set_self(4, "Dee", Some(false));
+        a.prune(PEER_TIMEOUT_MS + 1);
+        talk(&mut [&mut a, &mut b, &mut d], 2);
+        assert_eq!(author(&a.view().settings.unwrap()), 1);
+        assert_eq!(cash(&mut d), Some(50000));
+        // a leap far ahead of any edit is ignored
+        let mut leap = a.view().settings.unwrap();
+        leap.rev = 0xFFFF_FF00 | 2;
+        leap.cash = Some(1000);
+        d.receive(0, 2, &blob(&Msg::State(leap)));
+        assert_eq!(cash(&mut d), Some(50000));
     }
 
     #[test]
@@ -465,16 +704,71 @@ mod tests {
     }
 
     #[test]
-    fn a_new_host_never_reuses_the_old_hosts_revision() {
-        let mut a = Lobby::default();
+    fn start_hosts_or_joins_the_rooms_game() {
+        let gens = [crate::generals::General {
+            id: "FactionUSA".into(),
+            name: "USA".into(),
+        }];
+        let you = |faction: Option<&str>, team| crate::launch::SlotSpec {
+            kind: "player".into(),
+            difficulty: None,
+            faction: faction.map(String::from),
+            team,
+            start: None,
+        };
+        let (mut a, mut b) = (Lobby::default(), Lobby::default());
         a.set_self(1, "Ann", Some(true));
-        a.set_settings(settings()).unwrap();
-        let mut c = Lobby::default();
-        c.set_self(3, "Cy", Some(true));
-        c.set_settings(settings()).unwrap();
-        assert_ne!(
-            a.view().settings.unwrap().rev,
-            c.view().settings.unwrap().rev
+        b.set_self(2, "Bob", Some(false));
+        assert!(
+            a.launch_env([10, 77, 0, 1], &you(None, None), &gens)
+                .is_err(),
+            "no map yet"
         );
+        // a 4-start map with three computer players: two people leave room for two
+        let mut r = settings();
+        r.ai = vec![
+            r.ai[0].clone(),
+            AiSeat {
+                difficulty: "brutal".into(),
+                faction: Some("FactionUSA".into()),
+                team: Some(1),
+                start: Some(3),
+            },
+            r.ai[0].clone(),
+        ];
+        a.set_settings(r).unwrap();
+        for m in a.outgoing() {
+            b.receive(0, 1, &m);
+        }
+        for m in b.outgoing() {
+            a.receive(0, 2, &m);
+        }
+        let env = |l: &Lobby, y| {
+            l.launch_env([10, 77, 0, l.me], &y, &gens)
+                .unwrap()
+                .into_iter()
+                .collect::<BTreeMap<_, _>>()
+        };
+        let host = env(&a, you(Some("FactionUSA"), Some(0)));
+        assert_eq!(host["GEN_AUTO_LAN"], "host");
+        assert_eq!(host["GEN_AUTO_MAP"], "Tournament Desert");
+        assert_eq!(host["GEN_AUTO_LAN_PLAYERS"], "2");
+        assert_eq!(host["GEN_AUTO_CASH"], "10000");
+        assert_eq!(
+            host["GEN_AUTO_SLOTS"],
+            "player,FactionUSA,0,0;ai,medium,random,-1,0;ai,brutal,FactionUSA,1,3"
+        );
+        let guest = env(&b, you(None, Some(2)));
+        assert_eq!(guest["GEN_AUTO_LAN"], "join");
+        assert_eq!(guest["GEN_AUTO_LAN_HOST"], "10.77.0.1");
+        assert_eq!(guest["GEN_AUTO_SLOTS"], "player,random,2,0");
+        assert!(
+            !guest.contains_key("GEN_AUTO_MAP"),
+            "the host's game says the map"
+        );
+        // a general the game doesn't have is refused
+        assert!(b
+            .launch_env([10, 77, 0, 2], &you(Some("FactionNope"), None), &gens)
+            .is_err());
     }
 }
