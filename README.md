@@ -144,9 +144,12 @@ The **Maps** tab has two parts.
 You need a Rallypoint server for this. If a friend runs one, ask them for its address. If nobody does, [set one up](#run-a-server); it's quicker than it sounds.
 
 1. Open the **Online** tab and enter the server, a room name and a room password.
-2. Press **Connect** (or Enter), then use the game's LAN lobby. Everyone in the same room with the same password ends up in the same game.
+2. Press **Connect** (or Enter), then **Set up the game**. Everyone in the room sees the same setup: the map, the game or mod, starting cash, the superweapon limit and any computer players. Each player picks their own general, team, start and colour (or clicks a free start on the map).
+3. Press **Host the game** or **Join the game**. The game opens its LAN lobby with all of that filled in: everyone accepts, then the host presses Start.
 
-- **Save server** keeps the server and room. Tick *Remember the password* to keep that too (stored in Rallypoint's settings file, readable only by you, never shown again).
+- **Saved rooms:** a room you get into is kept on the Online tab, so next time it's one click. Tick *Remember the password* to keep the password too (stored in Rallypoint's settings file, readable only by you, never shown again).
+- **Lock the setup** (bottom of the setup) stops the others changing it until you switch it off or leave.
+- **While a game is running,** the setup is locked for everyone. It opens again when the game ends.
 - **Your name** in the lobby is set on the same tab (default: your computer's name).
 - **If it can't connect,** the page says what it tried and what to check: address, port, firewall (UDP), room password, full room.
 - **While connected,** the bottom-left corner shows ping, players in your room and packet loss, and the Online tab graphs them with the server's load.

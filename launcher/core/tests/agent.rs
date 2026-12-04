@@ -124,9 +124,8 @@ fn handshake_and_relay_between_two_clients() {
     };
     assert!(matches!(wait(&b, |s| matches!(s, Status::Connected(_))), Status::Connected(_)));
 
-    // Each client has a lobby socket (8086) and a game socket (8088).
-    let (a_lobby, a_game) = (engine_socket(&a, 8086), engine_socket(&a, 8088));
-    let (b_lobby, b_game) = (engine_socket(&b, 8086), engine_socket(&b, 8088));
+    // Each client has a lobby socket (8086) and, once the host presses Start, a game socket (8088).
+    let (a_lobby, b_lobby) = (engine_socket(&a, 8086), engine_socket(&b, 8086));
     std::thread::sleep(Duration::from_millis(200)); // let Bind packets land
 
     let mut buf = [0u8; 2048];
@@ -134,6 +133,11 @@ fn handshake_and_relay_between_two_clients() {
     a_lobby.send_to(&Packet::Bcast { vip: [0; 4], src_port: 8086, dst_port: 8086, payload: game_packet(b"hi") }.encode(), a.local).unwrap();
     let n = b_lobby.recv(&mut buf).unwrap();
     assert_eq!(Packet::decode(&buf[..n]), Some(Packet::Bcast { vip: va, src_port: 8086, dst_port: 8086, payload: game_packet(b"hi") }));
+    assert!(!a.in_game() && !b.in_game(), "the game's lobby is not a match");
+
+    let (a_game, b_game) = (engine_socket(&a, 8088), engine_socket(&b, 8088));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(a.in_game() && b.in_game(), "the game port opens when the match starts");
 
     // B's game packet addressed to A's vip reaches A's game socket, not its lobby socket.
     b_game.send_to(&Packet::Data { vip: va, src_port: 8088, dst_port: 8088, payload: game_packet(b"cmd") }.encode(), b.local).unwrap();

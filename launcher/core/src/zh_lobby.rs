@@ -98,6 +98,9 @@ pub enum Msg {
         master: bool,
         #[serde(default)]
         place: Place,
+        /// This player's game is in a match (`Agent::in_game`): the room's setup waits until it ends.
+        #[serde(default)]
+        playing: bool,
     },
     State(RoomSettings),
 }
@@ -171,6 +174,7 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
             name,
             master,
             place,
+            playing,
         } => Some(Msg::Hello {
             name: clean_name(&name),
             master,
@@ -181,6 +185,7 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
             })
             .filter(place_ok)
             .unwrap_or_default(),
+            playing,
         }),
         Msg::State(r) => {
             let game = clean(&r.game);
@@ -203,6 +208,7 @@ struct Peer {
     name: String,
     master: bool,
     place: Place,
+    playing: bool,
     heard_ms: u64,
 }
 
@@ -212,13 +218,15 @@ pub struct PlayerView {
     pub host: bool,
     pub me: bool,
     pub place: Place,
+    /// In a match right now.
+    pub playing: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LobbyView {
     /// This player's game hosts the room's game.
     pub am_host: bool,
-    /// This player may change the setup (nobody else has locked it).
+    /// This player may change the setup: no game is running and nobody else has locked it.
     pub can_edit: bool,
     /// The name of whoever locked the setup, while they are here.
     pub locked_by: Option<String>,
@@ -237,6 +245,8 @@ pub struct Lobby {
     settings: Option<RoomSettings>,
     /// This player's own place, as everyone sees it and as Start plays it.
     place: Place,
+    /// This player's game is in a match (`set_playing`).
+    playing: bool,
 }
 
 impl Lobby {
@@ -249,6 +259,16 @@ impl Lobby {
         }
         self.name = clean_name(name);
         self.master = master;
+    }
+
+    /// Whether this player's game is in a match, from the agent (`Agent::in_game`).
+    pub fn set_playing(&mut self, on: bool) {
+        self.playing = on;
+    }
+
+    /// Someone here is in a match: the setup it was started with stays as it is until the match ends (or they leave).
+    fn match_running(&self) -> bool {
+        self.playing || self.peers.values().any(|p| p.playing)
     }
 
     fn present(&self, id: u8) -> bool {
@@ -297,6 +317,9 @@ impl Lobby {
     }
 
     fn locked_out(&self) -> Result<(), String> {
+        if self.match_running() {
+            return Err("A game is running: the setup opens again when it ends".into());
+        }
         match self.locker() {
             Some(l) if l != self.me => Err(format!("{} has locked the game", self.name_of(l))),
             _ => Ok(()),
@@ -317,14 +340,17 @@ impl Lobby {
                 name,
                 master,
                 place,
+                playing,
             } => {
                 let p = self.peers.entry(from).or_insert(Peer {
                     name: String::new(),
                     master: false,
                     place: Place::default(),
+                    playing: false,
                     heard_ms: now_ms,
                 });
-                (p.name, p.master, p.place, p.heard_ms) = (name, master, place, now_ms);
+                (p.name, p.master, p.place, p.playing, p.heard_ms) =
+                    (name, master, place, playing, now_ms);
             }
             Msg::State(r) => {
                 // newer than ours, and not a leap no edit makes (which would leave nobody able to win)
@@ -395,6 +421,7 @@ impl Lobby {
             name: self.name.clone(),
             master: self.master == Some(true),
             place: self.place.clone(),
+            playing: self.playing,
         }];
         // the author of a setup who has left can't send it to players who join later: the master takes it over
         if let Some(r) = self.settings.clone() {
@@ -505,18 +532,20 @@ impl Lobby {
             host: host == self.me,
             me: true,
             place: self.place.clone(),
+            playing: self.playing,
         })
         .chain(self.peers.iter().map(|(id, p)| PlayerView {
             name: p.name.clone(),
             host: host == *id,
             me: false,
             place: p.place.clone(),
+            playing: p.playing,
         }))
         .collect();
         let locker = self.locker();
         LobbyView {
             am_host: host == self.me,
-            can_edit: locker.is_none_or(|l| l == self.me),
+            can_edit: !self.match_running() && locker.is_none_or(|l| l == self.me),
             locked_by: locker.map(|l| self.name_of(l)),
             lock_mine: locker == Some(self.me),
             settings: self.settings.clone(),
@@ -578,6 +607,7 @@ mod tests {
                 name: "Ann".into(),
                 master: true,
                 place: Place::default(),
+                playing: false,
             },
             Msg::State(settings()),
         ] {
@@ -588,9 +618,10 @@ mod tests {
                 name: "Ann".into(),
                 master: true,
                 place: Place::default(),
+                playing: false,
             }))
             .unwrap(),
-            r#"{"t":"hello","name":"Ann","master":true,"place":{}}"#
+            r#"{"t":"hello","name":"Ann","master":true,"place":{},"playing":false}"#
         );
         assert_eq!(
             decode(b"{\"t\":\"hello\",\"name\":\"[x]=y;\\u0007\",\"master\":false}"),
@@ -598,6 +629,7 @@ mod tests {
                 name: "[x]=y;".into(),
                 master: false,
                 place: Place::default(),
+                playing: false,
             })
         );
         assert_eq!(
@@ -606,6 +638,7 @@ mod tests {
                 name: "Ann".into(),
                 master: false,
                 place: Place::default(),
+                playing: false,
             }),
             "a place out of range is no choice, and the player is still here"
         );
@@ -615,6 +648,7 @@ mod tests {
                 name: "0123456789abcdef".into(),
                 master: false,
                 place: Place::default(),
+                playing: false,
             }
         );
         for bad in [
@@ -730,6 +764,40 @@ mod tests {
     }
 
     #[test]
+    fn a_running_game_locks_the_setup_until_it_ends() {
+        let (mut a, mut b) = (Lobby::default(), Lobby::default());
+        a.set_self(1, "Ann", Some(true));
+        b.set_self(2, "Bob", Some(false));
+        a.set_settings(settings()).unwrap();
+        talk(&mut [&mut a, &mut b], 2);
+        // Ann's game is in a match: nobody changes the setup, Ann included, and everyone sees who is playing
+        a.set_playing(true);
+        talk(&mut [&mut a, &mut b], 1);
+        let v = b.view();
+        assert!(!v.can_edit && !a.view().can_edit);
+        assert!(v.players.iter().any(|p| p.name == "Ann" && p.playing));
+        let richer = RoomSettings {
+            cash: Some(20000),
+            ..settings()
+        };
+        assert_eq!(
+            b.set_settings(richer.clone()).unwrap_err(),
+            "A game is running: the setup opens again when it ends"
+        );
+        assert!(a.set_settings(richer.clone()).is_err() && b.set_lock(true).is_err());
+        // the match ended: the setup is open again
+        a.set_playing(false);
+        talk(&mut [&mut a, &mut b], 1);
+        assert!(b.view().can_edit);
+        b.set_settings(richer).unwrap();
+        // a player who leaves mid-match does not keep the setup shut
+        a.set_playing(true);
+        talk(&mut [&mut a, &mut b], 1);
+        b.prune(PEER_TIMEOUT_MS + 1);
+        assert!(b.view().can_edit);
+    }
+
+    #[test]
     fn simultaneous_changes_settle_on_one_and_the_setup_outlives_its_author() {
         let (mut a, mut b, mut c) = (Lobby::default(), Lobby::default(), Lobby::default());
         a.set_self(1, "Ann", Some(true));
@@ -781,6 +849,7 @@ mod tests {
                 name: "Ann".into(),
                 master: false,
                 place: Place::default(),
+                playing: false,
             }),
         );
         assert_eq!(b.host(), 3);

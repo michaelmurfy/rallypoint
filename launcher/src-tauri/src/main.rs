@@ -1389,6 +1389,7 @@ fn zh_lobby_poll(app: tauri::AppHandle, relay: tauri::State<Relay>, lobby: tauri
     let agent = guard.as_ref()?;
     let now = lobby.1.elapsed().as_millis() as u64;
     l.set_self(vip[3], &name, agent.diagnostics().and_then(|d| d.room_master));
+    l.set_playing(agent.in_game());
     // Only one game's page polls at a time, so this is the only reader of the lobby channel.
     for (from, blob) in agent.take_lobby() {
         l.receive(now, from, &blob);
