@@ -369,6 +369,21 @@ fn open_sync_logs_folder(app: tauri::AppHandle) -> Result<(), String> {
     open_folder(&d)
 }
 
+/// Show a file in its folder (Finder, Explorer, or the folder on Linux).
+fn reveal_file(zip: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("-R").arg(&zip).spawn();
+    #[cfg(windows)]
+    {
+        // Explorer wants `/select,"path"` as one argument with the quotes inside it: a path with a space, passed the usual
+        // way, is split up and Explorer falls back to the Documents folder.
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", zip.display().to_string().replace('/', "\\"))).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(d) = zip.parent() { let _ = open_folder(d); }
+}
+
 /// Everything the developer needs to look into a crash or a desync, in one zip in the Downloads folder.
 #[tauri::command]
 async fn make_debug_bundle(app: tauri::AppHandle, relay: tauri::State<'_, Relay>, include_replay: bool) -> Result<String, String> {
@@ -391,18 +406,31 @@ async fn make_debug_bundle(app: tauri::AppHandle, relay: tauri::State<'_, Relay>
     };
     let out_dir = mods::downloads_dir().filter(|d| d.is_dir()).unwrap_or_else(|| src.base.clone());
     let zip = tauri::async_runtime::spawn_blocking(move || bundle::create(&src, &out_dir)).await.map_err(|e| e.to_string())??;
-    // Show it in its folder.
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg("-R").arg(&zip).spawn();
-    #[cfg(windows)]
-    {
-        // Explorer wants `/select,"path"` as one argument with the quotes inside it: a path with a space, passed the usual
-        // way, is split up and Explorer falls back to the Documents folder.
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", zip.display().to_string().replace('/', "\\"))).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if let Some(d) = zip.parent() { let _ = open_folder(d); }
+    reveal_file(&zip);
+    Ok(zip.to_string_lossy().into_owned())
+}
+
+/// The Red Alert 2 version of the debug zip: the engine's log of this and the last game, the launch file (no tunnel token),
+/// settings, desync reports and what the relay was doing.
+#[tauri::command]
+async fn make_ra2_debug_bundle(app: tauri::AppHandle, relay: tauri::State<'_, Relay>) -> Result<String, String> {
+    let base = base(&app)?;
+    let cfg = Config::load(&config_path(&app)?);
+    let relay_text = match relay.0.lock().unwrap().as_ref() {
+        Some(a) => format!("{:?}", a.status()),
+        None => "not connected".to_string(),
+    };
+    let src = bundle::Ra2Sources {
+        engine_data: app.path().data_dir().ok().map(|d| d.join("ra2engine").join("RA2")),
+        game_dir: Some(PathBuf::from(&cfg.ra2.game_dir)).filter(|p| p.is_dir()),
+        base,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        extra: vec![("relay".into(), relay_text)],
+        home: std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from),
+    };
+    let out_dir = mods::downloads_dir().filter(|d| d.is_dir()).unwrap_or_else(|| src.base.clone());
+    let zip = tauri::async_runtime::spawn_blocking(move || bundle::create_ra2(&src, &out_dir)).await.map_err(|e| e.to_string())??;
+    reveal_file(&zip);
     Ok(zip.to_string_lossy().into_owned())
 }
 
@@ -1682,7 +1710,9 @@ fn ra2_launch(app: tauri::AppHandle, relay: tauri::State<Relay>, setup: ra2launc
     let file = base(&app)?.join("ra2").join("launch.ini");
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
     std::fs::write(&file, ini).map_err(|e| e.to_string())?;
-    ra2launch::command(&engine, Path::new(&c.ra2.game_dir), &file, &c.ra2).spawn().map_err(|e| format!("{}: {e}", engine.display()))?;
+    let mut cmd = ra2launch::command(&engine, Path::new(&c.ra2.game_dir), &file, &c.ra2);
+    ra2launch::attach_log(&mut cmd, &file.with_file_name("engine.log")); // Settings > Troubleshooting > Debug logs
+    cmd.spawn().map_err(|e| format!("{}: {e}", engine.display()))?;
     Ok(())
 }
 
@@ -1789,7 +1819,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             detect_games, check_game_dir, diagnose, open_game_data_folder, assets_start, assets_status, assets_submit, assets_use_code, assets_cancel, steam_forget_login, reset_rallypoint,
-            get_config, save_config, set_player_name, set_camera_height, set_engine_arch, set_span_monitors, set_renderer, set_effect, set_effect_preset, graphics_apply_high, set_sync_logs, open_sync_logs_folder, make_debug_bundle, sync_compare, save_game_dir, set_setup_done, set_ra2_setup_done, set_check_updates, set_beta_updates, update_skip,
+            get_config, save_config, set_player_name, set_camera_height, set_engine_arch, set_span_monitors, set_renderer, set_effect, set_effect_preset, graphics_apply_high, set_sync_logs, open_sync_logs_folder, make_debug_bundle, make_ra2_debug_bundle, sync_compare, save_game_dir, set_setup_done, set_ra2_setup_done, set_check_updates, set_beta_updates, update_skip,
             update_check, update_install, update_progress, whats_new_take, changelog, open_release_page,
             maps_info, maps_install_pack, maps_status, maps_cancel, maps_install_path, maps_organiser, maps_official, official_map_view, maps_players, skirmish_generals, skirmish_ai_names, multiplayer_colors, map_view, maps_set_enabled, maps_delete, maps_open_pack_page,
             map_share_view, map_share_send, map_share_reply, map_share_cancel, map_share_dismiss, map_share_auto_accept,

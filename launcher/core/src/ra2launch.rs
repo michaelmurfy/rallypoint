@@ -274,6 +274,25 @@ pub fn command(engine: &Path, game_dir: &Path, launch_file: &Path, display: &cra
     c
 }
 
+/// Send the engine's output (its `[net]`, `[mp]` and `[sync]` lines) to `path`, the game before this one going to `path.1`.
+/// The first line says how it was started. Without this a lockstep stall or a desync leaves nothing to read.
+pub fn attach_log(c: &mut std::process::Command, path: &Path) {
+    use std::io::Write;
+    if let Some(d) = path.parent() {
+        if std::fs::create_dir_all(d).is_err() {
+            return;
+        }
+    }
+    let _ = std::fs::rename(path, path.with_extension("log.1"));
+    let Ok(mut f) = std::fs::File::create(path) else { return };
+    let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    let _ = writeln!(f, "[launcher] arguments: {}", args.join(" "));
+    if let Ok(g) = f.try_clone() {
+        c.stdout(g);
+    }
+    c.stderr(f);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,5 +454,21 @@ mod tests {
         assert!(validate(setup(vec![a.clone(), b.clone(), ai()]), 4, true).is_ok());
         assert!(validate(setup(vec![a, ai()]), 4, true).unwrap_err().contains("two people"));
         assert!(validate(setup(vec![human("x"), b]), 4, true).unwrap_err().contains("no tunnel"));
+    }
+
+    #[test]
+    fn the_engine_log_keeps_the_game_before_it() {
+        let d = std::env::temp_dir().join(format!("ra2-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let log = d.join("ra2").join("engine.log");
+        for word in ["first", "second"] {
+            let mut c = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+            c.args(if cfg!(windows) { ["/C", "echo"] } else { ["-c", "echo"] }).arg(word);
+            attach_log(&mut c, &log);
+            assert!(c.status().unwrap().success());
+        }
+        assert!(std::fs::read_to_string(&log).unwrap().contains("[launcher] arguments"));
+        assert!(std::fs::read_to_string(d.join("ra2").join("engine.log.1")).unwrap().contains("first"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
