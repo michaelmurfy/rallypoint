@@ -18,6 +18,7 @@ git apply --check -p1 --directory=engine /tmp/c.diff   # after sh patches/apply.
 | 0038 | `12a9b944b` #3311 | A game slot's IP is cleared on reset |
 | 0039 | `a8464bcff` #3498 | The disconnect chat message is released after sending |
 | 0040 | `5a4187cea` #2708 | The type of incoming game messages is verified |
+| 0127 | `ff6ac21aa` #2857 | Follow-up to 0034, taken 2026-12-04: the checksum check asked whether a *player number* was connected where the network wants a *slot*, so a player numbered 9 or more read past the connection table and crashed the game at its first checksum (macOS 1.1.0-beta.4; the 2026-10-28 Windows crash with a pointer of 7 in `agent.md`) |
 
 ### 2026-11-15 AI survey (same head)
 

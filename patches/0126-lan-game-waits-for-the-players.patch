@@ -1,0 +1,168 @@
+The room's LAN game no longer starts itself, and every place gets its colour and start. Patch 0125 pressed Start for the host as soon as everyone was in and pressed Accept for every guest, again whenever a change took it back, so nobody could say they were not ready and a guest's own Accept could not be taken back. Now GEN_AUTO_LAN=host only creates the game with the room's setup and GEN_AUTO_LAN=join only joins it and asks for its own general, team, colour and start (at most 16 requests, one a second); then the menus are the players': guests press Accept and the host presses Start, as in any LAN game. GEN_AUTO_LAN_PLAYERS is gone. A place of GEN_AUTO_SLOTS may end in a colour number (the game's MultiplayerColor order; none is random): the host gives it to its own place and the computer players, a guest asks for it. GEN_AUTO_LIMIT_SUPERWEAPONS=1 ticks Limit Superweapons in the host's game (anything else clears it, so it is the room's choice and not the host's last game); it reaches the guests in the game options as before. No simulation change.
+
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp
+index 7318e99..62d8af3 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp
+@@ -827,24 +827,23 @@ void DeinitLanGameGadgets()
+ 
+ //-------------------------------------------------------------------------------------------------
+ // Rallypoint: the room's LAN game, set up on the launcher's Multiplayer page, without the menus.
+-//   GEN_AUTO_LAN=host  creates the game with the room's setup (GEN_AUTO_MAP, a map folder; GEN_AUTO_CASH; GEN_AUTO_SLOTS,
+-//                      your place then the computer players, as for a skirmish) and starts it once GEN_AUTO_LAN_PLAYERS
+-//                      people, the host included, are in and have accepted.
+-//   GEN_AUTO_LAN=join  joins the game GEN_AUTO_LAN_HOST (the host's room address) announces, asks for its own general and
+-//                      team (the player place of GEN_AUTO_SLOTS) and accepts, again whenever a change takes that back.
+-// Only once: after the game starts, a create or join fails or the player leaves the game, the menus are the player's.
++//   GEN_AUTO_LAN=host  creates the game with the room's setup (GEN_AUTO_MAP, a map folder; GEN_AUTO_CASH;
++//                      GEN_AUTO_LIMIT_SUPERWEAPONS=1; GEN_AUTO_SLOTS, your place then the computer players, as for a skirmish).
++//   GEN_AUTO_LAN=join  joins the game GEN_AUTO_LAN_HOST (the host's room address) announces and asks for its own general,
++//                      team, colour and start (the player place of GEN_AUTO_SLOTS).
++// Readiness is the players': guests press Accept and the host presses Start, as in any LAN game. Only once: once the game
++// is set up or the place asked for, a create or join fails or the player leaves the game, the menus are the player's.
+ //-------------------------------------------------------------------------------------------------
+ extern AsciiString MapByFolderName( const AsciiString& folder );
+ 
+ enum { AUTO_LAN_UNREAD = -1, AUTO_LAN_OFF, AUTO_LAN_HOST, AUTO_LAN_JOIN };
+ static Int s_autoLan = AUTO_LAN_UNREAD;
+ static UnsignedInt s_autoLanHost = 0;		// as LANAPI keeps addresses: the first number in the top byte
+-static Int s_autoLanPlayers = 1;
+ static Bool s_autoLanWasInGame = FALSE;
+ static UnsignedInt s_autoLanLast = 0;
+-static Int s_autoLanAsks = 0;	// requests for a general or team: a host that keeps refusing one gets an accept instead
++static Int s_autoLanAsks = 0;	// requests for a general, team, colour or start: a host that keeps refusing one is left to the player
+ 
+-struct AutoLanPlace { Bool ai; SlotState state; Int playerTemplate; Int team; Int startPos; };
++struct AutoLanPlace { Bool ai; SlotState state; Int playerTemplate; Int team; Int startPos; Int color; };
+ 
+ static Int autoLanMode()
+ {
+@@ -858,9 +857,6 @@ static Int autoLanMode()
+ 		s_autoLanHost = (a << 24) | (b << 16) | (c << 8) | d;
+ 	else if (s_autoLan == AUTO_LAN_JOIN)
+ 		s_autoLan = AUTO_LAN_OFF;
+-	const char *players = getenv("GEN_AUTO_LAN_PLAYERS");
+-	if (players && atoi(players) >= 1 && atoi(players) <= MAX_SLOTS)
+-		s_autoLanPlayers = atoi(players);
+ 	return s_autoLan;
+ }
+ 
+@@ -869,7 +865,8 @@ void AutoLanStop()
+ 	s_autoLan = AUTO_LAN_OFF;
+ }
+ 
+-// The places of GEN_AUTO_SLOTS: player,<general|random>,<team|-1>,<start|0> and ai,<easy|medium|brutal>,<general|random>,<team|-1>,<start|0>.
++// The places of GEN_AUTO_SLOTS: player,<general|random>,<team|-1>,<start|0>[,<colour>] and
++// ai,<easy|medium|brutal>,<general|random>,<team|-1>,<start|0>[,<colour>]; no colour is random.
+ static Int autoLanPlaces( AutoLanPlace *out )
+ {
+ 	const char *table = getenv("GEN_AUTO_SLOTS");
+@@ -884,9 +881,9 @@ static Int autoLanPlaces( AutoLanPlace *out )
+ 		char *next = strchr(cursor, ';');
+ 		if (next)
+ 			*next++ = 0;
+-		char *f[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
++		char *f[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+ 		Int n = 0;
+-		for (char *p = cursor; p && n < 5; )
++		for (char *p = cursor; p && n < 6; )
+ 		{
+ 			f[n++] = p;
+ 			p = strchr(p, ',');
+@@ -910,6 +907,8 @@ static Int autoLanPlaces( AutoLanPlace *out )
+ 		}
+ 		place.team = (f[g + 1] && atoi(f[g + 1]) >= 0 && atoi(f[g + 1]) < MAX_SLOTS / 2) ? atoi(f[g + 1]) : -1;
+ 		place.startPos = (f[g + 2] && atoi(f[g + 2]) >= 1 && atoi(f[g + 2]) <= MAX_SLOTS) ? atoi(f[g + 2]) - 1 : -1;
++		const Int colors = TheMultiplayerSettings ? TheMultiplayerSettings->getNumColors() : 0;
++		place.color = (f[g + 3] && atoi(f[g + 3]) >= 0 && atoi(f[g + 3]) < colors) ? atoi(f[g + 3]) : -1;
+ 	}
+ 	return count;
+ }
+@@ -942,6 +941,8 @@ static void autoLanHostSetup( LANGameInfo *game )
+ 		startingCash.deposit((UnsignedInt)strtol(cash, nullptr, 10), FALSE, FALSE);
+ 		game->setStartingCash(startingCash);
+ 	}
++	const char *limitSuperweapons = getenv("GEN_AUTO_LIMIT_SUPERWEAPONS");
++	game->setSuperweaponRestriction((limitSuperweapons && !strcmp(limitSuperweapons, "1")) ? 1 : 0);	// the room's, not last game's
+ 	AutoLanPlace places[MAX_SLOTS];
+ 	const Int count = autoLanPlaces(places);
+ 	Int next = 1;
+@@ -959,11 +960,14 @@ static void autoLanHostSetup( LANGameInfo *game )
+ 		slot->setPlayerTemplate(places[i].playerTemplate);
+ 		slot->setTeamNumber(places[i].team);
+ 		slot->setStartPos(places[i].startPos);
++		slot->setColor(places[i].color);
+ 	}
+ 	for (Int i = next; i < MAX_SLOTS; ++i)
+ 		game->getLANSlot(i)->setState(SLOT_OPEN);
+ 	game->adjustSlotsForMap();	// the places the map does not have are closed
+-	fprintf(stderr, "[lan] hosting '%s' with %d computer players, starting when %d people are in\n", game->getMap().str(), next - 1, s_autoLanPlayers);
++	fprintf(stderr, "[lan] hosting '%s' with %d computer players%s; Start is the host's\n", game->getMap().str(), next - 1,
++		game->getSuperweaponRestriction() ? ", superweapons limited" : "");
++	s_autoLan = AUTO_LAN_OFF;	// set up: the rest is the players'
+ }
+ 
+ // Every frame, from the LAN lobby's update (which also runs under this screen).
+@@ -1004,35 +1008,12 @@ void AutoLanUpdate()
+ 		return;
+ 	s_autoLanLast = now;
+ 
+-	if (s_autoLan == AUTO_LAN_HOST)
+-	{
+-		Int humans = 0;
+-		Bool accepted = TRUE;
+-		for (Int i = 0; i < MAX_SLOTS; ++i)
+-		{
+-			LANGameSlot *slot = game->getLANSlot(i);
+-			if (!slot->isHuman())
+-				continue;
+-			++humans;
+-			if (i > 0 && !slot->isAccepted())
+-				accepted = FALSE;
+-		}
+-		// The Start button is off while the countdown runs; a change that takes an accept back stops it and turns the button on.
+-		if (humans >= s_autoLanPlayers && accepted && buttonStart->winGetEnabled())
+-		{
+-			StartPressed();
+-			if (buttonStart->winGetEnabled())
+-				s_autoLan = AUTO_LAN_OFF;	// the game said why in the chat; the host takes it from here
+-		}
+-		return;
+-	}
+-
+-	if (game->getLocalSlotNum() < 0)
++	if (s_autoLan == AUTO_LAN_HOST || game->getLocalSlotNum() < 0)	// the host's setup runs in the options screen's init
+ 		return;
+ 	LANGameSlot *me = game->getLANSlot(game->getLocalSlotNum());
+ 	AutoLanPlace places[MAX_SLOTS];
+ 	const Int count = autoLanPlaces(places);
+-	AutoLanPlace want = { FALSE, SLOT_PLAYER, me->getPlayerTemplate(), me->getTeamNumber(), -1 };
++	AutoLanPlace want = { FALSE, SLOT_PLAYER, me->getPlayerTemplate(), me->getTeamNumber(), me->getStartPos(), me->getColor() };
+ 	for (Int i = 0; i < count; ++i)
+ 		if (!places[i].ai)
+ 		{
+@@ -1044,13 +1025,21 @@ void AutoLanUpdate()
+ 		options.format("PlayerTemplate=%d", want.playerTemplate);
+ 	else if (want.team != me->getTeamNumber())
+ 		options.format("Team=%d", want.team);
+-	if (!options.isEmpty() && s_autoLanAsks < 10)
++	else if (want.color != me->getColor())
++		options.format("Color=%d", want.color);
++	else if (want.startPos != me->getStartPos())
++		options.format("StartPos=%d", want.startPos);
++	if (!options.isEmpty() && s_autoLanAsks < 16)
+ 	{
+ 		++s_autoLanAsks;
+ 		TheLAN->RequestGameOptions(options, true);
+ 	}
+-	else if (!me->isAccepted() && (me->hasMap() || WouldMapTransfer(game->getMap())))
+-		TheLAN->RequestAccept();
++	else
++	{
++		fprintf(stderr, "[lan] in the game as %d, team %d, colour %d, start %d; Accept is the player's\n", me->getPlayerTemplate(),
++			me->getTeamNumber(), me->getColor(), me->getStartPos());
++		s_autoLan = AUTO_LAN_OFF;	// a change in the game afterwards is the player's choice
++	}
+ }
+ 
+ //-------------------------------------------------------------------------------------------------

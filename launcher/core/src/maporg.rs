@@ -85,12 +85,15 @@ struct Found {
     name: String,
     big: PathBuf,
     map: Entry,
-    tga: Option<Entry>,
+    /// The preview picture and its archive, which need not be the map's.
+    tga: Option<(PathBuf, Entry)>,
 }
 
 /// Every `maps\<folder>\<folder>.map` in the archives of `dirs`, as the game sees them: a later folder (a mod) replaces an earlier one (the base game).
+/// Each file is looked up on its own, as the game does: a mod that ships its own copy of a map and no picture keeps the game's picture.
 fn found(dirs: &[PathBuf]) -> Vec<Found> {
     let mut by: BTreeMap<String, Found> = BTreeMap::new();
+    let mut tgas: BTreeMap<String, (PathBuf, Entry)> = BTreeMap::new();
     for dir in dirs {
         for big in generals::archives(dir) {
             let Ok(entries) = generals::list(&big) else { continue };
@@ -98,6 +101,10 @@ fn found(dirs: &[PathBuf]) -> Vec<Found> {
                 let Some(rest) = e.name.strip_prefix("maps\\") else { continue };
                 let parts: Vec<&str> = rest.split('\\').collect();
                 let [folder, file] = parts[..] else { continue };
+                if file == format!("{folder}.tga") {
+                    tgas.insert(folder.to_string(), (big.clone(), e.clone()));
+                    continue;
+                }
                 if file != format!("{folder}.map") {
                     continue;
                 }
@@ -105,12 +112,11 @@ fn found(dirs: &[PathBuf]) -> Vec<Found> {
                 if !is_safe_name(&name) || name.starts_with('_') {
                     continue;
                 }
-                let tga = entries.iter().find(|t| t.name == format!("maps\\{folder}\\{folder}.tga")).cloned();
-                by.insert(folder.to_string(), Found { name, big: big.clone(), map: e.clone(), tga });
+                by.insert(folder.to_string(), Found { name, big: big.clone(), map: e.clone(), tga: None });
             }
         }
     }
-    by.into_values().collect()
+    by.into_iter().map(|(folder, f)| Found { tga: tgas.remove(&folder), ..f }).collect()
 }
 
 const MAX_MAP: u32 = 64 << 20;
@@ -133,7 +139,7 @@ pub fn official(dirs: &[PathBuf], cache: &Path) -> Vec<OfficialMap> {
             }
         };
         if players >= 2 {
-            out.push(OfficialMap { size_kb: (f.map.size as u64 + f.tga.as_ref().map_or(0, |t| t.size as u64)) / 1024, name: f.name, players });
+            out.push(OfficialMap { size_kb: (f.map.size as u64 + f.tga.as_ref().map_or(0, |(_, t)| t.size as u64)) / 1024, name: f.name, players });
         }
     }
     if changed {
@@ -182,8 +188,8 @@ pub fn is_official(dirs: &[PathBuf], name: &str) -> bool {
 pub fn official_view(dirs: &[PathBuf], name: &str) -> Result<mapview::MapView, String> {
     let f = found(dirs).into_iter().find(|f| f.name.eq_ignore_ascii_case(name)).ok_or("that map isn't part of this game")?;
     let map = generals::read(&f.big, &f.map, MAX_MAP).map_err(|e| e.to_string())?;
-    let tga = f.tga.as_ref().and_then(|t| generals::read(&f.big, t, 16 << 20).ok());
-    Ok(mapview::render(&f.name, Some(&map), tga.as_deref(), (map.len() as u64 + f.tga.as_ref().map_or(0, |t| t.size as u64)) / 1024))
+    let tga = f.tga.as_ref().and_then(|(big, t)| generals::read(big, t, 16 << 20).ok());
+    Ok(mapview::render(&f.name, Some(&map), tga.as_deref(), (map.len() as u64 + f.tga.as_ref().map_or(0, |(_, t)| t.size as u64)) / 1024))
 }
 
 fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -341,6 +347,21 @@ mod tests {
         assert!(!is_official(&[dir.clone()], "MD_USA01x"));
         assert!(official_view(&[dir.clone()], "Alpine Assault").unwrap().info.is_some());
         assert!(official_view(&[dir], "Nowhere").is_err());
+    }
+
+    #[test]
+    fn a_mods_copy_of_a_map_keeps_the_games_picture() {
+        let dir = temp("picture");
+        let map = crate::mapview::tests::tiny_map();
+        let (zh, sw) = (dir.join("zh"), dir.join("sw"));
+        std::fs::create_dir_all(&zh).unwrap();
+        std::fs::create_dir_all(&sw).unwrap();
+        // a 1x1 uncompressed 24-bit picture
+        let tga = [&[0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 0][..], &[10, 20, 30]].concat();
+        std::fs::write(zh.join("MapsZH.big"), big(&[("Maps\\Alpine Assault\\Alpine Assault.map", &map), ("Maps\\Alpine Assault\\Alpine Assault.tga", &tga)])).unwrap();
+        std::fs::write(sw.join("Maps.big"), big(&[("Maps\\Alpine Assault\\Alpine Assault.map", &map)])).unwrap();
+        assert!(!official_view(&[zh.clone()], "Alpine Assault").unwrap().rgba.is_empty());
+        assert!(!official_view(&[zh, sw], "Alpine Assault").unwrap().rgba.is_empty(), "the mod's map, the game's picture");
     }
 
     #[test]
