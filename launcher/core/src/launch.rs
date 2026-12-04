@@ -180,6 +180,11 @@ pub fn skirmish_slots_env(slots: &[SlotSpec], generals: &[crate::generals::Gener
     if !slots[1..].iter().any(|s| s.kind == "ai") {
         return Err("a skirmish needs at least one computer opponent".into());
     }
+    slots_table(slots, generals)
+}
+
+/// `GEN_AUTO_SLOTS` for any table, also the one place a player who joins a LAN game sends (`zh_lobby::Lobby::launch_env`).
+pub fn slots_table(slots: &[SlotSpec], generals: &[crate::generals::General]) -> Result<String, String> {
     let mut starts = std::collections::HashSet::new();
     let mut parts = vec![];
     for s in slots {

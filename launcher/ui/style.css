@@ -143,11 +143,6 @@ main[data-page="online"], main[data-page="multiplayer"] { --page: var(--c-online
 .row.between { justify-content: space-between; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
-.conndetails > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; }
-.conndetails > summary::-webkit-details-marker { display: none; }
-.conndetails .caret { width: 8px; height: 8px; margin: 0 4px 3px 6px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(45deg); transition: transform .16s var(--ease); }
-.conndetails[open] .caret { transform: translateY(3px) rotate(-135deg); }
-.conninner { display: grid; gap: 16px; margin-top: 14px; }
 .stack { display: grid; gap: 10px; }
 .rule { height: 1px; background: var(--line); border: 0; margin: 2px 0; }
 
@@ -782,6 +777,11 @@ input:disabled { opacity: .55; cursor: not-allowed; }
 .mphead h2 { font-size: 20px; line-height: 1.2; }
 .mphead p { margin-top: 3px; }
 .mprules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 560px) { .mprules { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* the setup's lock: a quiet toggle for whoever may change it, a plain note for everyone else */
+.lockbtn svg, .lockedby svg { width: 15px; height: 15px; }
+.lockbtn[aria-pressed="true"] { color: var(--accent); }
+.lockedby { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .mprules .field > strong { font-size: 14px; padding-top: 2px; }
 div.field { display: grid; gap: 5px; align-content: start; font-weight: 600; font-size: 13px; }
 div.field > span { color: var(--muted); font-weight: 600; }
@@ -792,6 +792,11 @@ div.field > span { color: var(--muted); font-weight: 600; }
 .mpbots-head { display: flex; align-items: center; justify-content: space-between; min-height: 28px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .mpbot { display: flex; align-items: center; gap: 10px; font-size: 13.5px; min-width: 0; }
 .mpbot .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mpbot.edit { display: grid; grid-template-columns: 12px minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, .9fr) minmax(0, .9fr) auto; gap: 4px; }
+.mpbot.edit select { height: 30px; font-size: 13px; min-width: 0; text-overflow: ellipsis; background-color: transparent; border-color: transparent; padding-left: 8px; padding-right: 26px; background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%; }
+.mpbot.edit select:hover, .mpbot.edit select:focus-visible { border-color: var(--line); background-color: var(--surface); }
+.mpbot.edit .iconbtn { height: 30px; width: 30px; padding: 0; color: var(--muted); }
+.mpbot.edit .iconbtn svg { width: 16px; height: 16px; }
 .mpfoot { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--line); }
 .mpwho { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .who { display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 10px; border-radius: 999px; background: var(--surface-2); font-size: 12.5px; font-weight: 600; }
@@ -799,7 +804,7 @@ div.field > span { color: var(--muted); font-weight: 600; }
 .who small { color: var(--muted); font-size: 11px; font-weight: 650; }
 .mpgo { display: flex; align-items: center; gap: 14px; margin-left: auto; }
 .mpgo .btn svg { width: 14px; height: 14px; fill: currentColor; }
-@media (max-width: 860px) { .mpsetup { grid-template-columns: 1fr; } .mprules { grid-template-columns: 1fr 1fr; } .mpgo { margin-left: 0; } }
+@media (max-width: 860px) { .mpsetup { grid-template-columns: 1fr; } .mpgo { margin-left: 0; } }
 main[data-page="multiplayer"] .card { scroll-margin-top: 34px; } /* scrolled to (Use, Change map): clear of the sticky status line */
 /* the dock: one panel in the bottom left corner, never taller than four slim parts, never scrolls (only the opened details do) */
 .sharedock { max-height: calc(100vh - 32px); overflow-y: auto; position: fixed; left: 216px; bottom: 16px; width: min(360px, calc(100vw - 232px)); z-index: 15; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-panel); box-shadow: var(--shadow); }

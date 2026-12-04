@@ -1,0 +1,402 @@
+The room's LAN game straight from the launcher's Multiplayer page. Start used to open the main menu, and every player had to go into Multiplayer and set the game up again by hand. GEN_AUTO_LAN=host skips the intro and shell map, goes to the LAN lobby through the Multiplayer button and creates the game. The room's setup goes in during the options screen's init, before the game is announced: GEN_AUTO_MAP (a map folder, found like the skirmish's through MapByFolderName, now shared), GEN_AUTO_CASH, and GEN_AUTO_SLOTS (the host's place, then the computer players). The game starts (StartPressed) once GEN_AUTO_LAN_PLAYERS people are in and every guest has accepted, and again after a change takes an accept back during the countdown. GEN_AUTO_LAN=join waits in the lobby for the game GEN_AUTO_LAN_HOST (the host's room address) announces and joins it. It then asks for its own general and team (the player place of GEN_AUTO_SLOTS, at most 10 requests) and accepts once it has the map or the map would transfer, again whenever its accept is taken back. Only once per run: a failed create or join (LANAPICallbacks), the game starting, or the player leaving the game hands the menus back. [lan] lines in engine.log. No simulation change.
+
+diff --git a/Core/GameEngine/Include/GameNetwork/LANAPICallbacks.h b/Core/GameEngine/Include/GameNetwork/LANAPICallbacks.h
+index fdc5212..296d652 100644
+--- a/Core/GameEngine/Include/GameNetwork/LANAPICallbacks.h
++++ b/Core/GameEngine/Include/GameNetwork/LANAPICallbacks.h
+@@ -72,6 +72,9 @@ extern const Color acceptFalseColor;
+ 
+ void lanUpdateSlotList();
+ void updateGameOptions();
++// Rallypoint: the room's LAN game from the launcher (GEN_AUTO_LAN), see LanGameOptionsMenu.cpp.
++void AutoLanUpdate();
++void AutoLanStop();
+ void setLANPlayerTooltip(LANPlayer* player);
+ 
+ //Enum is used for the utility function so other windows do not need
+diff --git a/Core/GameEngine/Source/GameNetwork/LANAPICallbacks.cpp b/Core/GameEngine/Source/GameNetwork/LANAPICallbacks.cpp
+index 301d7c8..e233148 100644
+--- a/Core/GameEngine/Source/GameNetwork/LANAPICallbacks.cpp
++++ b/Core/GameEngine/Source/GameNetwork/LANAPICallbacks.cpp
+@@ -524,6 +524,7 @@ void LANAPI::OnGameJoin( ReturnType ret, LANGameInfo *theGame )
+ 	}
+ 	else if (ret != RET_BUSY)
+ 	{
++		AutoLanStop(); // Rallypoint: the player sees why, and takes it from here
+ 		/// @todo: re-enable lobby controls?  Error msgs?
+ 		UnicodeString title, body;
+ 		title = TheGameText->fetch("LAN:JoinFailed");
+@@ -604,6 +605,7 @@ void LANAPI::OnGameCreate( ReturnType ret )
+ 	}
+ 	else
+ 	{
++		AutoLanStop(); // Rallypoint
+ 		if(m_inLobby)
+ 		{
+ 			switch( ret )
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
+index 40c478c..581feb8 100644
+--- a/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/GameEngine.cpp
+@@ -912,10 +912,12 @@ void GameEngine::init()
+ 			}
+ 		}
+ 
+-		// Rallypoint: GEN_AUTO_REPLAY=<file in the Replays folder> plays that replay at start (see GameEngine::execute).
++		// Rallypoint: GEN_AUTO_REPLAY=<file in the Replays folder> plays that replay at start (see GameEngine::execute), and
++		// GEN_AUTO_LAN goes straight to the room's LAN game (MainMenu.cpp, AutoLanUpdate): no intro or shell map either way.
+ 		{
+ 			const char *autoReplay = ::getenv("GEN_AUTO_REPLAY");
+-			if (autoReplay && autoReplay[0])
++			const char *autoLan = ::getenv("GEN_AUTO_LAN");
++			if ((autoReplay && autoReplay[0]) || (autoLan && autoLan[0]))
+ 			{
+ 				TheWritableGlobalData->m_shellMapOn = FALSE;
+ 				TheWritableGlobalData->m_playIntro = FALSE;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp
+index ea2e411..7318e99 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp
+@@ -825,6 +825,234 @@ void DeinitLanGameGadgets()
+ 	}
+ }
+ 
++//-------------------------------------------------------------------------------------------------
++// Rallypoint: the room's LAN game, set up on the launcher's Multiplayer page, without the menus.
++//   GEN_AUTO_LAN=host  creates the game with the room's setup (GEN_AUTO_MAP, a map folder; GEN_AUTO_CASH; GEN_AUTO_SLOTS,
++//                      your place then the computer players, as for a skirmish) and starts it once GEN_AUTO_LAN_PLAYERS
++//                      people, the host included, are in and have accepted.
++//   GEN_AUTO_LAN=join  joins the game GEN_AUTO_LAN_HOST (the host's room address) announces, asks for its own general and
++//                      team (the player place of GEN_AUTO_SLOTS) and accepts, again whenever a change takes that back.
++// Only once: after the game starts, a create or join fails or the player leaves the game, the menus are the player's.
++//-------------------------------------------------------------------------------------------------
++extern AsciiString MapByFolderName( const AsciiString& folder );
++
++enum { AUTO_LAN_UNREAD = -1, AUTO_LAN_OFF, AUTO_LAN_HOST, AUTO_LAN_JOIN };
++static Int s_autoLan = AUTO_LAN_UNREAD;
++static UnsignedInt s_autoLanHost = 0;		// as LANAPI keeps addresses: the first number in the top byte
++static Int s_autoLanPlayers = 1;
++static Bool s_autoLanWasInGame = FALSE;
++static UnsignedInt s_autoLanLast = 0;
++static Int s_autoLanAsks = 0;	// requests for a general or team: a host that keeps refusing one gets an accept instead
++
++struct AutoLanPlace { Bool ai; SlotState state; Int playerTemplate; Int team; Int startPos; };
++
++static Int autoLanMode()
++{
++	if (s_autoLan != AUTO_LAN_UNREAD)
++		return s_autoLan;
++	const char *mode = getenv("GEN_AUTO_LAN");
++	s_autoLan = !mode ? AUTO_LAN_OFF : !strcmp(mode, "host") ? AUTO_LAN_HOST : !strcmp(mode, "join") ? AUTO_LAN_JOIN : AUTO_LAN_OFF;
++	unsigned a, b, c, d;
++	const char *host = getenv("GEN_AUTO_LAN_HOST");
++	if (host && sscanf(host, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a < 256 && b < 256 && c < 256 && d < 256)
++		s_autoLanHost = (a << 24) | (b << 16) | (c << 8) | d;
++	else if (s_autoLan == AUTO_LAN_JOIN)
++		s_autoLan = AUTO_LAN_OFF;
++	const char *players = getenv("GEN_AUTO_LAN_PLAYERS");
++	if (players && atoi(players) >= 1 && atoi(players) <= MAX_SLOTS)
++		s_autoLanPlayers = atoi(players);
++	return s_autoLan;
++}
++
++void AutoLanStop()
++{
++	s_autoLan = AUTO_LAN_OFF;
++}
++
++// The places of GEN_AUTO_SLOTS: player,<general|random>,<team|-1>,<start|0> and ai,<easy|medium|brutal>,<general|random>,<team|-1>,<start|0>.
++static Int autoLanPlaces( AutoLanPlace *out )
++{
++	const char *table = getenv("GEN_AUTO_SLOTS");
++	if (!table)
++		return 0;
++	char all[1024];
++	strncpy(all, table, sizeof(all) - 1);
++	all[sizeof(all) - 1] = 0;
++	Int count = 0;
++	for (char *cursor = all; cursor && *cursor && count < MAX_SLOTS; )
++	{
++		char *next = strchr(cursor, ';');
++		if (next)
++			*next++ = 0;
++		char *f[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
++		Int n = 0;
++		for (char *p = cursor; p && n < 5; )
++		{
++			f[n++] = p;
++			p = strchr(p, ',');
++			if (p)
++				*p++ = 0;
++		}
++		cursor = next;
++		const Bool ai = !strcmp(f[0], "ai");
++		if (!ai && strcmp(f[0], "player"))
++			continue;
++		const Int g = ai ? 2 : 1;	// the general's field
++		AutoLanPlace &place = out[count++];
++		place.ai = ai;
++		place.state = !ai ? SLOT_PLAYER : (f[1] && !strcmp(f[1], "brutal")) ? SLOT_BRUTAL_AI : (f[1] && !strcmp(f[1], "medium")) ? SLOT_MED_AI : SLOT_EASY_AI;
++		place.playerTemplate = PLAYERTEMPLATE_RANDOM;
++		if (f[g] && strcmp(f[g], "random") && ThePlayerTemplateStore)
++		{
++			const Int index = ThePlayerTemplateStore->getTemplateNumByName(AsciiString(f[g]));
++			if (index >= 0)
++				place.playerTemplate = index;
++		}
++		place.team = (f[g + 1] && atoi(f[g + 1]) >= 0 && atoi(f[g + 1]) < MAX_SLOTS / 2) ? atoi(f[g + 1]) : -1;
++		place.startPos = (f[g + 2] && atoi(f[g + 2]) >= 1 && atoi(f[g + 2]) <= MAX_SLOTS) ? atoi(f[g + 2]) - 1 : -1;
++	}
++	return count;
++}
++
++// The host's game gets the room's setup during init, before it is announced, so nobody is in a place a computer player takes.
++static void autoLanHostSetup( LANGameInfo *game )
++{
++	const char *mapName = getenv("GEN_AUTO_MAP");
++	if (mapName && mapName[0])
++	{
++		const AsciiString map = MapByFolderName(AsciiString(mapName));
++		const MapMetaData *md = TheMapCache->findMap(map);
++		if (md)
++		{
++			game->setMap(map);
++			game->getSlot(0)->setMapAvailability(true);
++			game->setMapCRC(md->m_CRC);
++			game->setMapSize(md->m_filesize);
++			game->resetStartSpots();
++		}
++		else
++		{
++			fprintf(stderr, "[lan] map '%s' is not in the map cache; the game keeps '%s'\n", mapName, game->getMap().str());
++		}
++	}
++	const char *cash = getenv("GEN_AUTO_CASH");
++	if (cash && strtol(cash, nullptr, 10) >= 1000 && strtol(cash, nullptr, 10) <= 1000000)
++	{
++		Money startingCash;
++		startingCash.deposit((UnsignedInt)strtol(cash, nullptr, 10), FALSE, FALSE);
++		game->setStartingCash(startingCash);
++	}
++	AutoLanPlace places[MAX_SLOTS];
++	const Int count = autoLanPlaces(places);
++	Int next = 1;
++	for (Int i = 0; i < count; ++i)
++	{
++		if (places[i].ai && next >= MAX_SLOTS)
++			break;
++		LANGameSlot *slot = game->getLANSlot(places[i].ai ? next : 0);
++		if (places[i].ai)
++		{
++			slot->setState(places[i].state);	// before the rest: it resets the team
++			PopulatePlayerTemplateComboBox(next, comboBoxPlayerTemplate, game, FALSE);
++			++next;
++		}
++		slot->setPlayerTemplate(places[i].playerTemplate);
++		slot->setTeamNumber(places[i].team);
++		slot->setStartPos(places[i].startPos);
++	}
++	for (Int i = next; i < MAX_SLOTS; ++i)
++		game->getLANSlot(i)->setState(SLOT_OPEN);
++	game->adjustSlotsForMap();	// the places the map does not have are closed
++	fprintf(stderr, "[lan] hosting '%s' with %d computer players, starting when %d people are in\n", game->getMap().str(), next - 1, s_autoLanPlayers);
++}
++
++// Every frame, from the LAN lobby's update (which also runs under this screen).
++void AutoLanUpdate()
++{
++	if (autoLanMode() == AUTO_LAN_OFF || !TheLAN)
++		return;
++	const UnsignedInt now = timeGetTime();
++	LANGameInfo *game = TheLAN->GetMyGame();
++	if (!game)
++	{
++		if (s_autoLanWasInGame)
++		{
++			s_autoLan = AUTO_LAN_OFF;	// the player left the game
++			return;
++		}
++		if (LANbuttonPushed || now - s_autoLanLast < 2000)
++			return;
++		s_autoLanLast = now;
++		if (s_autoLan == AUTO_LAN_HOST)
++		{
++			TheLAN->RequestGameCreate(UnicodeString::TheEmptyString, FALSE);
++		}
++		else if (LANGameInfo *theirs = TheLAN->LookupGameByHost(s_autoLanHost))
++		{
++			fprintf(stderr, "[lan] joining the game of %d.%d.%d.%d\n", PRINTF_IP_AS_4_INTS(s_autoLanHost));
++			TheLAN->RequestGameJoin(theirs);
++		}
++		return;
++	}
++	s_autoLanWasInGame = TRUE;
++	if (game->isGameInProgress())
++	{
++		s_autoLan = AUTO_LAN_OFF;
++		return;
++	}
++	if (!buttonStart || now - s_autoLanLast < 1000)	// this screen is not up yet
++		return;
++	s_autoLanLast = now;
++
++	if (s_autoLan == AUTO_LAN_HOST)
++	{
++		Int humans = 0;
++		Bool accepted = TRUE;
++		for (Int i = 0; i < MAX_SLOTS; ++i)
++		{
++			LANGameSlot *slot = game->getLANSlot(i);
++			if (!slot->isHuman())
++				continue;
++			++humans;
++			if (i > 0 && !slot->isAccepted())
++				accepted = FALSE;
++		}
++		// The Start button is off while the countdown runs; a change that takes an accept back stops it and turns the button on.
++		if (humans >= s_autoLanPlayers && accepted && buttonStart->winGetEnabled())
++		{
++			StartPressed();
++			if (buttonStart->winGetEnabled())
++				s_autoLan = AUTO_LAN_OFF;	// the game said why in the chat; the host takes it from here
++		}
++		return;
++	}
++
++	if (game->getLocalSlotNum() < 0)
++		return;
++	LANGameSlot *me = game->getLANSlot(game->getLocalSlotNum());
++	AutoLanPlace places[MAX_SLOTS];
++	const Int count = autoLanPlaces(places);
++	AutoLanPlace want = { FALSE, SLOT_PLAYER, me->getPlayerTemplate(), me->getTeamNumber(), -1 };
++	for (Int i = 0; i < count; ++i)
++		if (!places[i].ai)
++		{
++			want = places[i];
++			break;
++		}
++	AsciiString options;
++	if (want.playerTemplate != me->getPlayerTemplate())
++		options.format("PlayerTemplate=%d", want.playerTemplate);
++	else if (want.team != me->getTeamNumber())
++		options.format("Team=%d", want.team);
++	if (!options.isEmpty() && s_autoLanAsks < 10)
++	{
++		++s_autoLanAsks;
++		TheLAN->RequestGameOptions(options, true);
++	}
++	else if (!me->isAccepted() && (me->hasMap() || WouldMapTransfer(game->getMap())))
++		TheLAN->RequestAccept();
++}
++
+ //-------------------------------------------------------------------------------------------------
+ /** Initialize the Lan Game Options Menu */
+ //-------------------------------------------------------------------------------------------------
+@@ -878,6 +1106,8 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
+ 
+ 			TheLAN->GetMyGame()->adjustSlotsForMap(); // BGC- adjust the slots for the selected map.
+ 		}
++		if (autoLanMode() == AUTO_LAN_HOST)
++			autoLanHostSetup(game);
+ 
+ 		//GadgetTextEntrySetText(comboBoxPlayer[0], TheLAN->GetMyName());
+ 		lanUpdateSlotList();
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanLobbyMenu.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanLobbyMenu.cpp
+index 64a8fc5..9c4eec4 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanLobbyMenu.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanLobbyMenu.cpp
+@@ -625,6 +625,10 @@ void LanLobbyMenuUpdate( WindowLayout * layout, void *userData)
+ 	if (TheShell->isAnimFinished() && !LANbuttonPushed && TheLAN)
+ 		TheLAN->update();
+ 
++	// Rallypoint: the room's game from the launcher (LanGameOptionsMenu.cpp). This update also runs under the game options screen.
++	if (TheShell->isAnimFinished() && !LANisShuttingDown)
++		AutoLanUpdate();
++
+ 	if (LANSocketErrorDetected == TRUE) {
+ 		LANSocketErrorDetected = FALSE;
+ 		DEBUG_LOG(("SOCKET ERROR!  BAILING!"));
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/MainMenu.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/MainMenu.cpp
+index 2853527..7214b9e 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/MainMenu.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/MainMenu.cpp
+@@ -825,6 +825,17 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
+ 	if(dontAllowTransitions && TheTransitionHandler->isFinished())
+ 		dontAllowTransitions = FALSE;
+ 
++	// Rallypoint: GEN_AUTO_LAN (Start on the launcher's Multiplayer page) goes to the LAN lobby once, through the Multiplayer
++	// button; the lobby then hosts or joins the room's game (AutoLanUpdate).
++	static Bool autoLanOpened = FALSE;
++	const char *autoLan = getenv("GEN_AUTO_LAN");
++	if (!autoLanOpened && autoLan && autoLan[0] && !justEntered && !dontAllowTransitions && !buttonPushed && buttonMultiPlayer)
++	{
++		autoLanOpened = TRUE;
++		TheWindowManager->winSendSystemMsg( buttonMultiPlayer->winGetInstanceData()->getOwner(), GBM_SELECTED,
++																				(WindowMsgData)(uintptr_t)buttonMultiPlayer, buttonMultiPlayerID );
++	}
++
+ 	if(showLogo && dontAllowTransitions == FALSE)
+ 	{
+ //		if(showFrames == SHOW_FRAMES_LIMIT)
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/SkirmishGameOptionsMenu.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/SkirmishGameOptionsMenu.cpp
+index ac52140..4e8c01f 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/SkirmishGameOptionsMenu.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/SkirmishGameOptionsMenu.cpp
+@@ -481,6 +481,27 @@ void reallyDoStart()
+   * into a playable skirmish (via the GEN_AUTO_SKIRMISH env var) instead of clicking through
+   * the shell menus on every run. Safe on all platforms; only the call site is gated. */
+ //-------------------------------------------------------------------------------------------------
++// Rallypoint: the launcher names a map by its folder (`Tournament Desert`); the cache is keyed by the map's full path,
++// which is different on every machine, so find the entry whose path ends in `<folder>/<folder>.map`. Unchanged if none does.
++AsciiString MapByFolderName( const AsciiString& folder )
++{
++	AsciiString want = folder;
++	want.toLower();
++	AsciiString suffix;
++	suffix.format("/%s/%s.map", want.str(), want.str());
++	for (std::map<AsciiString, MapMetaData>::iterator it = TheMapCache->begin(); it != TheMapCache->end(); ++it)
++	{
++		char path[1024];
++		strncpy(path, it->first.str(), sizeof(path) - 1);
++		path[sizeof(path) - 1] = 0;
++		for (char *c = path; *c; ++c)
++			*c = (*c == '\\') ? '/' : (char)tolower((unsigned char)*c);
++		if (AsciiString(path).endsWith(suffix))
++			return it->first;
++	}
++	return folder;
++}
++
+ void DebugAutoStartSkirmish( const char *mapName )
+ {
+ 	// (Re)create the skirmish game info, exactly like the menu does.
+@@ -750,28 +771,8 @@ void DebugAutoStartSkirmish( const char *mapName )
+ 	if ( map.isEmpty() )
+ 		map = prefs.getPreferredMap();
+ 
+-	// Rallypoint: the launcher names a map by its folder (`Tournament Desert`); the cache is keyed by the map's full path,
+-	// which is different on every machine, so find the entry whose path ends in `<folder>/<folder>.map`.
+ 	if ( TheMapCache && !map.isEmpty() && !TheMapCache->findMap(map) )
+-	{
+-		AsciiString want = map;
+-		want.toLower();
+-		AsciiString suffix;
+-		suffix.format("/%s/%s.map", want.str(), want.str());
+-		for (std::map<AsciiString, MapMetaData>::iterator it = TheMapCache->begin(); it != TheMapCache->end(); ++it)
+-		{
+-			char path[1024];
+-			strncpy(path, it->first.str(), sizeof(path) - 1);
+-			path[sizeof(path) - 1] = 0;
+-			for (char *c = path; *c; ++c)
+-				*c = (*c == '\\') ? '/' : (char)tolower((unsigned char)*c);
+-			if (AsciiString(path).endsWith(suffix))
+-			{
+-				map = it->first;
+-				break;
+-			}
+-		}
+-	}
++		map = MapByFolderName(map);
+ 
+ 	// Validate against the cache; fall back to the default multiplayer map if unknown.
+ 	if ( !TheMapCache || !TheMapCache->findMap(map) )
