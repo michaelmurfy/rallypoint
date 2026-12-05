@@ -533,6 +533,8 @@ function mapsCard(installed) { // installed(pack name) -> how many of its maps a
 
 /** The map picture's side in the preview window, in pixels (also in style.css: .mapview-canvas). */
 const MAP_VIEW = 400;
+// the lobbies show the map at 220px: their start markers are drawn this much bigger to stay readable
+const MAP_MARK = 1.6;
 /** One colour per place in a skirmish: on its row's swatch (style.css .pc0 to .pc7) and on its start marker. */
 const PLACE_COLORS = ["#4d8dff", "#e5484d", "#46a758", "#f5c542", "#f08c3c", "#9a6bdc", "#3dc7c0", "#e5509b"];
 
@@ -540,7 +542,8 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
 
 /** Draw a map preview (a map_view result) on its square canvas with the start markers. `owner(n)` says who has start n:
  *  null, or { color, halo }. Returns where the markers are, for clicks (`spotUnder`). Shared by Generals and RA2. */
-function paintMap(canvas, v, owner, hot = 0) {
+/** `k` scales the start markers, for a canvas shown smaller than it is drawn (the lobbies' 220px maps). */
+function paintMap(canvas, v, owner, hot = 0, k = 1) {
   const info = v.info;
   // The canvas is always the same square, so nothing moves between maps: the picture is drawn at the map's own
   // proportions, centred in it.
@@ -563,18 +566,18 @@ function paintMap(canvas, v, owner, hot = 0) {
   }
   const spots = [];
   if (info) {
-    ctx.font = "700 13px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = `700 ${13 * k}px system-ui, sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     for (const st of info.starts) {
       const x = ox + st.x * cw, y = oy + (1 - st.y) * ch;
       const o = owner(st.number);
       spots.push({ x, y, n: st.number });
       // a taken start wears its owner's colour; the selected one's start also gets a halo
-      if (o && o.halo) { ctx.beginPath(); ctx.arc(x, y, 21, 0, Math.PI * 2); ctx.fillStyle = o.color; ctx.globalAlpha = .3; ctx.fill(); ctx.globalAlpha = 1; }
+      if (o && o.halo) { ctx.beginPath(); ctx.arc(x, y, 21 * k, 0, Math.PI * 2); ctx.fillStyle = o.color; ctx.globalAlpha = .3; ctx.fill(); ctx.globalAlpha = 1; }
       // the one under the pointer: a ring, so it is clear what a click will pick
-      if (st.number === hot) { ctx.beginPath(); ctx.arc(x, y, 20, 0, Math.PI * 2); ctx.lineWidth = 2; ctx.strokeStyle = "rgba(255, 255, 255, .85)"; ctx.stroke(); }
-      ctx.beginPath(); ctx.arc(x, y, o ? 14 : st.number === hot ? 13 : 11, 0, Math.PI * 2);
+      if (st.number === hot) { ctx.beginPath(); ctx.arc(x, y, 20 * k, 0, Math.PI * 2); ctx.lineWidth = 2 * k; ctx.strokeStyle = "rgba(255, 255, 255, .85)"; ctx.stroke(); }
+      ctx.beginPath(); ctx.arc(x, y, k * (o ? 14 : st.number === hot ? 13 : 11), 0, Math.PI * 2);
       ctx.fillStyle = o ? o.color : "rgba(20, 8, 9, .72)"; ctx.fill();
-      ctx.lineWidth = o ? 2.5 : 1.5; ctx.strokeStyle = o ? "#fff" : "rgba(255, 255, 255, .7)"; ctx.stroke();
+      ctx.lineWidth = k * (o ? 2.5 : 1.5); ctx.strokeStyle = o ? "#fff" : "rgba(255, 255, 255, .7)"; ctx.stroke();
       ctx.fillStyle = "#fff"; ctx.fillText(String(st.number), x, y + 1);
     }
   }
@@ -1889,6 +1892,9 @@ function zhMultiplayerCard(findMap) {
   async function setLock(on) {
     try { await invoke("zh_lobby_lock", { locked: on }); fb.set(""); pollLobby(); } catch (e) { fb.bad(errText(e)); }
   }
+  async function takeHost() {
+    try { await invoke("zh_lobby_take_host"); fb.set(""); pollLobby(); } catch (e) { fb.bad(errText(e)); }
+  }
   /** Everyone plays the room's game: follow it when it changes (or on joining), if it is installed here. */
   function follow(s) {
     if (!s || s.game === followed) return;
@@ -1922,7 +1928,7 @@ function zhMultiplayerCard(findMap) {
     const marks = h("div", { class: "startmarks" });
     if (!v || v.error || !v.rgba) { const c = canvas.getContext("2d"); c.fillStyle = css("--bg"); c.fillRect(0, 0, MAP_VIEW, MAP_VIEW); }
     if (v && !v.error) {
-      const spots = paintMap(canvas, v, (n) => { const p = places.find((q) => q.start === n); return p ? { color: rgb(colors[p.color]) || css("--muted"), halo: !!p.me } : null; });
+      const spots = paintMap(canvas, v, (n) => { const p = places.find((q) => q.start === n); return p ? { color: rgb(colors[p.color]) || css("--muted"), halo: !!p.me } : null; }, 0, MAP_MARK);
       // the markers as buttons over the picture, so they can be reached with the keyboard
       fill(marks, spots.map((sp) => {
         const o = places.find((q) => q.start === sp.n), mine = !!(o && o.me);
@@ -2029,10 +2035,13 @@ function zhMultiplayerCard(findMap) {
       const full = d.players.length + s.ai.length >= (s.starts || 8) || s.ai.length >= 7;
       const add = edit ? h("button", { type: "button", class: "btn small", "data-key": "addai", disabled: full, title: full ? `Every start on ${s.map} is taken` : "",
         onclick: () => sendRoom({ ...s, ai: [...s.ai, { difficulty: "medium", faction: null, team: null, start: null, color: null }] }) }, icon("plus"), "Add a computer player") : null;
-      // the lock: whoever holds it is the only one who changes the setup until they let go (or leave)
+      // the lock is the host's: while on, only they change the setup (until they let go or leave). Anyone else may take
+      // the host's place first, for when someone beat the real host to choosing the map.
       const box = h("input", { type: "checkbox", role: "switch", checked: !!d.lock_mine, "data-key": "lock", onchange: () => setLock(box.checked) });
-      lock = edit ? h("label", { class: "switch small", title: "Only you can change the map, the rules and the computer players while this is on" }, box, "Lock the setup")
-        : h("span", { class: "lockedby" }, icon("lock"), `${d.locked_by || "Player"} has locked the setup`);
+      const take = !host && edit ? h("button", { type: "button", class: "btn small", "data-key": "takehost", title: `Your game hosts instead of ${hostName}'s`, onclick: takeHost }, "Host this game") : null;
+      lock = d.can_lock ? h("label", { class: "switch small", title: "Only you can change the map, the rules and the computer players while this is on" }, box, "Lock the setup")
+        : d.locked_by && !d.lock_mine ? h("span", { class: "lockedby" }, icon("lock"), `${d.locked_by} has locked the setup`) : null;
+      lock = take || lock ? h("div", { class: "row" }, take, lock) : null;
       body = [
         h("div", { class: "mpsetup" }, mapPanel(s, v, places, colors, running ? null : (n) => setMine({ start: n })), h("div", { class: "mpside" },
           h("div", { class: "mphead" },
@@ -2060,7 +2069,7 @@ function zhMultiplayerCard(findMap) {
         d.players.length < 2 ? h("p", { class: "muted small" }, "Nobody else is here yet. Friends join with the same room name and password.") : null,
       ];
     }
-    const start = h("button", { type: "button", class: "btn primary", "data-key": "start", disabled: starting || running || !s || !(g && g.installed), onclick: async () => {
+    const start = h("button", { type: "button", class: "btn primary", "data-key": "start", disabled: starting || running || d.left_out || !s || !(g && g.installed), onclick: async () => {
       starting = true; draw();
       const ok = await startGame({ room: true, game: g });
       setTimeout(() => { starting = false; draw(); }, ok ? 5000 : 0);
@@ -2071,8 +2080,10 @@ function zhMultiplayerCard(findMap) {
       d.players.length < 2 ? h("span", { class: "muted small" }, "Nobody else here yet") : null);
     // who is in it, when that isn't simply everyone here
     const live = running ? h("span", { class: "lockedby live", role: "status" }, icon("play"), "Game in progress",
-      inGame.length < d.players.length ? `: ${inGame.map((p) => (p.me ? "you" : p.name || "Player")).join(", ")}` : null) : null;
-    const hint = running ? "The setup opens again when it ends." : !s ? null : host ? "Your game hosts. Press Start in it once everyone has accepted." : `Press Accept in ${hostName}'s game when you're ready.`;
+      inGame.length < d.players.length ? `: ${inGame.map((p) => (p.me ? "you" : p.name || "Player")).join(", ")}` : null)
+      : d.started_by ? h("span", { class: "lockedby live", role: "status" }, icon("play"), host ? "You started the game" : `${d.started_by} started the game`) : null;
+    const hint = d.left_out ? "It started before you came. The room opens again when it ends."
+      : running ? "The setup opens again when it ends." : !s ? null : host ? "Your game hosts. Press Start in it once everyone has accepted." : `Press Accept in ${hostName}'s game when you're ready.`;
     const foot = h("div", { class: "mpfoot" }, live || lock || who, h("div", { class: "mpgo" }, fb.el, hint ? h("span", { class: "muted small" }, hint) : null, start));
     // the card is redrawn whenever the room changes: keep the keyboard where it was
     const f = card.contains(document.activeElement) ? document.activeElement : null;
@@ -3205,7 +3216,7 @@ function ra2LobbyCard(findMap) {
     const marks = h("div", { class: "startmarks" });
     if (!v || v.error) { const c = canvas.getContext("2d"); c.fillStyle = css("--bg"); c.fillRect(0, 0, MAP_VIEW, MAP_VIEW); }
     else {
-      const spots = paintMap(canvas, v, (n) => { const o = ownerOf(d, n); return o ? { color: markerColor(o.color), halo: o.mine } : null; });
+      const spots = paintMap(canvas, v, (n) => { const o = ownerOf(d, n); return o ? { color: markerColor(o.color), halo: o.mine } : null; }, 0, MAP_MARK);
       // the markers as buttons over the picture, so they can be reached with the keyboard
       fill(marks, spots.map((sp) => {
         const o = ownerOf(d, sp.n), mine = o && o.mine;
