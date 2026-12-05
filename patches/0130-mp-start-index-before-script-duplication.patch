@@ -1,0 +1,36 @@
+Script duplication qualifies names with the player's start index, but m_mpStartIndex was assigned after its first use: Player::initFromDict duplicates civilian scripts for human players (Player.cpp:850) before the assignment further down, and the member is never initialized, so the qualifier (and the duplicated script, team and player names built from it) came from uninitialized heap memory and could differ per machine. Read it up front from the player dict instead. kRallypointSimulationId is 16.
+
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/RTS/Player.cpp b/GeneralsMD/Code/GameEngine/Source/Common/RTS/Player.cpp
+--- a/GeneralsMD/Code/GameEngine/Source/Common/RTS/Player.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/RTS/Player.cpp
+@@ -796,6 +796,10 @@
+ 	m_playerNameKey = NAMEKEY(pname);
+ 
+ 	Bool exists;
++	// Read the start index before anything uses it: the script duplication below
++	// qualifies names with m_mpStartIndex, and it used to be assigned further down,
++	// so the qualifier (and the duplicated names) came from uninitialized memory.
++	m_mpStartIndex = d->getInt(TheKey_multiplayerStartIndex, &exists);
+ 	Bool skirmish = false;
+ 	Bool forceHuman = false;
+ 	if (d->getBool(TheKey_playerIsSkirmish, &exists))
+@@ -873,7 +877,6 @@
+ 	{
+ 		setPlayerType(PLAYER_COMPUTER, skirmish);
+ 	}
+-	m_mpStartIndex = d->getInt(TheKey_multiplayerStartIndex, &exists);
+ 	if (skirmish) {
+ 		// Copy and qualify scripts, and teams.
+ 
+diff --git a/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp b/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
+--- a/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
+@@ -1360,7 +1360,7 @@
+ 		// the same simulation, which is what this number says. Raise it whenever a change alters how the game plays out
+ 		// (math, logic, data handling); builds with different numbers then refuse to join each other instead of
+ 		// starting a game that goes out of sync.
+-		static const UnsignedInt kRallypointSimulationId = 15;
++		static const UnsignedInt kRallypointSimulationId = 16;
+ 		// The "Stronger AI" level changes how computer players play, so players who start with different levels are refused at the lobby.
+ 		const UnsignedInt idBlock[4] = { 0x53545052u /* "RPTS" */, kRallypointSimulationId, mathFingerprint(), (UnsignedInt)AI::boostLevel() };
+ 		exeCRC.computeCRC(idBlock, sizeof(idBlock));
