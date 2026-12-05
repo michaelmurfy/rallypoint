@@ -79,6 +79,10 @@ pub struct RoomSettings {
     /// Who locked the setup: while they are in the room, only they change it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<u8>,
+    /// The host's game is open (`set_started`): who was in the room then. Only they may join it, and the setup stays
+    /// as it is until the host's game closes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub started: Vec<u8>,
     /// `count << 8 | author`: one more than the last for every change, so the newest wins everywhere (on a tie, the
     /// higher address), and the low byte says who made it.
     #[serde(default)]
@@ -136,7 +140,7 @@ fn settings_ok(r: &RoomSettings) -> bool {
     if !(50..=200).contains(&r.speed) {
         return false;
     }
-    if r.ai.len() > 7 {
+    if r.ai.len() > 7 || r.started.len() > 8 || r.started.contains(&0) {
         return false;
     }
     let (mut starts, mut colors) = (
@@ -231,6 +235,12 @@ pub struct LobbyView {
     /// The name of whoever locked the setup, while they are here.
     pub locked_by: Option<String>,
     pub lock_mine: bool,
+    /// The host may lock the setup now.
+    pub can_lock: bool,
+    /// The host's name while their game is open (`set_started`).
+    pub started_by: Option<String>,
+    /// The host's game started without this player, who may not join it.
+    pub left_out: bool,
     pub settings: Option<RoomSettings>,
     pub players: Vec<PlayerView>,
 }
@@ -316,9 +326,17 @@ impl Lobby {
             .filter(|l| self.present(*l))
     }
 
+    /// The host's game is open: whoever was here then may join it, nobody changes the setup.
+    fn started(&self) -> Option<&[u8]> {
+        self.settings.as_ref().map(|r| r.started.as_slice()).filter(|s| !s.is_empty())
+    }
+
     fn locked_out(&self) -> Result<(), String> {
         if self.match_running() {
             return Err("A game is running: the setup opens again when it ends".into());
+        }
+        if self.started().is_some() {
+            return Err(format!("{} has started the game", self.name_of(self.host())));
         }
         match self.locker() {
             Some(l) if l != self.me => Err(format!("{} has locked the game", self.name_of(l))),
@@ -359,7 +377,9 @@ impl Lobby {
                     .as_ref()
                     .is_none_or(|c| r.rev > c.rev && r.rev >> 8 <= (c.rev >> 8) + 64);
                 let allowed = self.locker().is_none_or(|l| l == from);
-                if author(&r) == from && r.lock.is_none_or(|l| l == from) && newer && allowed {
+                // only the host's own launcher says its game has started
+                let start_ok = r.started.is_empty() || r.host == from;
+                if author(&r) == from && r.lock.is_none_or(|l| l == from) && newer && allowed && start_ok {
                     self.settings = Some(r);
                 }
             }
@@ -404,15 +424,42 @@ impl Lobby {
         Ok(())
     }
 
-    /// Lock the setup to this player, or let everyone change it again.
+    /// Lock the setup to this player, or let everyone change it again. The host's alone.
     pub fn set_lock(&mut self, on: bool) -> Result<(), String> {
         self.locked_out()?;
+        if !self.is_host() {
+            return Err("Only the host can lock the setup".into());
+        }
         let cur = self.settings.clone().ok_or("Choose a map first")?;
         let lock = on.then_some(self.me);
         if cur.lock != lock {
             self.change(RoomSettings { lock, ..cur });
         }
         Ok(())
+    }
+
+    /// Make this player's game the host, for when someone else chose the map first. Not while the setup is locked.
+    pub fn take_host(&mut self) -> Result<(), String> {
+        self.locked_out()?;
+        let cur = self.settings.clone().ok_or("Choose a map first")?;
+        if !self.is_host() {
+            self.change(RoomSettings { host: self.me, lock: None, ..cur });
+        }
+        Ok(())
+    }
+
+    /// The host's game opened (`on`) or closed: while it is open the setup is fixed and only the players here now may
+    /// join. Does nothing for anyone but the host.
+    pub fn set_started(&mut self, on: bool) {
+        let Some(cur) = self.settings.clone().filter(|_| self.is_host()) else { return };
+        let started: Vec<u8> = if on {
+            std::iter::once(self.me).chain(self.peers.keys().copied()).collect()
+        } else {
+            vec![]
+        };
+        if cur.started != started {
+            self.change(RoomSettings { host: self.me, started, ..cur });
+        }
     }
 
     /// What to send this time round.
@@ -427,7 +474,9 @@ impl Lobby {
         if let Some(r) = self.settings.clone() {
             if !self.present(author(&r)) && self.master() == self.me {
                 let lock = r.lock.filter(|l| *l == self.me);
-                self.change(RoomSettings { lock, ..r });
+                // a host who left took their game with them
+                let started = if self.present(r.host) { r.started.clone() } else { vec![] };
+                self.change(RoomSettings { lock, started, ..r });
             }
         }
         out.extend(
@@ -462,6 +511,9 @@ impl Lobby {
             .settings
             .as_ref()
             .ok_or("Nobody has chosen a map yet")?;
+        if self.started().is_some_and(|s| !s.contains(&self.me)) {
+            return Err(format!("{} started the game before you came", self.name_of(self.host())));
+        }
         let people = 1 + self.peers.len();
         let p = &self.place;
         let me = crate::launch::SlotSpec {
@@ -543,9 +595,13 @@ impl Lobby {
         }))
         .collect();
         let locker = self.locker();
+        let can_edit = self.locked_out().is_ok();
         LobbyView {
             am_host: host == self.me,
-            can_edit: !self.match_running() && locker.is_none_or(|l| l == self.me),
+            can_edit,
+            can_lock: can_edit && host == self.me && self.settings.is_some(),
+            started_by: self.started().map(|_| self.name_of(host)),
+            left_out: self.started().is_some_and(|s| !s.contains(&self.me)),
             locked_by: locker.map(|l| self.name_of(l)),
             lock_mine: locker == Some(self.me),
             settings: self.settings.clone(),
@@ -579,6 +635,7 @@ mod tests {
             }],
             host: 0,
             lock: None,
+            started: vec![],
             rev: 0,
         }
     }
@@ -724,9 +781,16 @@ mod tests {
         })
         .unwrap();
         assert_eq!(c.view().settings.unwrap().rev, rev);
+        // only the host locks: Ann takes the game over from Bob first
+        assert!(!a.view().can_lock && b.view().can_lock);
+        assert_eq!(a.set_lock(true).unwrap_err(), "Only the host can lock the setup");
+        a.take_host().unwrap();
+        talk(&mut [&mut a, &mut b, &mut c], 2);
+        assert_eq!((b.host(), c.host(), map_of(&mut c)), (1, 1, "Tournament Desert".into()));
         // Ann locks it: only she changes it now, and a state forged in her name or with her lock is ignored
         a.set_lock(true).unwrap();
         talk(&mut [&mut a, &mut b, &mut c], 2);
+        assert!(b.take_host().is_err(), "a locked game can't be taken over");
         let v = b.view();
         assert!(!v.can_edit && !v.lock_mine && v.locked_by.as_deref() == Some("Ann"));
         assert!(a.view().lock_mine && a.view().can_edit);
@@ -761,6 +825,42 @@ mod tests {
         talk(&mut [&mut a, &mut b, &mut c], 1);
         b.prune(PEER_TIMEOUT_MS + 1);
         assert!(b.view().can_edit && b.view().locked_by.is_none());
+    }
+
+    #[test]
+    fn a_started_game_is_fixed_and_closed_to_newcomers() {
+        let (mut a, mut b, mut c) = (Lobby::default(), Lobby::default(), Lobby::default());
+        a.set_self(1, "Ann", Some(true));
+        b.set_self(2, "Bob", Some(false));
+        c.set_self(3, "Cy", Some(false));
+        a.set_settings(settings()).unwrap();
+        talk(&mut [&mut a, &mut b], 2);
+        // a guest's word that the game started is ignored; the host's is heard
+        b.set_started(true);
+        assert!(b.view().started_by.is_none());
+        a.set_started(true);
+        talk(&mut [&mut a, &mut b], 2);
+        let v = b.view();
+        assert_eq!(v.started_by.as_deref(), Some("Ann"));
+        assert!(!v.can_edit && !v.left_out && !a.view().can_lock);
+        assert_eq!(b.set_settings(settings()).unwrap_err(), "Ann has started the game");
+        assert!(b.take_host().is_err());
+        assert!(b.launch_env([10, 77, 0, 2], &[]).is_ok());
+        // Cy comes later: he sees it and can't join it
+        talk(&mut [&mut a, &mut b, &mut c], 2);
+        assert!(c.view().left_out);
+        assert_eq!(c.launch_env([10, 77, 0, 3], &[]).unwrap_err(), "Ann started the game before you came");
+        // the host's game closes: the room opens again
+        a.set_started(false);
+        talk(&mut [&mut a, &mut b, &mut c], 2);
+        assert!(c.view().can_edit && !c.view().left_out && c.view().started_by.is_none());
+        // a host who leaves takes their started game with them
+        a.set_started(true);
+        talk(&mut [&mut a, &mut b, &mut c], 2);
+        b.prune(PEER_TIMEOUT_MS + 1);
+        c.prune(PEER_TIMEOUT_MS + 1);
+        talk(&mut [&mut b, &mut c], 2);
+        assert!(c.view().started_by.is_none() && c.view().can_edit);
     }
 
     #[test]

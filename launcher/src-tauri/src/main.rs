@@ -1193,8 +1193,16 @@ fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::Sta
     // Wait for it on a thread of its own: a finished child nobody waits for stays a zombie on Linux, and a game that
     // dies at start tells the player why instead of just vanishing.
     let (log, started, handle) = (engine_log(&app)?, std::time::Instant::now(), app.clone());
+    // The host's game is open: the room's setup stays put and only the players here now may join, until it closes.
+    let room = room.unwrap_or(false);
+    if room {
+        zh.0.lock().unwrap().set_started(true);
+    }
     std::thread::spawn(move || {
         let ok = child.wait().map(|s| s.success()).unwrap_or(true);
+        if room {
+            handle.state::<ZhLobby>().0.lock().unwrap().set_started(false);
+        }
         let text = std::fs::read_to_string(&log).unwrap_or_default();
         if let Some(msg) = launch::early_death(&text, ok, started.elapsed().as_secs()) {
             let _ = handle.emit("game-died", msg);
@@ -1447,7 +1455,7 @@ fn zh_lobby_room(
     if !(2..=8).contains(&starts) {
         return Err(format!("{map:?} is for {starts} players, which isn't a multiplayer map"));
     }
-    let settings = zh_lobby::RoomSettings { map, official, game, starts, cash, speed, limit_superweapons, ai, host: 0, lock: None, rev: 0 };
+    let settings = zh_lobby::RoomSettings { map, official, game, starts, cash, speed, limit_superweapons, ai, host: 0, lock: None, started: vec![], rev: 0 };
     lobby.0.lock().unwrap().set_settings(settings)
 }
 
@@ -1461,6 +1469,12 @@ fn zh_lobby_place(lobby: tauri::State<ZhLobby>, place: zh_lobby::Place) -> Resul
 #[tauri::command]
 fn zh_lobby_lock(lobby: tauri::State<ZhLobby>, locked: bool) -> Result<(), String> {
     lobby.0.lock().unwrap().set_lock(locked)
+}
+
+/// Make this player's game the room's host, for when someone else chose the map first.
+#[tauri::command]
+fn zh_lobby_take_host(lobby: tauri::State<ZhLobby>) -> Result<(), String> {
+    lobby.0.lock().unwrap().take_host()
 }
 
 // ---- Red Alert 2 -----------------------------------------------------------------------------------
@@ -1826,7 +1840,7 @@ fn main() {
             map_share_view, map_share_send, map_share_reply, map_share_cancel, map_share_dismiss, map_share_auto_accept,
             relay_connect, relay_disconnect, room_password_save, room_passwords_saved, relay_connection, relay_forget_key, relay_status, relay_diagnostics, relay_set_ai, relay_set_ai_lock,
             mods_list, mods_get, mods_poll, downloads_dir, mods_cancel_watch, mods_install, mods_remove, open_mods_folder, game_art, open_homepage, open_download_page, icons_install, set_control_bar,
-            launch_game, launch_editor, zh_lobby_poll, zh_lobby_room, zh_lobby_place, zh_lobby_lock,
+            launch_game, launch_editor, zh_lobby_poll, zh_lobby_room, zh_lobby_place, zh_lobby_lock, zh_lobby_take_host,
             set_game, ra2_detect, ra2_country_flags, ra2_game_art, ra2_check_dir, ra2_set_settings, ra2_set_gfx, ra2_maps, ra2_map_view, ra2_open_maps_folder, ra2_community_packs, ra2_install_community_packs, ra2_launch, ra2_lobby_poll, ra2_lobby_seat, ra2_lobby_room, ra2_lobby_start
         ])
         .run(tauri::generate_context!())

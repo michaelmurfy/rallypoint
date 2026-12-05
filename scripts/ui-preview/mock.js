@@ -38,8 +38,9 @@ const ra2Maps = [["Little Big Lake", 4, "yr"], ["Golden State Fwy", 6, "yr"], ["
   .map(([name, players, game], i) => ({ path: `/Users/me/Library/Application Support/GeneralsZH/RA2Maps/${name.replace(/[^A-Za-z ]/g, "")}.${game === "yr" ? "yrm" : "mpr"}`, name, players, game, size_kb: 60 + i * 23 }));
 const lobby = { seat: { side: -1, color: -1, start: -1, team: -1, ready: false }, settings: null, changedAt: 0 };
 // Zero Hour multiplayer (#zhonline@online as the master, #zhguest as a guest, #zhempty for no setup yet,
-// #zhnomap for a map the guest does not have, #zhlock for a setup Sam has locked, #zhold for a server without the AI lock)
-const zhGuest = hash.includes("zhguest");
+// #zhnomap for a map the guest does not have, #zhlock for a setup Sam has locked, #zhold for a server without the AI lock,
+// #zhstarted for the host's game open, #zhlate with it started before this player came)
+let zhGuest = hash.includes("zhguest") || hash.includes("zhlate");
 const zh = { settings: null, lockBy: hash.includes("zhlock") ? "Sam" : null, place: {} }; // lockBy: "Sam", "me" or null
 // what the preview's game calls its colours (the real list comes from the player's own Multiplayer.ini)
 const ZH_COLORS = [["Gold", [221, 226, 13]], ["Red", [255, 0, 0]], ["Blue", [2, 50, 255]], ["Green", [62, 209, 46]],
@@ -99,7 +100,8 @@ const handlers = {
     const playing = hash.includes("zhplaying");
     const me = { name: "Michaels-Mac", host: !zhGuest, me: true, place: zh.place, playing };
     const sam = { name: "Sam", host: zhGuest, me: false, place: { faction: "FactionAmerica", team: 0, start: 2, color: 2 }, playing }, dana = { name: "Dana", host: false, me: false, place: {}, playing: false };
-    return { am_host: !zhGuest, can_edit: !playing && zh.lockBy !== "Sam", locked_by: zh.lockBy === "me" ? me.name : zh.lockBy, lock_mine: zh.lockBy === "me",
+    const started = hash.includes("zhstarted") || hash.includes("zhlate"), canEdit = !playing && !started && zh.lockBy !== "Sam";
+    return { am_host: !zhGuest, can_edit: canEdit, can_lock: canEdit && !zhGuest && !!picked, started_by: started ? (zhGuest ? "Sam" : me.name) : null, left_out: hash.includes("zhlate"), locked_by: zh.lockBy === "me" ? me.name : zh.lockBy, lock_mine: zh.lockBy === "me",
       settings: picked && structuredClone(picked), players: zhGuest ? [sam, me, dana] : [me, sam, dana] };
   },
   zh_lobby_room: (s) => {
@@ -109,6 +111,10 @@ const handlers = {
   },
   zh_lobby_place: ({ place }) => { zh.place = Object.fromEntries(Object.entries(place).filter(([, v]) => v != null)); },
   multiplayer_colors: async () => ZH_COLORS,
+  zh_lobby_take_host: () => {
+    if (zh.lockBy === "Sam") throw new Error("Sam has locked the game");
+    zhGuest = false;
+  },
   zh_lobby_lock: ({ locked }) => {
     if (zh.lockBy === "Sam") throw new Error("Sam has locked the game");
     zh.lockBy = locked ? "me" : null;
