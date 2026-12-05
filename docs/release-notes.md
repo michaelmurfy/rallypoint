@@ -1,3 +1,12 @@
+## Rallypoint 1.1.0-beta.6
+
+**Linux and Mac play the same game again, and the room setup is tidier.**
+
+- **Linux/Mac desync fixed.** Linux silently failed to load the standard skirmish scripts (a wrong-case first folder in the file lookup) and played on with the map's script lists while macOS loaded the real ones, so every cross-platform game went out of sync within seconds. Both sides now load the same file.
+- **In-game chat you can read.** Chat and beacon text crossed platforms garbled; it now travels the same way everywhere.
+- **Linux LAN addresses.** The LAN lobby and Options IP box listed loopback only on some machines; they now list the real adapters. GPU-less machines get a software Vulkan fallback at setup.
+- **Tidier setup.** The multiplayer setup and Online page were tidied, and the setup locks while a match runs.
+
 ## Rallypoint 1.1.0-beta.5
 
 **Sync verdicts you can trust, and the lobby waits for everyone.**
