@@ -1,0 +1,56 @@
+--- a/Core/GameEngineDevice/Source/Win32Device/Common/Win32LocalFileSystem.cpp
++++ b/Core/GameEngineDevice/Source/Win32Device/Common/Win32LocalFileSystem.cpp
+@@ -72,7 +72,29 @@
+     {
+         if (pathCurrent.empty())
+         {
+-            pathFixed /= p;
++            // First component (e.g. "data" in "data/Scripts/..."): take it literally when it
++            // exists (or for writes, where it may yet be created), else case-match it against
++            // the working directory like every other component. Taking it literally unconditionally
++            // broke every relative lookup with a wrong-case first component on case-sensitive
++            // filesystems: the next iteration then scanned a directory that does not exist.
++            if (std::filesystem::exists(p, ec) || (access & File::WRITE))
++            {
++                pathFixed /= p;
++                pathCurrent /= p;
++                continue;
++            }
++            std::filesystem::path firstHit;
++            for (auto& entry : std::filesystem::directory_iterator(std::filesystem::path("."), ec))
++            {
++                if (::strcasecmp(entry.path().filename().string().c_str(), p.string().c_str()) == 0)
++                {
++                    firstHit = entry.path().filename();
++                    break;
++                }
++            }
++            if (firstHit.empty())
++                return std::filesystem::path();
++            pathFixed /= firstHit;
+             pathCurrent /= p;
+             continue;
+         }
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/Map/SidesList.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/Map/SidesList.cpp
+@@ -517,7 +517,8 @@
+ 		}
+ 	}
+ 	if (!gotScripts) {
+-		AsciiString path = "data\\Scripts\\SkirmishScripts.scb";
++		// Capital D: the folder on disk is Data/, and this is the same file generateExeCRC covers.
++		AsciiString path = "Data\\Scripts\\SkirmishScripts.scb";
+ 		DEBUG_LOG(("Skirmish map using standard scripts"));
+ 		m_skirmishTeamrec.clear();
+ 		CachedFileInputStream theInputStream;
+--- a/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp
+@@ -1360,7 +1360,7 @@
+ 		// the same simulation, which is what this number says. Raise it whenever a change alters how the game plays out
+ 		// (math, logic, data handling); builds with different numbers then refuse to join each other instead of
+ 		// starting a game that goes out of sync.
+-		static const UnsignedInt kRallypointSimulationId = 16;
++		static const UnsignedInt kRallypointSimulationId = 17;
+ 		// The "Stronger AI" level changes how computer players play, so players who start with different levels are refused at the lobby.
+ 		const UnsignedInt idBlock[4] = { 0x53545052u /* "RPTS" */, kRallypointSimulationId, mathFingerprint(), (UnsignedInt)AI::boostLevel() };
+ 		exeCRC.computeCRC(idBlock, sizeof(idBlock));
