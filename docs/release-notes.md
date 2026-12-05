@@ -1,27 +1,25 @@
-## Rallypoint 1.1.0-beta.6
+## Rallypoint 1.1.0
 
-**Linux and Mac play the same game again, and the room setup is tidier.**
+**Multiplayer, set up in the launcher.** Pick the map, the rules and the computer players on a page of its own, and the whole room goes into the same game. Everything from the 1.1.0 betas, plus a few things found on the way.
 
-- **Linux/Mac desync fixed.** Linux silently failed to load the standard skirmish scripts (a wrong-case first folder in the file lookup) and played on with the map's script lists while macOS loaded the real ones, so every cross-platform game went out of sync within seconds. Both sides now load the same file.
-- **In-game chat you can read.** Chat and beacon text crossed platforms garbled; it now travels the same way everywhere.
-- **Linux LAN addresses.** The LAN lobby and Options IP box listed loopback only on some machines; they now list the real adapters. GPU-less machines get a software Vulkan fallback at setup.
-- **Tidier setup.** The multiplayer setup and Online page were tidied, and the setup locks while a match runs.
+- **A Multiplayer page.** While you're connected, a page under Online shows the room's setup on top and the map list below. Anyone can set it up: map, mod, starting cash, superweapon limit and computer players. Everyone sees the same thing with a map preview.
+- **Your own place.** Everyone picks their own general, team, start and colour. Click a free start on the map to take it, and nobody can pick one that's taken.
+- **One click into the game.** Host the game opens the host's game with the room's setup; everyone else presses Join, then Accept in the host's game when ready. The launcher no longer presses anything for you.
+- **You can see when it starts.** Once the host's game is open the room says so, the setup stays put, and anyone who turns up later can't join it. It opens again when the host's game closes.
+- **The host is in charge.** Only the host can lock the setup. If someone else beat the real host to choosing a map, **Host this game** hands it over.
+- **Stronger AI is the room's.** The level is shared by everyone in the room, and the room master can lock it.
+- **Linux and Mac play the same game.** Linux silently failed to load the standard skirmish scripts, so every game between Linux and a Mac went out of sync within seconds. Fixed, and chat and beacon text no longer arrive garbled across platforms.
+- **No more false desync warnings.** The relay compared a checksum left over from the last game with the new one and called healthy games out of sync.
+- **Crash fixes.** Firing from inside a building that had gone, and a checksum check on maps with several scripted players, both crashed the game.
+- **Linux LAN addresses.** The LAN lobby and the Options IP box show your real network adapters again, and machines without a GPU get a software Vulkan fallback at setup.
+- **Reset Rallypoint.** Settings can take the launcher back to a first run. Your game install and your maps stay.
+- **Red Alert 2.** High bridges drive at road speed without dipping into the water, moves reach the other players in network games, and Troubleshooting can download debug logs.
+- **Relay security update.** The relay's encryption library had a flaw that let anyone knock a connection over before signing in (RUSTSEC-2026-0626). **Running your own relay? Update it** (`rallypoint update`). The shared Stronger AI lock also needs the new relay.
 
-## Rallypoint 1.1.0-beta.5
+## Rallypoint 1.0.7
 
-**Sync verdicts you can trust, and the lobby waits for everyone.**
+Red Alert 2 skirmish setup now matches the Generals map viewer (full-size map, click a start position, hover previews), Stronger AI levels take extra supplies and rebuild sooner, the spy plane flies a straight corridor, the minimap lost its black speckles, and ships sail to the nearest shore.
 
-- **No more false desyncs.** The relay compared a checksum left over from a previous game against the new game's and wrongly called healthy games out of sync. Each game now starts the comparison fresh.
-- **The lobby waits for the room.** The game no longer presses Start or Accept for anyone: the host's setup waits, and guests take their place and press Accept themselves.
-- **Your own colour and start.** Everyone picks their own general, team, start position and colour, and computer players get a colour too.
-- **Crash fix.** A checksum check passed a player number where a slot number belongs and crashed on maps with several scripted players.
-- **Red Alert 2.** Moves to any cell now reach the other players in network games, and Settings > Troubleshooting downloads RA2 debug logs.
+## Rallypoint 1.0.6
 
-## Rallypoint 1.1.0-beta.4
-
-Start put the whole room straight into the same game from the Multiplayer page, anyone could set it up, and the room followed the chosen mod.
-
-## Rallypoint 1.1.0-beta.3
-
-Gave multiplayer its own page under Online (the room's setup on top, the map list below), trimmed help text across the launcher, and added Reset Rallypoint to take the launcher back to a first run.
-
+Softer shadows with the Enhanced renderer on Linux and Windows 64-bit, with a new Cloud shadow strength setting, a higher sun, a Linux debug bundle that is a real zip, and enemy building health on hover in Red Alert 2.
