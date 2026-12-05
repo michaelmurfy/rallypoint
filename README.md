@@ -62,7 +62,7 @@ tar xzf rallypoint-<version>-linux-x86_64.tar.gz --strip-components=1 -C ~/.loca
 ~/.local/bin/generals-launcher
 ```
 
-Add `vulkan-radeon` (AMD), `vulkan-intel` or `nvidia-utils` for your GPU if it isn't installed yet. After the first run Rallypoint is in your application menu.
+Add `vulkan-radeon` (AMD), `vulkan-intel` or `nvidia-utils` for your GPU if it isn't installed yet. A machine with no GPU at all (a QXL-only VM, which even ships a Vulkan driver file for hardware it doesn't have) gets `vulkan-swrast` instead, so the game renders in software. After the first run Rallypoint is in your application menu.
 
 The menu entry inside the tarball starts the launcher by name, so it only works when `~/.local/bin` is on your PATH. The installer script rewrites that line to the full path, so the menu entry always works.
 
