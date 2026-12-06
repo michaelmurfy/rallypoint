@@ -215,6 +215,7 @@ pre.log { white-space: pre-wrap; font: 11px/1.4 ui-monospace, Menlo, Consolas, m
 .mod-links { display: flex; gap: 16px; }
 .linkbtn { padding: 0; border: 0; background: none; color: var(--rose); font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; text-underline-offset: 3px; }
 .linkbtn:hover { text-decoration: underline; }
+.linkbtn:disabled { opacity: .45; cursor: not-allowed; text-decoration: none; }
 .addons .card { background: var(--bg); border: 1px solid var(--line); }
 .drop { border: 1.5px dashed var(--line); border-radius: var(--r-panel); padding: 20px; color: var(--muted); display: grid; gap: 10px; justify-items: start; }
 .drop.over { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 8%, transparent); }

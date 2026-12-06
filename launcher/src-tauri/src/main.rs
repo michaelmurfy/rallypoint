@@ -720,9 +720,12 @@ async fn mods_install(app: tauri::AppHandle, watch: tauri::State<'_, ModWatch>, 
     let dir = mods_dir(&app)?;
     let folder = match id {
         Some(id) => {
-            // An add-on may be installed before or after its base; launching it is what needs both.
-            let m = catalog()?.into_iter().find(|m| m.id == id).ok_or("unknown mod")?;
-            m.path
+            // An add-on goes in after its base: it is played on top of it, and has nothing to play on without.
+            let cat = catalog()?;
+            if let Some(base) = mods::missing_base(&cat, &id, &dir) {
+                return Err(format!("Install {} first.", base.name));
+            }
+            cat.into_iter().find(|m| m.id == id).ok_or("unknown mod")?.path
         }
         None => mods::folder_for_archive(&src).ok_or("couldn't work out a name for that mod")?,
     };

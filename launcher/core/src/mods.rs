@@ -236,6 +236,12 @@ fn link_tree(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// Build the folder to launch for an add-on: the base mod's files with the add-on's laid over them.
 /// Rebuilt every launch (it is only links) and kept out of the installed list by its leading dot.
+/// The base mod an add-on (or patch) needs when it is not installed yet, `None` when it can be installed.
+pub fn missing_base<'a>(catalog: &'a [Mod], id: &str, mods_dir: &Path) -> Option<&'a Mod> {
+    let base = catalog.iter().find(|m| m.id == id)?.addon_for.as_ref().and_then(|b| catalog.iter().find(|m| &m.id == b))?;
+    (!list_installed(mods_dir).iter().any(|i| i.folder == base.path)).then_some(base)
+}
+
 /// Put each selected mod's required base immediately before it. Later folders win where files overlap.
 pub fn with_bases(catalog: &[Mod], selected: &[String]) -> Vec<String> {
     let mut out = vec![];
@@ -415,6 +421,21 @@ mod tests {
         assert_eq!(conflict(&m, &order), None);
         let mixed = with_bases(&m, &["RiseOfTheRedsPatch".to_string(), "ColdWarCrisis".to_string()]);
         assert!(conflict(&m, &mixed).is_some(), "a total conversion on top of another is refused");
+    }
+
+    #[test]
+    fn an_addon_waits_for_its_base_mod() {
+        let m = load_manifest(include_str!("../../../mods/mods.json")).unwrap();
+        let dir = std::env::temp_dir().join(format!("gen-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(missing_base(&m, "rise-of-the-reds-patch", &dir).map(|b| b.name.as_str()), Some("Rise of the Reds"));
+        assert!(missing_base(&m, "rise-of-the-reds", &dir).is_none(), "a base mod installs on its own");
+        assert!(missing_base(&m, "no-such-mod", &dir).is_none());
+        std::fs::create_dir_all(dir.join("RiseOfTheReds")).unwrap();
+        std::fs::write(dir.join("RiseOfTheReds/!Rotr_INI.gib"), b"BIGF").unwrap();
+        assert!(missing_base(&m, "rise-of-the-reds-patch", &dir).is_none(), "once the base has game files the patch can go in");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
