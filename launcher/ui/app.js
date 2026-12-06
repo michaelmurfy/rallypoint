@@ -419,8 +419,13 @@ async function cancelWatch() {
 }
 /** Install `path`; with `id` it becomes that catalog mod. Errors are shown and the user can try another file. */
 async function installPath(path, id) {
+  // One install at a time: a second would take over the first one's progress state. The buttons are locked too; this
+  // covers a drop on the window and the path box.
+  if (store.installing) return say(`${store.installing.name === "mod" ? "A mod" : store.installing.name} is still installing. Wait for it to finish.`, "bad");
   // What was picked is what gets installed: the card swaps to a progress state right away, with nothing left to choose.
   const mod = id && store.mods.catalog.find((m) => m.id === id);
+  const base = mod && mod.addon_for && store.mods.catalog.find((b) => b.id === mod.addon_for);
+  if (base && !base.installed) return say(`Install ${base.name} first, then ${mod.name}.`, "bad");
   store.installing = { id: id || "*", name: mod ? mod.name : "mod" };
   if (id) { clearInterval(watchTimer); store.watch = null; }
   notifyMods();
@@ -1287,6 +1292,10 @@ function modCard(m, compact) {
   const waiting = store.watch && store.watch.id === m.id;
   const busy = store.installing && store.installing.id === m.id;
   const role = modRole(m);
+  // One install at a time, and an add-on waits for its base mod.
+  const needsBase = !!role.base && !role.base.installed;
+  const locked = !!store.installing || needsBase;
+  const lockWhy = store.installing ? "Another mod is installing" : needsBase ? `Install ${role.base.name} first` : undefined;
   const page = (cmd) => () => invoke(cmd, { id: m.id }).catch((e) => say(errText(e), "bad"));
   const actions = h("div", { class: "row end" });
   if (busy) {
@@ -1300,7 +1309,7 @@ function modCard(m, compact) {
     // The player brings the files: first get them from the mod's own page, then hand them over.
     actions.append(
       h("button", { class: "btn", onclick: page("open_download_page") }, "Download page"),
-      h("button", { class: "btn primary", onclick: () => choose(m.id, false) }, "Choose file…"));
+      h("button", { class: "btn primary", disabled: locked, title: lockWhy, onclick: () => choose(m.id, false) }, "Choose file…"));
   } else {
     actions.append(h("button", { class: "btn primary", onclick: () => startWatch(m) }, "Get"));
   }
@@ -1314,7 +1323,7 @@ function modCard(m, compact) {
         missingBase ? h("p", { class: "small warn-text" }, role.how) : null,
         !compact && m.notes && !m.installed ? h("details", { class: "help-inline" }, h("summary", {}, "How to install"), h("p", { class: "muted small" }, m.notes)) : null,
         h("div", { class: "mod-links" },
-          m.pick && !m.installed && !busy && !waiting ? h("button", { class: "linkbtn", onclick: () => choose(m.id, true) }, "Choose a folder instead") : null,
+          m.pick && !m.installed && !busy && !waiting ? h("button", { class: "linkbtn", disabled: locked, title: lockWhy, onclick: () => choose(m.id, true) }, "Choose a folder instead") : null,
           h("button", { class: "linkbtn", onclick: page("open_homepage") }, "Mod page"))),
       actions),
     watchBanner(m.id),
@@ -1627,20 +1636,27 @@ function modsPage() {
   const count = h("p", { class: "muted small" });
   const path = h("input", { type: "text", placeholder: "/path/to/mod.zip", "aria-label": "Path to mod" });
   const dropBusy = h("span", { class: "live busy", hidden: true, role: "status" }, h("span", { class: "spin", "aria-hidden": "true" }), "Installing…");
+  // Locked while a mod installs (see render).
+  const dropButtons = [
+    h("button", { class: "btn", onclick: () => choose(null, false) }, "Choose file…"),
+    h("button", { class: "btn ghost", onclick: () => choose(null, true) }, "Choose folder…"),
+    h("button", { class: "btn", onclick: () => { if (path.value.trim()) { installPath(path.value.trim()); path.value = ""; } } }, "Install"),
+  ];
   const drop = h("div", { class: "drop", id: "dropzone" },
     h("div", { class: "drop-main" },
       h("div", { class: "stack tight" },
         h("b", {}, "Have a mod that is not listed?"),
         h("span", { class: "small" }, "Drop it anywhere on this window, or choose it. A .zip, .7z or .rar, a folder, or an installer .exe."), dropBusy),
-      h("div", { class: "row" }, h("button", { class: "btn", onclick: () => choose(null, false) }, "Choose file…"), h("button", { class: "btn ghost", onclick: () => choose(null, true) }, "Choose folder…"))),
+      h("div", { class: "row" }, dropButtons[0], dropButtons[1])),
     h("details", { class: "help-inline" }, h("summary", {}, "Paste a path instead"),
-      h("div", { class: "row pathrow" }, path, h("button", { class: "btn", onclick: () => { if (path.value.trim()) { installPath(path.value.trim()); path.value = ""; } } }, "Install"))),
+      h("div", { class: "row pathrow" }, path, dropButtons[2])),
     h("details", { class: "help-inline" }, h("summary", {}, "It came as an .exe installer"),
       h("p", { class: "muted small" }, "Rallypoint unpacks the game archives (.big and .gib) and never runs a mod's own Windows launcher, so this works on macOS too. Shockwave is one of these."),
       h("p", { class: "muted small" }, "Inno Setup installers need a tool: ", h("code", {}, "brew install innoextract sevenzip"), " on macOS, ", h("code", {}, "sudo apt install innoextract p7zip-full"), " on Linux, or 7-Zip on Windows. Shockwave does not need one. If the mod also offers a plain .zip, take that.")));
 
   function render() {
     dropBusy.hidden = !(store.installing && store.installing.id === "*");
+    dropButtons.forEach((b) => { b.disabled = !!store.installing; b.title = store.installing ? "Another mod is installing" : ""; });
     const have = modGroups(true), other = store.mods.other, more = modGroups(false);
     const installed = store.mods.catalog.filter((m) => m.installed).length + other.filter((o) => o.folder !== PRO_FOLDER).length;
     count.textContent = installed ? `${installed} installed` : "None installed";
