@@ -402,6 +402,18 @@ mod tests {
     }
 
     #[test]
+    fn rise_of_the_reds_patch_plays_on_the_base_and_the_base_refuses_the_other_conversions() {
+        let m = load_manifest(include_str!("../../../mods/mods.json")).unwrap();
+        let by = |id: &str| m.iter().find(|x| x.id == id).unwrap();
+        assert_eq!(by("rise-of-the-reds-patch").addon_for.as_deref(), Some("rise-of-the-reds"));
+        let order = with_bases(&m, &["RiseOfTheRedsPatch".to_string()]);
+        assert_eq!(order, ["RiseOfTheReds", "RiseOfTheRedsPatch"]);
+        assert_eq!(conflict(&m, &order), None);
+        let mixed = with_bases(&m, &["RiseOfTheRedsPatch".to_string(), "ColdWarCrisis".to_string()]);
+        assert!(conflict(&m, &mixed).is_some(), "a total conversion on top of another is refused");
+    }
+
+    #[test]
     fn composes_an_addon_over_its_base_without_touching_either() {
         let t = temp("compose");
         let mods = t.join("Mods");

@@ -63,9 +63,10 @@ pub fn prepare_sync_logs(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Loading picture for a mod folder. The engine otherwise paints `Install_Final.bmp` from the game
-/// folder, which is Zero Hour's. Shockwave ships `Install_Final_shw.bmp` beside its archives.
+/// folder, which is Zero Hour's. Shockwave ships `Install_Final_shw.bmp` and Rise of the Reds
+/// `Install_Final_rotr.bmp` beside their archives.
 pub fn splash_bitmap(mod_dir: &Path) -> Option<std::path::PathBuf> {
-    for name in ["Install_Final.bmp", "Install_Final_shw.bmp"] {
+    for name in ["Install_Final.bmp", "Install_Final_shw.bmp", "Install_Final_rotr.bmp"] {
         let path = mod_dir.join(name);
         if path.is_file() {
             return Some(path);
@@ -535,6 +536,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&t);
         std::fs::create_dir_all(&t).unwrap();
         assert!(splash_bitmap(&t).is_none(), "no picture means the engine keeps Zero Hour's");
+        std::fs::write(t.join("Install_Final_rotr.bmp"), b"BM").unwrap();
+        assert_eq!(splash_bitmap(&t).unwrap().file_name().unwrap(), "Install_Final_rotr.bmp");
         std::fs::write(t.join("Install_Final_shw.bmp"), b"BM").unwrap();
         assert_eq!(splash_bitmap(&t).unwrap().file_name().unwrap(), "Install_Final_shw.bmp");
         std::fs::write(t.join("Install_Final.bmp"), b"BM").unwrap();
