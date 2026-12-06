@@ -45,13 +45,21 @@ fn ps_quote(s: &str) -> String {
 }
 
 /// Wait for the launcher to quit, swap the bundle (putting the old one back if the copy fails), and reopen it.
+/// macOS keeps the old icon for a bundle path it has seen, so the new bundle is touched and registered again, and when
+/// its icon file differs from the old one the Dock restarts (it comes back in a moment) so the new icon shows at once.
 pub fn mac_script(pid: u32, new_app: &Path, target: &Path) -> String {
     let (n, t) = (sh_quote(&new_app.to_string_lossy()), sh_quote(&target.to_string_lossy()));
+    let icon = "Contents/Resources/icon.icns";
+    let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
     format!(
         "#!/bin/sh\nwhile kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
+         cmp -s {t}/{icon} {n}/{icon} && same=1 || same=0\n\
          old={t}.old\nrm -rf \"$old\"\n\
-         if mv {t} \"$old\" && ditto {n} {t}; then rm -rf \"$old\"; else rm -rf {t}; mv \"$old\" {t}; fi\n\
-         xattr -dr com.apple.quarantine {t} 2>/dev/null\nrm -rf {n}\nopen {t}\n"
+         if mv {t} \"$old\" && ditto {n} {t}; then rm -rf \"$old\"; else rm -rf {t}; mv \"$old\" {t}; same=1; fi\n\
+         xattr -dr com.apple.quarantine {t} 2>/dev/null\nrm -rf {n}\n\
+         touch {t}\n{lsregister} -f {t} 2>/dev/null\n\
+         [ \"$same\" = 1 ] || killall Dock 2>/dev/null\n\
+         open {t}\n"
     )
 }
 
@@ -323,6 +331,9 @@ mod tests {
         let s = mac_script(42, Path::new("/t/it's/New.app"), Path::new("/Apps/Rally point.app"));
         assert!(s.contains("kill -0 42") && s.contains("'/t/it'\\''s/New.app'") && s.contains("'/Apps/Rally point.app'"));
         assert!(s.contains("open '/Apps/Rally point.app'"));
+        assert!(s.contains("touch '/Apps/Rally point.app'") && s.contains("lsregister -f '/Apps/Rally point.app'"));
+        assert!(s.contains("cmp -s '/Apps/Rally point.app'/Contents/Resources/icon.icns '/t/it'\\''s/New.app'/Contents/Resources/icon.icns"), "the icon is compared before the swap");
+        assert!(s.contains("killall Dock"));
         let w = win_script(7, Path::new("C:\\Users\\O'Neil\\setup.exe"), Path::new("C:\\App\\r.exe"), Path::new("C:\\App\\apply-update.log"));
         assert!(w.contains("-Id 7") && w.contains("'C:\\Users\\O''Neil\\setup.exe'") && w.contains("'/S','/D="));
         assert!(w.contains("'C:\\App\\apply-update.log'") && w.contains("Start-Process -FilePath 'C:\\App\\r.exe'"));
