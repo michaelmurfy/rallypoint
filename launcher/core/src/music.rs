@@ -26,6 +26,53 @@ pub struct Track {
 
 const MAX_TRACK: u32 = 64 << 20;
 
+// ---------------------------------------------------------------------------------------------
+// Linux: GStreamer
+// ---------------------------------------------------------------------------------------------
+
+/// WebKitGTK plays audio through GStreamer, and without `autoaudiosink` its web process aborts instead of reporting an
+/// error, which takes the whole launcher down (CachyOS without gst-plugins-good). Checked before a track is handed
+/// over: `Err` says what to install. `mp3` also needs a decoder (mpg123, or gst-libav's), a WAV `wavparse`.
+pub fn playback_check(mp3: bool) -> Result<(), String> {
+    if !cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    let mut dirs: Vec<PathBuf> = ["GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_PATH"]
+        .iter()
+        .filter_map(|v| std::env::var_os(v))
+        .flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>())
+        .collect();
+    dirs.extend(["/usr/lib/gstreamer-1.0", "/usr/lib64/gstreamer-1.0", "/usr/lib/x86_64-linux-gnu/gstreamer-1.0", "/usr/lib/aarch64-linux-gnu/gstreamer-1.0"].map(PathBuf::from));
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(PathBuf::from(home).join(".local/share/gstreamer-1.0/plugins"));
+    }
+    match missing_gst(&dirs, mp3) {
+        Some(what) => Err(format!(
+            "Music needs GStreamer's {what}, which this system does not have. Install gst-plugins-good (Arch, CachyOS), gstreamer1.0-plugins-good (Debian, Ubuntu) or gstreamer1-plugins-good (Fedora), then try again"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// What is missing from the plugin folders `dirs`, or `None`. When no folder has any GStreamer plugin at all, the
+/// layout is one we do not know (NixOS, a Flatpak), so nothing is reported.
+/// shortcut: looks for the plugin files rather than asking GStreamer; upgrade to `gst-inspect-1.0` if a distro hides them.
+fn missing_gst(dirs: &[PathBuf], mp3: bool) -> Option<&'static str> {
+    let has = |f: &str| dirs.iter().any(|d| d.join(f).is_file());
+    let any = dirs.iter().any(|d| std::fs::read_dir(d).is_ok_and(|mut r| r.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().starts_with("libgst")))));
+    if !any {
+        None
+    } else if !has("libgstautodetect.so") {
+        Some("audio output (autoaudiosink)")
+    } else if mp3 && !has("libgstmpg123.so") && !has("libgstlibav.so") {
+        Some("MP3 decoder")
+    } else if !mp3 && !has("libgstwavparse.so") {
+        Some("WAV reader")
+    } else {
+        None
+    }
+}
+
 /// Every MP3 under `Data\Audio\Tracks` in the archives of `dirs` (lowest priority first: the original Generals, Zero
 /// Hour, then mods). A file a later folder also has is the later folder's, as in the game. Listed with the newest
 /// folder first (a mod, then Zero Hour, then Generals), battle themes by faction, then victory and defeat, cinematics
@@ -407,6 +454,24 @@ fn pcm_wav(samples: &[i16], channels: u16, rate: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gst_plugins_are_checked_only_where_gstreamer_lives() {
+        let t = std::env::temp_dir().join(format!("rp-gst-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let dirs = vec![t.clone()];
+        assert_eq!(missing_gst(&dirs, true), None); // no plugins at all: an unknown layout
+        std::fs::write(t.join("libgstpipewire.so"), b"").unwrap();
+        assert_eq!(missing_gst(&dirs, true), Some("audio output (autoaudiosink)")); // CachyOS without gst-plugins-good
+        std::fs::write(t.join("libgstautodetect.so"), b"").unwrap();
+        assert_eq!(missing_gst(&dirs, true), Some("MP3 decoder"));
+        assert_eq!(missing_gst(&dirs, false), Some("WAV reader"));
+        std::fs::write(t.join("libgstlibav.so"), b"").unwrap();
+        std::fs::write(t.join("libgstwavparse.so"), b"").unwrap();
+        assert_eq!(missing_gst(&dirs, true), None);
+        assert_eq!(missing_gst(&dirs, false), None);
+        std::fs::remove_dir_all(&t).ok();
+    }
 
     #[test]
     fn pretty_names() {
