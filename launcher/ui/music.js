@@ -363,7 +363,7 @@ function musicPage() {
     if (music.loading) body.replaceChildren(h("div", { class: "card" }, skeletonLines(6)));
     else if (music.error) body.replaceChildren(callout("bad", music.error, h("button", { class: "btn small", onclick: () => { music.key = ""; musicLoad(); } }, "Try again")));
     else if (!musicArgs().gameDir) body.replaceChildren(h("div", { class: "card" }, emptyState("music", "No game files yet", "The music comes from your own copy of the game.", h("button", { class: "btn", onclick: () => go("settings") }, "Find game files"))));
-    else { drawList(); if (body.firstChild !== list.parentNode) body.replaceChildren(h("div", { class: "card mlistcard" }, list)); }
+    else { drawList(); if (!list.parentNode || body.firstChild !== list.parentNode) body.replaceChildren(h("div", { class: "card mlistcard" }, list)); }
   }
   function tick() {
     const a = music.audio;
