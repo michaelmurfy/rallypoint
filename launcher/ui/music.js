@@ -10,6 +10,7 @@ const music = {
   audio: null, ctx: null, analyser: null, freq: null, wave: null,
   key: "", tracks: [], loading: null, error: "", index: -1, url: "", fetching: false,
   shuffle: false, repeat: "all", // "off" | "all" | "one"
+  volume: 0.7, muted: false, gain: null,
   listeners: new Set(), canvases: new Set(), raf: 0, peaks: [], smooth: [],
 };
 const MUSIC_VIS = [["bars", "Bars"], ["scope", "Scope"], ["radar", "Radar"]];
@@ -17,6 +18,8 @@ const musicPref = (k, d) => { try { const v = localStorage.getItem("music." + k)
 const musicSave = (k, v) => { try { localStorage.setItem("music." + k, JSON.stringify(v)); } catch { /* storage unavailable */ } };
 music.shuffle = musicPref("shuffle", false);
 music.repeat = musicPref("repeat", "all");
+music.volume = musicPref("volume", 0.7);
+music.muted = musicPref("muted", false);
 
 const musicNow = () => music.tracks[music.index] || null;
 const musicPlaying = () => !!music.audio && !music.audio.paused && !music.audio.ended;
@@ -53,10 +56,10 @@ function musicElement() {
   if (music.audio) return music.audio;
   const a = music.audio = new Audio();
   a.preload = "auto";
-  a.volume = musicPref("volume", 0.7);
-  a.muted = musicPref("muted", false);
+  a.volume = music.volume;
+  a.muted = music.muted;
   a.addEventListener("ended", () => (music.repeat === "one" ? musicPlay(music.index) : musicNext(true)));
-  for (const ev of ["play", "pause", "loadedmetadata", "volumechange"]) a.addEventListener(ev, musicNotify);
+  for (const ev of ["play", "pause", "loadedmetadata"]) a.addEventListener(ev, musicNotify);
   a.addEventListener("error", () => { if (a.src) { toast("That track could not be played", "bad"); musicNotify(); } });
   if ("mediaSession" in navigator) {
     const ms = navigator.mediaSession;
@@ -76,10 +79,27 @@ function musicGraph() {
     const ctx = new Ctx();
     const an = ctx.createAnalyser();
     an.fftSize = 2048; an.smoothingTimeConstant = 0.72;
+    // Volume and mute are a gain after the analyser: the element's own volume and muted only take effect once its
+    // buffered audio has gone through the graph, a noticeable delay, and the visualiser keeps moving while muted.
+    const gain = ctx.createGain();
     ctx.createMediaElementSource(music.audio).connect(an);
-    an.connect(ctx.destination);
-    Object.assign(music, { ctx, analyser: an, freq: new Uint8Array(an.frequencyBinCount), wave: new Uint8Array(an.fftSize) });
+    an.connect(gain).connect(ctx.destination);
+    Object.assign(music, { ctx, analyser: an, gain, freq: new Uint8Array(an.frequencyBinCount), wave: new Uint8Array(an.fftSize) });
+    musicApplyVolume();
   } catch { /* no visualiser, the music still plays */ }
+}
+
+/** Volume 0..1 and mute, remembered. A short ramp, so a mute does not click. */
+function musicSetVolume(volume, muted) {
+  music.volume = volume; music.muted = muted;
+  musicSave("volume", volume); musicSave("muted", muted);
+  musicApplyVolume();
+  musicNotify();
+}
+function musicApplyVolume() {
+  const a = musicElement(), level = music.muted ? 0 : music.volume;
+  if (music.gain) { a.volume = 1; a.muted = false; music.gain.gain.setTargetAtTime(level, music.ctx.currentTime, 0.01); }
+  else { a.volume = music.volume; a.muted = music.muted; }
 }
 
 async function musicPlay(i) {
@@ -305,9 +325,9 @@ function musicPage() {
   const playBtn = h("button", { class: "mplay", type: "button", onclick: () => musicToggle() });
   const shuffleBtn = musicIconBtn("shuffle", "Shuffle", () => { music.shuffle = !music.shuffle; musicSave("shuffle", music.shuffle); musicNotify(); });
   const repeatBtn = musicIconBtn("repeat", "Repeat", () => { music.repeat = { off: "all", all: "one", one: "off" }[music.repeat]; musicSave("repeat", music.repeat); musicNotify(); });
-  const muteBtn = musicIconBtn("volume", "Mute", () => { const a = musicElement(); a.muted = !a.muted; musicSave("muted", a.muted); });
+  const muteBtn = musicIconBtn("volume", "Mute", () => musicSetVolume(music.volume || 0.7, !music.muted));
   const vol = h("input", { type: "range", class: "mvol", min: "0", max: "100", "aria-label": "Volume" });
-  vol.addEventListener("input", () => { const a = musicElement(); a.volume = vol.value / 100; a.muted = false; musicSave("volume", a.volume); musicSave("muted", false); });
+  vol.addEventListener("input", () => musicSetVolume(vol.value / 100, false));
 
   const list = h("div", { class: "mlist", role: "list" });
   const count = h("p", { class: "head-sub" });
@@ -355,9 +375,9 @@ function musicPage() {
     repeatBtn.setAttribute("aria-pressed", String(music.repeat !== "off"));
     fill(repeatBtn, icon(music.repeat === "one" ? "repeatone" : "repeat"));
     repeatBtn.title = repeatBtn.ariaLabel = { off: "Repeat is off", all: "Repeating the list", one: "Repeating this track" }[music.repeat];
-    const el = musicElement();
-    vol.value = String(Math.round((el.muted ? 0 : el.volume) * 100));
-    fill(muteBtn, icon(el.muted || el.volume === 0 ? "volmute" : "volume"));
+    vol.value = String(Math.round((music.muted ? 0 : music.volume) * 100));
+    fill(muteBtn, icon(music.muted || music.volume === 0 ? "volmute" : "volume"));
+    muteBtn.title = muteBtn.ariaLabel = music.muted ? "Unmute" : "Mute";
     player.classList.toggle("playing", playing);
     dur.textContent = musicTime(a && a.duration);
     if (music.loading) body.replaceChildren(h("div", { class: "card" }, skeletonLines(6)));
