@@ -196,16 +196,19 @@ const GAME_ZH = "zh";
 function gameChoices() {
   return [
     { id: GAME_ZH, name: "Zero Hour", folder: null, installed: true, note: "The original game" },
-    ...store.mods.catalog.map((m) => ({
+    ...store.mods.catalog.filter((m) => !m.auto).map((m) => ({
       id: m.id, name: m.name, folder: m.path, installed: !!m.installed,
       note: m.conflicts && m.conflicts.length ? "Total conversion, plays on its own" : m.addon_for ? `Plays on top of ${needsOf(m)}` : "Overhaul mod",
     })),
   ];
 }
 /** The chosen game; falls back to Zero Hour when the saved choice is no longer installed. A pre-dropdown saved selection is carried over. */
+/** The folders of a game's patches (add-ons marked `auto`): not games of their own, played with it whenever they are installed. */
+const patchFolders = (g) => store.mods.catalog.filter((x) => x.auto && x.installed && g && x.addon_for === g.id).map((x) => x.path);
 function selectedGame() {
   const p = prefs.get(), all = gameChoices();
-  const byId = all.find((g) => g.id === p.game && g.installed);
+  const saved = (store.mods.catalog.find((m) => m.id === p.game && m.auto) || {}).addon_for || p.game; // a patch chosen before it became automatic
+  const byId = all.find((g) => g.id === saved && g.installed);
   if (byId) return byId;
   const legacy = all.find((g) => g.folder && g.installed && (p.mods || []).includes(g.folder));
   return legacy || all[0];
@@ -224,7 +227,7 @@ function toggleExtra(folder, on) {
 /** What the engine loads, bottom layer first: the bundled icons, the chosen game, then the ticked extras. */
 function launchFolders(g = selectedGame(), extras = selectedExtras()) {
   const has = (f) => store.mods.other.some((o) => o.folder === f);
-  return [...(has(ICON_FOLDER) ? [ICON_FOLDER] : []), ...(store.cfg && store.cfg.control_bar === "pro" && has(PRO_FOLDER) ? [PRO_FOLDER] : []), ...(g.folder ? [g.folder] : []), ...extras];
+  return [...(has(ICON_FOLDER) ? [ICON_FOLDER] : []), ...(store.cfg && store.cfg.control_bar === "pro" && has(PRO_FOLDER) ? [PRO_FOLDER] : []), ...(g.folder ? [g.folder, ...patchFolders(g)] : []), ...extras];
 }
 /** The names of the games an official map comes with (its tags). */
 const gameNames = (m) => (m.games || []).map((id) => (gameChoices().find((g) => g.id === id) || { name: id }).name.replace(/^C&C: /, ""));
@@ -232,7 +235,7 @@ const gameNames = (m) => (m.games || []).map((id) => (gameChoices().find((g) => 
 function officialFolders(m) {
   const id = m.games.includes(selectedGame().id) ? selectedGame().id : m.games[0];
   const g = gameChoices().find((c) => c.id === id);
-  return g && g.folder ? [g.folder] : [];
+  return g && g.folder ? [g.folder, ...patchFolders(g)] : [];
 }
 let iconsJob = null;
 /** Sharp command-bar icons. Setup downloads them on its own; they load with every game. */
@@ -1254,9 +1257,11 @@ function gameFilesPanel(onChange, game = "generals") {
 /** What a mod is and how it is played, in one line. */
 function modRole(m) {
   const base = m.addon_for ? store.mods.catalog.find((b) => b.id === m.addon_for) : null;
+  if (base && m.auto) return { pill: `Patch for ${base.name}`, how: base.installed ? `${base.name} plays with it automatically once it is installed.` : `Needs ${base.name} installed first. Rallypoint applies it on its own.`, base };
   if (base) return { pill: `Add-on for ${base.name}`, how: base.installed ? `Plays together with ${base.name}, which is already installed.` : `Needs ${base.name} installed first. Rallypoint plays the two together.`, base };
-  const adds = store.mods.catalog.filter((x) => x.addon_for === m.id).map((x) => x.name);
-  return { pill: "Plays on its own", how: adds.length ? `Play it by itself, or add ${adds.join(" and ")} on top.` : "Play it by itself.", base: null };
+  const adds = store.mods.catalog.filter((x) => x.addon_for === m.id && !x.auto).map((x) => x.name);
+  const patches = store.mods.catalog.filter((x) => x.addon_for === m.id && x.auto).map((x) => x.name);
+  return { pill: "Plays on its own", how: [adds.length ? `Play it by itself, or add ${adds.join(" and ")} on top.` : "Play it by itself.", patches.length ? `${patches.join(" and ")} is applied automatically once installed.` : ""].join(" ").trim(), base: null };
 }
 
 /** Two letters to stand for a mod where a picture would be: "C&C: Shockwave Chaos" -> "SC". */

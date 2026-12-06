@@ -121,7 +121,7 @@ Rallypoint plays Red Alert 2 and Yuri's Revenge with its own engine, a from-scra
 2. Press **Choose file…** (`.zip`, `.7z`, `.rar`, `.tar.gz`, or an installer `.exe`) or **Choose folder…**. You can also drop it on the window.
 3. Pick it on the Play tab.
 
-Listed mods: **Shockwave**, its add-on **Shockwave Chaos** (played on top of Shockwave), **Rise of the Reds** with its official 1.86 patch (played on top of 1.85), and **Cold War Crisis**. Rise of the Reds and Cold War Crisis are total conversions: each plays on its own, not with Shockwave, Chaos or each other. Anything else you add shows up as a tick box on top of the game.
+Listed mods: **Shockwave**, its add-on **Shockwave Chaos** (played on top of Shockwave), **Rise of the Reds** with its official 1.86 patch (applied automatically once installed), and **Cold War Crisis**. Rise of the Reds and Cold War Crisis are total conversions: each plays on its own, not with Shockwave, Chaos or each other. Anything else you add shows up as a tick box on top of the game.
 
 - **Why not download in the app?** Mod sites such as ModDB block automated downloads, so you fetch the file yourself and Rallypoint does the installing. A small chore, but it keeps us on the right side of those sites.
 - **Installers:** Shockwave's Windows installer is unpacked by Rallypoint itself, on Mac and PC, and its own launcher is never started. For other installers, `innoextract` or 7-Zip does the same job (`brew install sevenzip innoextract`, `sudo apt install p7zip-full innoextract unzip`, or [7-Zip](https://www.7-zip.org/)).
