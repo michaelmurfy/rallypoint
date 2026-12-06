@@ -1,0 +1,18 @@
+The host's starting cash drop-down showed the first amount ($10,000) when the game's cash was not in its list (GEN_AUTO_CASH, a mod's amount): the list was filled before the cash was set. updateGameOptions now refills it, which adds the amount. View only.
+
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp
+index 62d8af3..2dd81d3 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/LanGameOptionsMenu.cpp
+@@ -1202,7 +1202,10 @@ void updateGameOptions()
+       }
+     }
+ 
+-    DEBUG_ASSERTCRASH( index < itemCount, ("Could not find new starting cash amount %d in list", theGame->getStartingCash().countMoney() ) );
++    // Rallypoint: the host's list is filled before its starting cash is set (saved, or GEN_AUTO_CASH), so an amount that
++    // is not in the game's list showed the first one ($10,000); refilling the list adds the amount and selects it.
++    if ( index == itemCount )
++      PopulateStartingCashComboBox(comboBoxStartingCash, theGame);
+ 	}
+ }
+ 
