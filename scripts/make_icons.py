@@ -1,7 +1,7 @@
 """Generates the Rallypoint icon set from code: python3 scripts/make_icons.py
-Writes launcher/src-tauri/icons/* (png sizes, icon.ico, icon.icns on macOS) and launcher/ui/logo.png.
+Writes launcher/src-tauri/icons/* (png sizes, icon.ico, icon.icns) and launcher/ui/logo.png.
 Original artwork: a shield with a star and chevrons, and a rally pennant behind it. Palette: crimson tile, gold shield, ivory pennant."""
-import math, os, struct, subprocess, sys, tempfile
+import io, math, os, struct, tempfile
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 S = 4096                      # work at 4x of 1024, then downsample
@@ -45,12 +45,15 @@ def chevron(cx, apex_y, half_w, rise, thick):
     bot = [(cx + half_w, apex_y - rise + thick), (cx, apex_y + thick), (cx - half_w, apex_y - rise + thick)]
     return [p(x, y) for x, y in top + bot]
 
-def render(simple=False):
+def render(simple=False, bleed=False):
+    """`bleed`: the tile fills the whole canvas and has no ring. macOS masks the icon itself, and an icon with a
+    transparent margin is put on a light plate (the "border" in the Dock) on macOS 26."""
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     # background tile
     bg = gradient(S, (142, 24, 30), (46, 7, 11)).convert("RGBA")
-    mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([p(24, 24), p(1000, 1000)], radius=S * 0.2, fill=255)
+    mask = Image.new("L", (S, S), 255 if bleed else 0)
+    if not bleed:
+        ImageDraw.Draw(mask).rounded_rectangle([p(24, 24), p(1000, 1000)], radius=S * 0.2, fill=255)
     # soft top highlight: a vertical alpha ramp, so there is no visible edge
     ramp = Image.new("L", (1, S))
     for y in range(S):
@@ -60,7 +63,8 @@ def render(simple=False):
     bg = Image.alpha_composite(bg, glow)
     img.paste(bg, (0, 0), mask)
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([p(44, 44), p(980, 980)], radius=S * 0.18, outline=(214, 226, 230, 90), width=int(S * 0.006))
+    if not bleed:
+        d.rounded_rectangle([p(44, 44), p(980, 980)], radius=S * 0.18, outline=(214, 226, 230, 90), width=int(S * 0.006))
 
     if not simple:
         # pennant on a pole, behind the shield
@@ -97,8 +101,11 @@ def render(simple=False):
 
 def save_sizes():
     full, simple = render(), render(simple=True)
+    mac_full, mac_simple = render(bleed=True), render(simple=True, bleed=True)
     def at(n):
         return (simple if n <= 48 else full).resize((n, n), Image.LANCZOS)
+    def at_mac(n):
+        return (mac_simple if n <= 48 else mac_full).resize((n, n), Image.LANCZOS)
     os.makedirs(ICONS, exist_ok=True)
     at(1024).save(os.path.join(ICONS, "icon.png"))
     at(32).save(os.path.join(ICONS, "32x32.png"))
@@ -119,15 +126,15 @@ def save_sizes():
         out += struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(b), offset)
         offset += len(b)
     open(os.path.join(ICONS, "icon.ico"), "wb").write(out + b"".join(blobs))
-    # .icns (macOS only: needs iconutil)
-    if sys.platform == "darwin":
-        with tempfile.TemporaryDirectory() as d:
-            iconset = os.path.join(d, "icon.iconset")
-            os.mkdir(iconset)
-            for base in (16, 32, 128, 256, 512):
-                at(base).save(os.path.join(iconset, f"icon_{base}x{base}.png"))
-                at(base * 2).save(os.path.join(iconset, f"icon_{base}x{base}@2x.png"))
-            subprocess.run(["iconutil", "-c", "icns", iconset, "-o", os.path.join(ICONS, "icon.icns")], check=True)
+    # .icns written directly (no iconutil, so any OS can make it): a type tag, a length and a PNG per entry
+    entries = [(b"icp4", 16), (b"icp5", 32), (b"ic11", 32), (b"ic12", 64), (b"ic07", 128), (b"ic13", 256),
+               (b"ic08", 256), (b"ic14", 512), (b"ic09", 512), (b"ic10", 1024)]
+    body = b""
+    for tag, n in entries:
+        buf = io.BytesIO()
+        at_mac(n).save(buf, "PNG")
+        body += tag + struct.pack(">I", 8 + len(buf.getvalue())) + buf.getvalue()
+    open(os.path.join(ICONS, "icon.icns"), "wb").write(b"icns" + struct.pack(">I", 8 + len(body)) + body)
     # preview sheet for eyeballing (not committed)
     sheet = Image.new("RGBA", (1024 + 40 + 256 + 40 + 64 * 3 + 40, 1024), (240, 240, 240, 255))
     sheet.paste(at(1024), (0, 0), at(1024))
