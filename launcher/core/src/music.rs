@@ -25,6 +25,10 @@ pub struct Track {
 // ---------------------------------------------------------------------------------------------
 
 const MAX_TRACK: u32 = 64 << 20;
+/// Files smaller than this are sound clips (a victory or defeat sting, 5 to 15 seconds), not music: left out of the list.
+/// shortcut: judged by size (about 30 seconds at the games' 128 kbps), not by decoding the length; upgrade if a mod ships
+/// short clips at a high bit rate or long tracks at a very low one.
+const MIN_TRACK: u32 = 512 << 10;
 
 // ---------------------------------------------------------------------------------------------
 // Linux: GStreamer
@@ -76,15 +80,16 @@ fn missing_gst(dirs: &[PathBuf], mp3: bool) -> Option<&'static str> {
 /// Every MP3 under `Data\Audio\Tracks` in the archives of `dirs` (lowest priority first: the original Generals, Zero
 /// Hour, then mods). A file a later folder also has is the later folder's, as in the game. Listed with the newest
 /// folder first (a mod, then Zero Hour, then Generals), battle themes by faction, then victory and defeat, cinematics
-/// and credits. The game's data has no song titles (`Music.ini` names are `Game_USA_01`, the MP3 tags are empty), so
+/// and credits; clips under `MIN_TRACK` are not listed. `names` is each mod folder's name in the catalog (the heading of
+/// its tracks), else the folder's own name made readable. The game's data has no song titles (`Music.ini` names are `Game_USA_01`, the MP3 tags are empty), so
 /// the titles are the soundtrack's (`SOUNDTRACK`), with what each file is for as the note.
-pub fn zh_tracks(dirs: &[PathBuf]) -> Result<Vec<Track>, String> {
+pub fn zh_tracks(dirs: &[PathBuf], names: &HashMap<String, String>) -> Result<Vec<Track>, String> {
     let mut found: Vec<(usize, Track)> = Vec::new();
     for (rank, dir) in dirs.iter().enumerate() {
-        let album = zh_album(dir);
+        let album = zh_album(dir, names);
         for a in crate::generals::archives(dir) {
             let Ok(entries) = crate::generals::list(&a) else { continue };
-            for e in entries.into_iter().filter(|e| is_zh_track(&e.name) && e.size > 0) {
+            for e in entries.into_iter().filter(|e| is_zh_track(&e.name) && e.size >= MIN_TRACK) {
                 let file = e.path.rsplit('\\').next().unwrap_or(&e.path);
                 let stem = &file[..file.len().saturating_sub(4)];
                 if stem.to_ascii_lowercase().starts_with("silence") {
@@ -123,7 +128,7 @@ pub fn zh_audio(dirs: &[PathBuf], id: &str) -> Result<Vec<u8>, String> {
 }
 
 /// The titles of the Generals and Zero Hour soundtracks for the in-game themes, by file name.
-const SOUNDTRACK: [(&str, &str); 33] = [
+const SOUNDTRACK: [(&str, &str); 34] = [
     ("USA_01", "Fight For Peace"), ("USA_02", "Enemies Of The Free World"), ("USA_03", "Search And Destroy"),
     ("USA_04", "Preserving Freedom"), ("USA_05", "Makin' A Sweep"), ("USA_06", "Generals Main Theme"),
     ("USA_07", "Commanche Down"), ("USA_08", "In The Field"), ("USA_09", "Rescue Ops"),
@@ -136,43 +141,59 @@ const SOUNDTRACK: [(&str, &str); 33] = [
     ("GLA_04", "The Sacrifice"), ("GLA_05", "Dancing With Snakes"), ("GLA_06", "Glory"),
     ("GLA_07", "Tides Of Wrath"), ("GLA_08", "Our Day Has Come"), ("GLA_09", "Uprising"),
     ("GLA_10", "Resistance"), ("GLA_11", "GLA Anthem"),
+    ("ROTR_Credits", "Song of the Plains"), // Rise of the Reds: the title in the file's own tag; its other tags only say "ROTR ECA 5"
 ];
 
 fn is_zh_track(name: &str) -> bool {
     name.starts_with("data\\audio\\tracks\\") && name.ends_with(".mp3")
 }
 
-fn zh_album(dir: &Path) -> String {
+fn zh_album(dir: &Path, names: &HashMap<String, String>) -> String {
     if dir.join("INIZH.big").is_file() {
         "Zero Hour".into()
     } else if dir.join("INI.big").is_file() {
         "Generals".into()
     } else {
-        dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        names.get(&folder).cloned().unwrap_or_else(|| pretty(&folder))
     }
 }
 
-/// Battle themes (USA, China, GLA), victory and defeat, cinematics, credits, anything else.
+/// Battle themes (USA, China, GLA, then Rise of the Reds' Russia and ECA), victory and defeat, loading and cinematics,
+/// credits, anything else.
 fn zh_order(id: &str) -> (u8, u8) {
-    let stem = id.rsplit('\\').next().unwrap_or(id);
-    let side = |s: &str| if s.contains("usa") { 0 } else if s.contains("chi") { 1 } else if s.contains("gla") { 2 } else { 3 };
-    let kind = if stem.starts_with("end_credits") { 3 } else if stem.starts_with("end_") { 1 } else if stem.starts_with("c_") { 2 } else if side(stem) < 3 { 0 } else { 4 };
+    let file = id.rsplit('\\').next().unwrap_or(id);
+    let stem = file.strip_suffix(".mp3").unwrap_or(file);
+    let side = |s: &str| {
+        if s.contains("usa") { 0 } else if s.contains("chi") { 1 } else if s.contains("gla") { 2 }
+        else if s.starts_with("rus_") { 3 } else if s.starts_with("eu_") { 4 } else { 9 }
+    };
+    let kind = if stem.contains("credits") { 3 }
+        else if stem.starts_with("end_") || stem.ends_with("_victory") || stem.ends_with("_defeat") { 1 }
+        else if stem.starts_with("c_") || stem.ends_with("_loading") { 2 }
+        else if side(stem) < 9 { 0 } else { 4 };
     (kind, side(stem))
 }
 
 /// `usa_01` -> `USA 1`, `chi_10` -> `China 10`, `end_glaf` -> `GLA defeat`, `c_chi01b` -> `China cinematic 1b`,
-/// `end_credits` -> `Credits`; any other name is made readable as it is.
+/// `end_credits` -> `Credits`, Rise of the Reds' `rus_03` -> `Russia 3`, `eu_loading` -> `ECA loading`; any other name
+/// is made readable as it is.
 fn zh_title(name: &str) -> String {
     let stem = &name.to_ascii_lowercase()[..];
     let side = |s: &str| match s {
         "usa" => Some("USA"),
         "chi" | "china" => Some("China"),
         "gla" => Some("GLA"),
+        "rus" => Some("Russia"),
+        "eu" => Some("ECA"),
         _ => None,
     };
     let num = |s: &str| s.trim_start_matches('0').to_string();
-    if stem == "end_credits" {
+    if stem == "end_credits" || stem == "rotr_credits" {
         return "Credits".into();
+    }
+    if stem == "rotr_shell" {
+        return "Menu theme".into();
     }
     if let Some(rest) = stem.strip_prefix("end_") {
         let (who, lost) = rest.strip_suffix('f').map_or((rest, false), |r| (r, true));
@@ -191,6 +212,9 @@ fn zh_title(name: &str) -> String {
     if let Some((who, n)) = stem.split_once('_') {
         if let (Some(s), true) = (side(who), !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
             return format!("{s} {}", num(n));
+        }
+        if let (Some(s), true) = (side(who), ["victory", "defeat", "loading"].contains(&n)) {
+            return format!("{s} {n}");
         }
     }
     title_case(&pretty(name))
@@ -492,6 +516,35 @@ mod tests {
         assert_eq!(zh_title("c_chix01"), "China cinematic X1");
         assert_eq!(zh_title("end_credits"), "Credits");
         assert_eq!(zh_title("hell_march"), "Hell March");
+        assert_eq!(zh_title("EU_05"), "ECA 5");
+        assert_eq!(zh_title("RUS_10"), "Russia 10");
+        assert_eq!(zh_title("RUS_Loading"), "Russia loading");
+        assert_eq!(zh_title("EU_Victory"), "ECA victory");
+        assert_eq!(zh_title("ROTR_Shell"), "Menu theme");
+        assert_eq!(zh_title("ROTR_Credits"), "Credits");
+    }
+
+    #[test]
+    fn a_mods_tracks_get_its_catalog_name_and_leave_out_the_clips() {
+        let t = std::env::temp_dir().join(format!("rp-music-rotr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let m = t.join("RiseOfTheReds");
+        std::fs::create_dir_all(&m).unwrap();
+        let song = vec![1u8; MIN_TRACK as usize];
+        let rows: Vec<(&str, &[u8])> = vec![
+            ("Data\\Audio\\Tracks\\EU_Victory.mp3", &song[..80_000]), ("Data\\Audio\\Tracks\\EU_Defeat.mp3", &song[..200_000]),
+            ("Data\\Audio\\Tracks\\EU_05.mp3", &song), ("Data\\Audio\\Tracks\\RUS_Loading.mp3", &song), ("Data\\Audio\\Tracks\\RUS_02.mp3", &song),
+            ("Data\\Audio\\Tracks\\ROTR_Credits.mp3", &song), ("Data\\Audio\\Tracks\\ROTR_Shell.mp3", &song),
+        ];
+        std::fs::write(m.join("!Rotr_Music.gib"), crate::generals::test_big(&rows)).unwrap();
+        let names = HashMap::from([("RiseOfTheReds".to_string(), "Rise of the Reds".to_string())]);
+        let got: Vec<(String, String)> = zh_tracks(&[m.clone()], &names).unwrap().into_iter().map(|t| (t.album, t.title)).collect();
+        let want = ["Russia 2", "ECA 5", "Russia loading", "Song of the Plains", "Menu theme"];
+        assert_eq!(got.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), want, "battle themes, then loading, credits, the rest; no victory or defeat clips");
+        assert!(got.iter().all(|(a, _)| a == "Rise of the Reds"));
+        let plain: Vec<String> = zh_tracks(&[m], &HashMap::new()).unwrap().into_iter().map(|t| t.album).collect();
+        assert_eq!(plain[0], "Rise Of The Reds", "a folder that is not in the catalog is made readable");
+        std::fs::remove_dir_all(&t).ok();
     }
 
     #[test]
@@ -502,13 +555,15 @@ mod tests {
             std::fs::create_dir_all(d).unwrap();
             std::fs::write(d.join(ini), crate::generals::test_big(&[])).unwrap();
         }
-        std::fs::write(g.join("Music.big"), crate::generals::test_big(&[("Data\\Audio\\Tracks\\USA_01.mp3", b"old"), ("Data\\Audio\\Tracks\\End_Credits.mp3", b"c"), ("Data\\Audio\\Tracks\\Silence60.mp3", b"s")])).unwrap();
-        std::fs::write(z.join("MusicZH.big"), crate::generals::test_big(&[("Data\\Audio\\Tracks\\USA_01.mp3", b"new"), ("Data\\Audio\\Tracks\\GLA_10.mp3", b"g")])).unwrap();
+        let song = |tag: &[u8]| [tag, &vec![0u8; MIN_TRACK as usize][..]].concat();
+        let (old, credits, silence, new, gla) = (song(b"old"), song(b"c"), song(b"s"), song(b"new"), song(b"g"));
+        std::fs::write(g.join("Music.big"), crate::generals::test_big(&[("Data\\Audio\\Tracks\\USA_01.mp3", &old), ("Data\\Audio\\Tracks\\End_Credits.mp3", &credits), ("Data\\Audio\\Tracks\\Silence60.mp3", &silence), ("Data\\Audio\\Tracks\\End_USA.mp3", b"clip")])).unwrap();
+        std::fs::write(z.join("MusicZH.big"), crate::generals::test_big(&[("Data\\Audio\\Tracks\\USA_01.mp3", &new), ("Data\\Audio\\Tracks\\GLA_10.mp3", &gla)])).unwrap();
         let dirs = vec![g, z];
-        let tracks = zh_tracks(&dirs).unwrap();
+        let tracks = zh_tracks(&dirs, &HashMap::new()).unwrap();
         let got: Vec<(&str, &str, &str)> = tracks.iter().map(|t| (t.album.as_str(), t.title.as_str(), t.note.as_str())).collect();
         assert_eq!(got, vec![("Zero Hour", "Fight For Peace", "USA 1"), ("Zero Hour", "Resistance", "GLA 10"), ("Generals", "Credits", "")]);
-        assert_eq!(zh_audio(&dirs, "data\\audio\\tracks\\usa_01.mp3").unwrap(), b"new");
+        assert!(zh_audio(&dirs, "data\\audio\\tracks\\usa_01.mp3").unwrap().starts_with(b"new"));
         assert!(zh_audio(&dirs, "data\\ini\\music.ini").is_err());
         std::fs::remove_dir_all(&t).ok();
     }
@@ -548,7 +603,7 @@ mod tests {
     fn real_zh_music() {
         let Ok(dirs) = std::env::var("ZH_MUSIC_DIRS") else { return };
         let dirs: Vec<PathBuf> = dirs.split(':').map(PathBuf::from).collect();
-        let tracks = zh_tracks(&dirs).unwrap();
+        let tracks = zh_tracks(&dirs, &HashMap::new()).unwrap();
         for t in &tracks {
             println!("{:>10} {:<36} {:<28} {}", t.album, t.id, t.title, t.note);
         }

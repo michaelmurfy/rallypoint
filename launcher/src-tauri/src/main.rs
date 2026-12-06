@@ -902,7 +902,8 @@ fn official_dirs(app: &tauri::AppHandle, game_dir: &Path, mod_folders: Option<Ve
 #[tauri::command]
 async fn music_tracks(app: tauri::AppHandle, game: String, game_dir: PathBuf, mod_folders: Option<Vec<String>>) -> Result<Vec<music::Track>, String> {
     let dirs = if game == "ra2" { Vec::new() } else { official_dirs(&app, &game_dir, mod_folders)? };
-    tauri::async_runtime::spawn_blocking(move || if game == "ra2" { music::ra2_tracks(&game_dir) } else { music::zh_tracks(&dirs) })
+    let names = catalog()?.into_iter().map(|m| (m.path, m.name)).collect();
+    tauri::async_runtime::spawn_blocking(move || if game == "ra2" { music::ra2_tracks(&game_dir) } else { music::zh_tracks(&dirs, &names) })
         .await
         .map_err(|e| e.to_string())?
 }
