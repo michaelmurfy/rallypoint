@@ -1,16 +1,16 @@
+## Rallypoint 1.2.0
+
+**Rise of the Reds is in the mod list.** The Russian Federation and European Continental Alliance overhaul of Zero Hour, installed from its ModDB download like Shockwave.
+
+- **Choose the .zip, nothing more.** Download Rise of the Reds 1.85 from ModDB and pick the file in Mods. Rallypoint unpacks the game archives itself and never runs the Windows installer, so it works on macOS and Linux too.
+- **The 1.86 patch plays on top.** It is its own entry, so your 1.85 files stay as they were. Everyone in a game needs the same version.
+- **It plays on its own.** Rise of the Reds replaces the game's content, so it can't be combined with Shockwave, Chaos or Cold War Crisis. Its own loading picture shows at start.
+- **The Mac icon lost its border.** macOS 26 sat the old icon on a light plate in the Dock. It now fills its whole tile.
+
 ## Rallypoint 1.1.2
 
-**Music player fixes.** Three things 1.1.1's player got wrong, now sorted.
-
-- **Linux no longer crashes when a song starts.** Without GStreamer's good plugins the launcher's window gave up and took the whole app with it. Now it **tells you what to install** (`gst-plugins-good` on Arch and CachyOS, `gstreamer1.0-plugins-good` on Debian and Ubuntu, `gstreamer1-plugins-good` on Fedora), and the packages pull it in for you.
-- **The song list stays put.** Leave the Music page and come back, and the list is still there.
-- **Mute is instant.** Mute and volume used to lag behind by a moment. They now take effect straight away.
+Music player fixes: Linux no longer crashes when a song starts without GStreamer's good plugins (it tells you what to install), the song list stays when you leave the page, and mute and volume take effect straight away.
 
 ## Rallypoint 1.1.1
 
 A music player for both games, playing the soundtrack from your own game files with the real song names, visualisations and a now-playing card in the sidebar. The version number and a Settings row now link to GitHub, and the LAN host's cash list shows the real starting cash.
-
-## Rallypoint 1.1.0
-
-Multiplayer set up in the launcher: a Multiplayer page under Online where the room picks the map, rules and computer players, everyone picks their own general, team, start and colour, and one click opens the host's game. Linux and Mac stay in sync now, false desync warnings are gone, two crashes are fixed, and the relay had a security update (update yours with `rallypoint update`).
-
