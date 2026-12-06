@@ -910,6 +910,8 @@ async fn music_tracks(app: tauri::AppHandle, game: String, game_dir: PathBuf, mo
 /// One track's audio as raw bytes (an `ArrayBuffer` on the page): MP3 for Zero Hour, 16-bit WAV for Red Alert 2.
 #[tauri::command]
 async fn music_audio(app: tauri::AppHandle, game: String, game_dir: PathBuf, mod_folders: Option<Vec<String>>, id: String) -> Result<tauri::ipc::Response, String> {
+    // Linux: without GStreamer's audio output the web view aborts and takes the launcher with it.
+    music::playback_check(game != "ra2")?;
     let dirs = if game == "ra2" { Vec::new() } else { official_dirs(&app, &game_dir, mod_folders)? };
     let bytes = tauri::async_runtime::spawn_blocking(move || if game == "ra2" { music::ra2_audio(&game_dir, &id) } else { music::zh_audio(&dirs, &id) })
         .await
