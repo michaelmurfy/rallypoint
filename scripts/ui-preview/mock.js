@@ -56,8 +56,34 @@ const guestHost = hash.includes("ra2guest");
 // what the guest sees of the host's room; any change clears the guest's ready, as in ra2lobby
 const guestRoom = { map: "Little Big Lake.yrm", map_name: "Little Big Lake", starts: 4, credits: 10000, speed: 2, ai: [{ difficulty: "brutal", side: 7, color: 6, start: 3, team: 1 }] };
 if (hash.includes("changed")) { setTimeout(() => { lobby.seat.ready = true; }, 1000); setTimeout(() => { guestRoom.speed = 0; lobby.seat.ready = false; }, 2500); }
+// The music player: real titles, and a made-up 40 s loop so the visualisers have something to show.
+const musicTracks = () => state.cfg.game === "ra2"
+  ? [["grinder", "Grinder"], ["power", "Power"], ["fortific", "Fortification"], ["indeep", "In Deep"], ["hm2", "Hell March 2"]].map(([id, title]) => ({ id, title, album: "Red Alert 2", note: "" }))
+    .concat([["brainfre", "Brain Freeze"], ["deceiver", "Deceiver"], ["trancelv", "Trance L. Vania"]].map(([id, title]) => ({ id, title, album: "Yuri's Revenge", note: "" })))
+  : [["USA_11", "Zero Hour Main Theme", "USA 11"], ["CHI_10", "Helix Armada", "China 10"], ["GLA_10", "Resistance", "GLA 10"]].map(([f, title, note]) => ({ id: `data\\audio\\tracks\\${f.toLowerCase()}.wav`, title, album: "Zero Hour", note }))
+    .concat([["USA_06", "Generals Main Theme", "USA 6"], ["CHI_01", "The Dragon Awakes", "China 1"], ["GLA_01", "Dawn Of Courage", "GLA 1"]].map(([f, title, note]) => ({ id: `data\\audio\\tracks\\${f.toLowerCase()}.wav`, title, album: "Generals", note })));
+function synthTrack(seed) {
+  const rate = 22050, secs = 40, n = rate * secs, out = new DataView(new ArrayBuffer(44 + n * 4));
+  const str = (o, t) => [...t].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); out.setUint32(4, 36 + n * 4, true); str(8, "WAVEfmt "); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 2, true);
+  out.setUint32(24, rate, true); out.setUint32(28, rate * 4, true); out.setUint16(32, 4, true); out.setUint16(34, 16, true); str(36, "data"); out.setUint32(40, n * 4, true);
+  const roots = [55, 65.4, 49, 73.4].map((f) => f * (1 + (seed % 3) * 0.12)), bpm = 96 + (seed % 4) * 12, beat = 60 / bpm;
+  for (let i = 0; i < n; i++) {
+    const t = i / rate, bar = Math.floor(t / (beat * 4)) % 4, f = roots[bar], tb = t % beat, t8 = t % (beat / 2);
+    let s = 0.22 * Math.sin(2 * Math.PI * f * t) + 0.1 * Math.sin(2 * Math.PI * f * 1.5 * t) + 0.07 * Math.sin(2 * Math.PI * f * 2 * t + Math.sin(t));
+    s += 0.05 * Math.sin(2 * Math.PI * f * 4 * t) * (0.5 + 0.5 * Math.sin(t * 0.7));
+    s += 0.55 * Math.sin(2 * Math.PI * (50 + 90 * Math.exp(-tb * 30)) * tb) * Math.exp(-tb * 9); // kick
+    s += 0.06 * (Math.random() * 2 - 1) * Math.exp(-t8 * 40); // hats
+    const v = Math.max(-1, Math.min(1, s)) * 26000;
+    out.setInt16(44 + i * 4, v, true); out.setInt16(46 + i * 4, v * (0.9 + 0.1 * Math.sin(t * 3)), true);
+  }
+  return out.buffer;
+}
 const handlers = {
   set_game: ({ game }) => { state.cfg.game = game; },
+  open_github: () => {},
+  music_tracks: () => (hash.includes("musicerr") ? Promise.reject("No music found in theme.mix") : musicTracks()),
+  music_audio: ({ id }) => synthTrack([...id].reduce((a, c) => a + c.charCodeAt(0), 0)),
   ra2_country_flags: () => [],
   ra2_detect: () => (hash.includes("steam") ? [{ dir: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Command & Conquer Red Alert II" }] : []),
   ra2_check_dir: ({ path }) => (/RA2|Red Alert/i.test(path) ? (state.cfg.ra2.game_dir = path.trim(), { ok: true, message: "Yuri's Revenge found" }) : path.trim() ? { ok: false, message: "That folder has no Red Alert 2 and Yuri's Revenge (ra2md.mix)" } : { ok: false, message: "Choose the folder that contains ra2md.mix" }),

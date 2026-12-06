@@ -330,11 +330,17 @@ pub fn colors(base: &Path, layers: &[PathBuf]) -> Vec<PlayerColor> {
         .collect()
 }
 
+/// A `.big` archive of `files`, for tests here and in other modules.
+#[cfg(test)]
+pub(crate) fn test_big(files: &[(&str, &[u8])]) -> Vec<u8> {
+    tests::big(files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn big(files: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(super) fn big(files: &[(&str, &[u8])]) -> Vec<u8> {
         let table: usize = files.iter().map(|(n, _)| 8 + n.len() + 1).sum();
         let header = 16 + table;
         let mut out = b"BIGF".to_vec();

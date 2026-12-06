@@ -15,6 +15,7 @@ pub mod lzo;
 pub mod mapshare;
 pub mod maporg;
 pub mod mapview;
+pub mod music;
 pub mod maps;
 pub mod mods;
 pub mod proc;

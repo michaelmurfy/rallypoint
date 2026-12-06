@@ -110,7 +110,7 @@ struct Entry {
 
 /// A MIX archive, read from a file without loading the whole thing (RA2's is 281 MB). Nested archives share the
 /// same file through `try_clone`; every read seeks first, so the shared cursor does not matter.
-struct MixFile {
+pub(crate) struct MixFile {
     file: File,
     base: u64,
     body: u64,
@@ -118,7 +118,7 @@ struct MixFile {
 }
 
 impl MixFile {
-    fn open(path: &Path) -> Result<Self, String> {
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let size = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
         Self::parse(file, 0, size)
@@ -167,19 +167,24 @@ impl MixFile {
         Ok(MixFile { file, base, body, entries })
     }
 
-    fn id(&self, name: &str) -> Option<(u32, u32)> {
+    pub(crate) fn id(&self, name: &str) -> Option<(u32, u32)> {
         let id = mix_id(name);
         self.entries.iter().find(|e| e.id == id).map(|e| (e.offset, e.size))
     }
 
-    fn read(&mut self, name: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn read(&mut self, name: &str) -> Result<Vec<u8>, String> {
+        self.read_head(name, u32::MAX)
+    }
+
+    /// The first `max` bytes of `name` (all of it when shorter).
+    pub(crate) fn read_head(&mut self, name: &str, max: u32) -> Result<Vec<u8>, String> {
         let (offset, size) = self.id(name).ok_or_else(|| format!("mix: {name} is not in the archive"))?;
-        let mut out = vec![0u8; size as usize];
+        let mut out = vec![0u8; size.min(max) as usize];
         read_exact_at(&mut self.file, self.base + self.body + offset as u64, &mut out)?;
         Ok(out)
     }
 
-    fn open_nested(&self, name: &str) -> Result<MixFile, String> {
+    pub(crate) fn open_nested(&self, name: &str) -> Result<MixFile, String> {
         let (offset, size) = self.id(name).ok_or_else(|| format!("mix: {name} is not in the archive"))?;
         let file = self.file.try_clone().map_err(|e| e.to_string())?;
         MixFile::parse(file, self.base + self.body + offset as u64, size as u64)

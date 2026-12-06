@@ -2,7 +2,8 @@
 // Rallypoint launcher UI. Everything is built from DOM nodes (never markup strings), because folder names and
 // mod names come from outside and the page has a strict content security policy.
 const tauri = window.__TAURI__;
-const invoke = (cmd, args) => tauri.core.invoke(cmd, args);
+// A game starting has its own music, so the launcher's player pauses for it.
+const invoke = (cmd, args) => { if (/^(launch_game|ra2_launch|launch_editor)$/.test(cmd)) musicPause(); return tauri.core.invoke(cmd, args); };
 // The engine ended within seconds of starting: say why (the end of its log) instead of letting the window just vanish.
 if (tauri.event) tauri.event.listen("game-died", (e) => toast(String(e.payload), "bad"));
 
@@ -40,6 +41,15 @@ const ICONS = {
   next: "M8.600 16.600 10 18l6-6-6-6-1.400 1.400L13.200 12z",
   lock: "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z",
   unlock: "M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm6-9h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h1.9c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm0 12H6V10h12v10z",
+  music: "M12 3v10.550A4 4 0 1 0 14 17V7h4V3h-6z",
+  pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
+  skipprev: "M6 6h2v12H6zm3.500 6 8.500 6V6z",
+  skipnext: "M6 18l8.500-6L6 6v12zM16 6v12h2V6h-2z",
+  shuffle: "M10.590 9.170 5.410 4 4 5.410l5.170 5.170 1.420-1.410zM14.500 4l2.040 2.040L4 18.590 5.410 20 17.960 7.460 20 9.500V4h-5.500zm.330 9.410-1.410 1.410 3.130 3.130L14.500 20H20v-5.500l-2.040 2.040-3.130-3.130z",
+  repeat: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z",
+  repeatone: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.500v4H13z",
+  volume: "M3 9v6h4l5 5V4L7 9H3zm13.500 3A4.500 4.500 0 0 0 14 7.970v8.050c1.480-.730 2.500-2.250 2.500-4.020zM14 3.230v2.060c2.890.860 5 3.540 5 6.710s-2.110 5.850-5 6.710v2.060c4.010-.910 7-4.490 7-8.770s-2.990-7.860-7-8.770z",
+  volmute: "M16.500 12A4.500 4.500 0 0 0 14 7.970v2.210l2.450 2.450c.030-.200.050-.410.050-.630zm2.500 0c0 .940-.200 1.820-.540 2.640l1.510 1.510A8.800 8.800 0 0 0 21 12c0-4.280-2.990-7.860-7-8.770v2.060c2.890.860 5 3.540 5 6.710zM4.270 3 3 4.270 7.730 9H3v6h4l5 5v-6.730l4.250 4.250c-.670.520-1.420.930-2.250 1.180v2.060a9 9 0 0 0 3.690-1.810L19.730 21 21 19.730l-9-9L4.270 3zM12 4 9.910 6.090 12 8.180V4z",
   team: "M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z",
 };
 function icon(name) {
@@ -374,8 +384,10 @@ function updatesCard() {
     setting(`Rallypoint ${store.cfg.version}`, fb.el, changelog, check),
     actions,
     setting("Check when Rallypoint starts", "", h("label", { class: "switch" }, auto)),
-    setting("Get beta releases", betaNote, h("label", { class: "switch" }, beta)));
+    setting("Get beta releases", betaNote, h("label", { class: "switch" }, beta)),
+    setting("Source code", "Rallypoint is open source: releases, issues and the code are on GitHub.", h("button", { class: "btn", onclick: openGithub }, "Open GitHub")));
 }
+const openGithub = () => invoke("open_github").catch((e) => toast(errText(e), "bad"));
 
 // ---------------------------------------------------------------- mod downloads
 // "Get" opens the mod's official page. Nothing installs by itself: the user chooses the finished download
@@ -3470,6 +3482,7 @@ async function switchGame(id) {
   setTimeout(() => document.documentElement.classList.remove("swapping"), 700);
   applyGameTheme();
   store.relay = "Offline"; store.lobby = null; net.last = null; net.hist = [];
+  musicStop();
   current && current.dispose && current.dispose(); current = null;
   old.remove();
   shell();
@@ -3491,8 +3504,8 @@ function needsSetup() {
 }
 
 // ---------------------------------------------------------------- shell
-const PAGES = { play: ["Play", "play", playPage], mods: ["Mods", "mods", modsPage], maps: ["Maps", "maps", mapsPage], online: ["Online", "online", onlinePage], multiplayer: ["Multiplayer", "team", multiplayerPage], settings: ["Settings", "settings", settingsPage] };
-const RA2_PAGES = { play: ["Play", "play", ra2PlayPage], maps: ["Maps", "maps", ra2MapsPage], online: ["Online", "online", onlinePage], multiplayer: ["Multiplayer", "team", multiplayerPage], settings: ["Settings", "settings", ra2SettingsPage] };
+const PAGES = { play: ["Play", "play", playPage], mods: ["Mods", "mods", modsPage], maps: ["Maps", "maps", mapsPage], online: ["Online", "online", onlinePage], multiplayer: ["Multiplayer", "team", multiplayerPage], music: ["Music", "music", musicPage], settings: ["Settings", "settings", settingsPage] };
+const RA2_PAGES = { play: ["Play", "play", ra2PlayPage], maps: ["Maps", "maps", ra2MapsPage], online: ["Online", "online", onlinePage], multiplayer: ["Multiplayer", "team", multiplayerPage], music: ["Music", "music", musicPage], settings: ["Settings", "settings", ra2SettingsPage] };
 const pages = () => (isRa2() ? RA2_PAGES : PAGES);
 let current = null, sideFiles, sideNet;
 
@@ -3593,7 +3606,8 @@ function shell() {
   document.getElementById("root").append(h("div", { class: "app" },
     h("aside", { class: "sidebar" },
       h("div", { class: "brand" }, h("img", { src: "logo.png", alt: "" }), h("div", { class: "brand-text" }, h("b", {}, "Rallypoint"), h("span", {}, "Command & Conquer"))), gameSwitch(),
-      nav, h("div", { class: "spacer" }), h("div", { class: "side-foot" }, sideFiles, sideNet, h("div", { class: "side-version", title: "The version of Rallypoint you are running" }, `Rallypoint ${store.cfg.version}`))),
+      // now playing sits above the status box; one element for the launcher's life, so it survives a game switch
+      nav, h("div", { class: "spacer" }), music.mini || (music.mini = musicMini()), h("div", { class: "side-foot" }, sideFiles, sideNet, h("button", { class: "side-version", type: "button", title: "Rallypoint on GitHub", onclick: openGithub }, `Rallypoint ${store.cfg.version}`))),
     h("main", { id: "main" }, h("div", { id: "updatehost" }), h("div", { id: "pagehost" }))));
   updateSidebar();
 }
