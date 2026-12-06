@@ -767,6 +767,13 @@ fn open_download_page(id: String) -> Result<(), String> {
     open_url(if m.download_page.is_empty() { &m.homepage } else { &m.download_page })
 }
 
+/// Rallypoint's own repository: the version in the sidebar and Settings > Updates link to it.
+#[tauri::command]
+fn open_github() -> Result<(), String> {
+    open_url(&format!("https://github.com/{}", update::REPO))
+}
+
+/// A mod's official page.
 #[tauri::command]
 fn open_homepage(id: String) -> Result<(), String> {
     open_url(&catalog()?.into_iter().find(|m| m.id == id).ok_or("unknown mod")?.homepage)
@@ -1859,7 +1866,7 @@ fn main() {
             maps_info, maps_install_pack, maps_status, maps_cancel, maps_install_path, maps_organiser, maps_official, official_map_view, maps_players, music_tracks, music_audio, skirmish_generals, skirmish_ai_names, multiplayer_colors, map_view, maps_set_enabled, maps_delete, maps_open_pack_page,
             map_share_view, map_share_send, map_share_reply, map_share_cancel, map_share_dismiss, map_share_auto_accept,
             relay_connect, relay_disconnect, room_password_save, room_passwords_saved, relay_connection, relay_forget_key, relay_status, relay_diagnostics, relay_set_ai, relay_set_ai_lock,
-            mods_list, mods_get, mods_poll, downloads_dir, mods_cancel_watch, mods_install, mods_remove, open_mods_folder, game_art, open_homepage, open_download_page, icons_install, set_control_bar,
+            mods_list, mods_get, mods_poll, downloads_dir, mods_cancel_watch, mods_install, mods_remove, open_mods_folder, game_art, open_github, open_homepage, open_download_page, icons_install, set_control_bar,
             launch_game, launch_editor, zh_lobby_poll, zh_lobby_room, zh_lobby_place, zh_lobby_lock, zh_lobby_take_host,
             set_game, ra2_detect, ra2_country_flags, ra2_game_art, ra2_check_dir, ra2_set_settings, ra2_set_gfx, ra2_maps, ra2_map_view, ra2_open_maps_folder, ra2_community_packs, ra2_install_community_packs, ra2_launch, ra2_lobby_poll, ra2_lobby_seat, ra2_lobby_room, ra2_lobby_start
         ])

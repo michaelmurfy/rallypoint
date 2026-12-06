@@ -81,6 +81,7 @@ function synthTrack(seed) {
 }
 const handlers = {
   set_game: ({ game }) => { state.cfg.game = game; },
+  open_github: () => {},
   music_tracks: () => (hash.includes("musicerr") ? Promise.reject("No music found in theme.mix") : musicTracks()),
   music_audio: ({ id }) => synthTrack([...id].reduce((a, c) => a + c.charCodeAt(0), 0)),
   ra2_country_flags: () => [],

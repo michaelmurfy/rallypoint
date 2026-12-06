@@ -92,7 +92,8 @@ progress, .pct { font-variant-numeric: tabular-nums; }
 .nav[aria-current="page"] svg { color: var(--hue-ink); background: var(--hue); box-shadow: 0 4px 12px color-mix(in srgb, var(--hue) 34%, transparent); }
 .sidebar .spacer { flex: 1; }
 .side-foot { padding: 10px 12px; display: grid; gap: 6px; border-radius: var(--r-panel); background: color-mix(in srgb, var(--bg) 70%, transparent); border: 1px solid var(--line); }
-.side-version { font-size: 11px; color: var(--muted); opacity: .75; padding-top: 6px; margin-top: 2px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.side-version { display: block; width: 100%; padding: 6px 0 0; margin-top: 2px; border: 0; border-top: 1px solid var(--line); background: none; font: inherit; font-size: 11px; color: var(--muted); opacity: .75; text-align: left; font-variant-numeric: tabular-nums; cursor: pointer; text-underline-offset: 3px; }
+.side-version:hover { opacity: 1; color: var(--text); text-decoration: underline; }
 .status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
 .status.ok { color: var(--ok-ink); } .status.ok::before { background: var(--ok-ink); }

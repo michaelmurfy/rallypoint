@@ -384,8 +384,10 @@ function updatesCard() {
     setting(`Rallypoint ${store.cfg.version}`, fb.el, changelog, check),
     actions,
     setting("Check when Rallypoint starts", "", h("label", { class: "switch" }, auto)),
-    setting("Get beta releases", betaNote, h("label", { class: "switch" }, beta)));
+    setting("Get beta releases", betaNote, h("label", { class: "switch" }, beta)),
+    setting("Source code", "Rallypoint is open source: releases, issues and the code are on GitHub.", h("button", { class: "btn", onclick: openGithub }, "Open GitHub")));
 }
+const openGithub = () => invoke("open_github").catch((e) => toast(errText(e), "bad"));
 
 // ---------------------------------------------------------------- mod downloads
 // "Get" opens the mod's official page. Nothing installs by itself: the user chooses the finished download
@@ -3605,7 +3607,7 @@ function shell() {
     h("aside", { class: "sidebar" },
       h("div", { class: "brand" }, h("img", { src: "logo.png", alt: "" }), h("div", { class: "brand-text" }, h("b", {}, "Rallypoint"), h("span", {}, "Command & Conquer"))), gameSwitch(),
       // now playing sits above the status box; one element for the launcher's life, so it survives a game switch
-      nav, h("div", { class: "spacer" }), music.mini || (music.mini = musicMini()), h("div", { class: "side-foot" }, sideFiles, sideNet, h("div", { class: "side-version", title: "The version of Rallypoint you are running" }, `Rallypoint ${store.cfg.version}`))),
+      nav, h("div", { class: "spacer" }), music.mini || (music.mini = musicMini()), h("div", { class: "side-foot" }, sideFiles, sideNet, h("button", { class: "side-version", type: "button", title: "Rallypoint on GitHub", onclick: openGithub }, `Rallypoint ${store.cfg.version}`))),
     h("main", { id: "main" }, h("div", { id: "updatehost" }), h("div", { id: "pagehost" }))));
   updateSidebar();
 }
