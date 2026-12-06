@@ -35,6 +35,9 @@ pub struct Mod {
     /// Ids of mods this one cannot be played with (a total conversion replaces what the others change).
     #[serde(default)]
     pub conflicts: Vec<String>,
+    /// An add-on that is not a game of its own: whenever it is installed it is played with its base (a patch).
+    #[serde(default)]
+    pub auto: bool,
 }
 
 pub fn load_manifest(json: &str) -> Result<Vec<Mod>, serde_json::Error> {
@@ -353,7 +356,7 @@ mod tests {
     fn total_conversions_refuse_other_mods_even_through_a_base() {
         let m = |id: &str, path: &str, addon_for: Option<&str>, conflicts: &[&str]| Mod {
             id: id.into(), name: id.into(), description: String::new(), homepage: "https://example.com".into(), download_page: String::new(), path: path.into(),
-            detect: vec![], notes: String::new(), args: vec![], addon_for: addon_for.map(Into::into), pick: false, conflicts: conflicts.iter().map(|c| c.to_string()).collect(),
+            detect: vec![], notes: String::new(), args: vec![], addon_for: addon_for.map(Into::into), pick: false, conflicts: conflicts.iter().map(|c| c.to_string()).collect(), auto: false,
         };
         let cat = vec![m("sw", "SW", None, &[]), m("chaos", "Chaos", Some("sw"), &[]), m("cwc", "CWC", None, &["sw", "chaos"])];
         let ordered = |sel: &[&str]| with_bases(&cat, &sel.iter().map(|s| s.to_string()).collect::<Vec<_>>());
@@ -406,6 +409,7 @@ mod tests {
         let m = load_manifest(include_str!("../../../mods/mods.json")).unwrap();
         let by = |id: &str| m.iter().find(|x| x.id == id).unwrap();
         assert_eq!(by("rise-of-the-reds-patch").addon_for.as_deref(), Some("rise-of-the-reds"));
+        assert!(by("rise-of-the-reds-patch").auto && !by("rise-of-the-reds").auto, "the patch is applied, not chosen");
         let order = with_bases(&m, &["RiseOfTheRedsPatch".to_string()]);
         assert_eq!(order, ["RiseOfTheReds", "RiseOfTheRedsPatch"]);
         assert_eq!(conflict(&m, &order), None);
@@ -435,8 +439,8 @@ mod tests {
         assert!(compose(&mods, "Missing", "Addon").unwrap_err().contains("installed first"));
         assert!(compose(&mods, "../x", "Addon").is_err());
         let cat = vec![
-            Mod { id: "base".into(), name: "Base".into(), description: String::new(), homepage: "https://example.com".into(), download_page: String::new(), path: "Base".into(), detect: vec![], notes: String::new(), args: vec![], addon_for: None, pick: false, conflicts: vec![] },
-            Mod { id: "add".into(), name: "Add".into(), description: String::new(), homepage: "https://example.com".into(), download_page: String::new(), path: "Addon".into(), detect: vec![], notes: String::new(), args: vec![], addon_for: Some("base".into()), pick: false, conflicts: vec![] },
+            Mod { id: "base".into(), name: "Base".into(), description: String::new(), homepage: "https://example.com".into(), download_page: String::new(), path: "Base".into(), detect: vec![], notes: String::new(), args: vec![], addon_for: None, pick: false, conflicts: vec![], auto: false },
+            Mod { id: "add".into(), name: "Add".into(), description: String::new(), homepage: "https://example.com".into(), download_page: String::new(), path: "Addon".into(), detect: vec![], notes: String::new(), args: vec![], addon_for: Some("base".into()), pick: false, conflicts: vec![], auto: false },
         ];
         assert_eq!(with_bases(&cat, &["Addon".into()]), ["Base".to_string(), "Addon".to_string()]);
         let stacked = stack(&mods, &with_bases(&cat, &["Addon".into()]), RUN_GAME).unwrap().unwrap();

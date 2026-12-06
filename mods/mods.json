@@ -57,7 +57,8 @@
       "rotr-patch"
     ],
     "addon_for": "rise-of-the-reds",
-    "notes": "Download the patch from ModDB (about 50 MB) and choose the .zip here. Rallypoint plays it on top of version 1.85 and leaves your 1.85 files alone. Everyone in a game needs the same version.",
+    "auto": true,
+    "notes": "Download the patch from ModDB (about 50 MB) and choose the .zip here. Once it is installed, Rise of the Reds always plays with it, on top of version 1.85, and your 1.85 files stay as they were. Everyone in a game needs the same version.",
     "pick": true
   },
   {
