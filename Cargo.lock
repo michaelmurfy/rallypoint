@@ -1317,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "generals-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "bzip2",
  "ed25519-dalek",
@@ -1330,7 +1330,7 @@ dependencies = [
 
 [[package]]
 name = "generals-launcher"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "generals-core",
  "generals-proto",
