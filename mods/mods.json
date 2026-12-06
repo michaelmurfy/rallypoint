@@ -27,6 +27,40 @@
     "pick": true
   },
   {
+    "id": "rise-of-the-reds",
+    "name": "Rise of the Reds",
+    "description": "A total conversion of Zero Hour with two new factions, the Russian Federation and the European Continental Alliance, reworked USA, China and GLA, a tiered tech tree and new maps (version 1.85).",
+    "homepage": "https://www.moddb.com/mods/rise-of-the-reds/",
+    "download_page": "https://www.moddb.com/mods/rise-of-the-reds/downloads/rise-of-the-reds-version-185",
+    "path": "RiseOfTheReds",
+    "detect": [
+      "rotrbeta",
+      "rise-of-the-reds"
+    ],
+    "notes": "Download version 1.85 from ModDB (about 740 MB) and choose the .zip here. It holds a Windows installer; Rallypoint unpacks the game archives and never runs it, so the same download works on macOS and Linux. It replaces the game's content, so it can't be played together with Shockwave, Chaos or Cold War Crisis. Add the 1.86 patch for the latest version.",
+    "pick": true,
+    "conflicts": [
+      "shockwave",
+      "shockwave-chaos",
+      "cold-war-crisis"
+    ]
+  },
+  {
+    "id": "rise-of-the-reds-patch",
+    "name": "Rise of the Reds 1.86 patch",
+    "description": "The official 1.86 patch for Rise of the Reds: bug fixes and balance changes for every faction.",
+    "homepage": "https://www.moddb.com/mods/rise-of-the-reds/",
+    "download_page": "https://www.moddb.com/mods/rise-of-the-reds/downloads/rotr-patch-186-release",
+    "path": "RiseOfTheRedsPatch",
+    "detect": [
+      "rotr_patch",
+      "rotr-patch"
+    ],
+    "addon_for": "rise-of-the-reds",
+    "notes": "Download the patch from ModDB (about 50 MB) and choose the .zip here. Rallypoint plays it on top of version 1.85 and leaves your 1.85 files alone. Everyone in a game needs the same version.",
+    "pick": true
+  },
+  {
     "id": "cold-war-crisis",
     "name": "Cold War Crisis",
     "description": "A total conversion of Zero Hour (version 469), with its own movies, cursors and content.",
