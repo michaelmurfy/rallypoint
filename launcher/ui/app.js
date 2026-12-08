@@ -3,7 +3,7 @@
 // mod names come from outside and the page has a strict content security policy.
 const tauri = window.__TAURI__;
 // A game starting has its own music, so the launcher's player pauses for it.
-const invoke = (cmd, args) => { if (/^(launch_game|ra2_launch|launch_editor)$/.test(cmd)) musicPause(); return tauri.core.invoke(cmd, args); };
+const invoke = (cmd, args) => { if (/^(launch_game|ra2_launch|ra2_campaign|launch_editor)$/.test(cmd)) musicPause(); return tauri.core.invoke(cmd, args); };
 // The engine ended within seconds of starting: say why (the end of its log) instead of letting the window just vanish.
 if (tauri.event) tauri.event.listen("game-died", (e) => toast(String(e.payload), "bad"));
 
@@ -2783,6 +2783,15 @@ async function launchRa2(setup) {
   return ok;
 }
 
+/** Start Red Alert 2 with no setup: the game's own main menu, for campaigns, loading and the game's own menus. */
+async function launchCampaign() {
+  const busy = busyOverlay(`Starting ${RA2_NAME}…`);
+  let ok = false;
+  try { await invoke("ra2_campaign"); ok = true; } catch (e) { say(errText(e), "bad"); }
+  setTimeout(() => busy.close(), ok ? 5000 : 0);
+  return ok;
+}
+
 /** Drawn flags for the ten countries (index = RA2_SIDES); -1 is Random. Only a fallback: the game's own 47x23
  *  pictures (side emblem + national flag) are read from the player's ra2.mix/ra2md.mix by `ra2FlagArt` below. */
 const RA2_FLAGS = {
@@ -2848,9 +2857,15 @@ function ra2PlayPage() {
     const ok = await launchRa2(setup());
     setTimeout(update, ok ? 5000 : 0);
   } }, icon("play"), "Start skirmish");
+  const campaign = h("button", { class: "btn", onclick: async () => {
+    campaign.disabled = true;
+    const ok = await launchCampaign();
+    setTimeout(update, ok ? 5000 : 0);
+  } }, icon("play"), "Campaign");
   function update() {
     const why = !store.cfg.ra2_engine ? "This build has no Red Alert 2 engine yet." : maps === null ? "Reading your maps…" : !maps.length ? "Add a map first." : "";
     sk.disabled = !!why;
+    campaign.disabled = !store.cfg.ra2_engine;
     status.set(why);
   }
   const hasFiles = !!store.cfg.ra2.game_dir;
@@ -2860,7 +2875,7 @@ function ra2PlayPage() {
     h("div", { class: "stack tight herotext" }, h("h2", {}, "Yuri's Revenge"),
       hasFiles ? null : h("p", { class: "msg bad" }, "Rallypoint doesn't have your game files yet.")),
     h("div", { class: "row heroact" }, hasFiles
-      ? [h("button", { class: "btn primary big", onclick: () => go("maps") }, icon("play"), "Set up a skirmish")]
+      ? [h("button", { class: "btn primary big", onclick: () => go("maps") }, icon("play"), "Set up a skirmish"), campaign]
       : h("button", { class: "btn primary big", onclick: () => openWizard() }, "Find game files")));
   const skOptions = h("div", { class: "card skcard" },
     h("h3", {}, "Quick Skirmish"),

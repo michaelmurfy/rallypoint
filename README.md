@@ -109,6 +109,7 @@ Rallypoint plays Red Alert 2 and Yuri's Revenge on a native port of the original
 3. Press **Play**. Choose Allied, Soviet, Yuri or a country, the map, your opponents and their difficulty, then start.
 
 - **Skirmish:** every start position, team and computer level, played by the original game's own AI.
+- **Campaign:** press **Campaign** on the Play page for the game's own main menu, with the Allied and Soviet campaigns, loading and the game's own menus.
 - **Maps:** your game's maps and your own, with a preview, player count and start positions.
 - **Online:** Red Alert 2 rooms use the same encrypted relay server as Zero Hour (see [Play online](#play-online)). Players meet in the launcher's own lobby, pick sides and colours, and the host starts the game. Everyone needs the same Rallypoint version.
 - **Send a map:** see [Maps](#maps). It works for both games.

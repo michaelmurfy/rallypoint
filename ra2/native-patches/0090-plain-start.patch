@@ -1,0 +1,54 @@
+diff --git a/platform/sdl/main.cpp b/platform/sdl/main.cpp
+index fe37292..1593311 100644
+--- a/platform/sdl/main.cpp
++++ b/platform/sdl/main.cpp
+@@ -457,6 +457,31 @@ int main(int argc, char **argv)
+             game_args = args.c_str();
+         }
+     }
++    // A plain start from the launcher (Rallypoint patch 0090): the game folder and the window options
++    // but no launch file, so the game opens its own main menu (campaigns, loading, the game's own menus).
++    // The intro movies play, but it otherwise runs as a launch-mode game: the same write folder, resolution,
++    // title and silence.
++    bool plain_start = data && !launch_mode && !app_mode && !run_to && !skirmish && !play && !smoke;
++    if (plain_start) {
++        ra2_launch_options(nullptr, nullptr, title, launch_width, launch_height, launch_fullscreen, launch_no_audio ? 1 : 0);
++#ifdef RA2_APP_MODE
++        // The game's own writes (RA2MD.INI, saved games) go to its write folder, never into the game folder.
++        if (!write_dir) {
++            static std::string plain_writes;
++            plain_writes = hostos::game_write_dir();
++#ifdef RA2_NATIVE_YR
++            plain_writes += "/YR";
++#endif
++            app::make_dirs(plain_writes);
++            write_dir = plain_writes.c_str();
++        }
++#endif
++        if (launch_no_audio) {
++            static std::string plain_args;
++            plain_args = std::string(game_args) + (*game_args ? " " : "") + "-noaudio";
++            game_args = plain_args.c_str();
++        }
++    }
+     static char write_template[1024];
+     if (run_to && !write_dir) {
+         const char *tmp = getenv("TMPDIR");
+@@ -673,7 +698,7 @@ int main(int argc, char **argv)
+     if (data) ra2port::set_data_dir(data);
+ #ifdef RA2_APP_MODE
+     // --width/--height: the game's own resolution setting (RA2MD.INI [Video], read from the write folder first).
+-    if (launch_mode && launch_file && launch_width > 0 && launch_height > 0 && write_dir)
++    if ((launch_mode && launch_file || plain_start) && launch_width > 0 && launch_height > 0 && write_dir)
+         app::set_ini_resolution(write_dir, data, launch_width, launch_height);
+ #endif
+     if (mod && *mod) {
+@@ -706,7 +731,7 @@ int main(int argc, char **argv)
+         // Hand over to the game: it creates its window through CreateWindowExA
+         // (the host hook opens the SDL window) and runs its own message loop.
+         ra2_install_sdl_host();
+-        if (launch_mode) ra2_sdl_host_options(false, launch_fullscreen == 1, nullptr);
++        if (launch_mode || plain_start) ra2_sdl_host_options(false, launch_fullscreen == 1, nullptr);
+         static char command_line[1024];
+         bool has_cd = false;
+         for (const char *p = game_args; *p; ++p) {
