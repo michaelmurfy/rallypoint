@@ -62,3 +62,12 @@ GPU machine under software Vulkan; `SDL_VIDEODRIVER=dummy` (no `xvfb-run`) is fa
 - `atexit` is in `libc_nonshared.a`, not libc.so: the closure is told it is defined.
 
 **Not ported:** `yr-native-member-aliases` (it reads Mach-O `nm` output; it fails on Linux and is left alone).
+
+## Picture options (patch 0120, `RA2_GFX`)
+
+The launcher's `RA2_GFX="Scale=..;Smooth=0..2;Bloom=0..2;Vignette=0..2;Grade=standard|warm|cool|vivid"` is read by the SDL host
+(`platform/sdl/gfx_post.hpp`), presentation only; absent is the picture as before. `Scale` picks the port's own scaling mode
+(`auto` keeps the Picture scaling enhancement; `integer` is nearest with a whole device-pixel scale, in the main layout only).
+Grade, bloom and vignette cover the map view in play (not menus, movies or the sidebar); Smooth covers the whole picture.
+`Sprites`, `ZoomSmooth` and `ZoomRange` of the old engine are ignored: the port has HD vehicles and its own 0.5x to 3x map zoom.
+`RA2_NATIVE_GFX_COMPARE=1` with `RA2_NATIVE_WINDOW_DUMP` also writes `<file>.<n>.plain.bmp`, the same picture without the effects.
