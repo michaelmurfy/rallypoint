@@ -1,9 +1,9 @@
 diff --git a/port/include/ra2port/rp_tunnel.h b/port/include/ra2port/rp_tunnel.h
 new file mode 100644
-index 0000000..f92c45b
+index 0000000..252e33f
 --- /dev/null
 +++ b/port/include/ra2port/rp_tunnel.h
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,54 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Rallypoint tunnel mode for the game's network layer (port/src/rp_tunnel.cpp).
 +//
@@ -42,6 +42,9 @@ index 0000000..f92c45b
 +uint16_t rp_tunnel_local_id(void);
 +
 +// ---- used by wsock32.cpp ----
++// Binds the game's IPX socket `fd` to a local port and takes it over (the same port again when the game reopens its
++// socket: the agent only hears the endpoint that presented the token), see rp_tunnel_attach.
++bool rp_tunnel_bind(int fd);
 +// Takes over the game's IPX socket `fd` (already bound): it only talks to the agent, sends the token, starts the keep-alive.
 +bool rp_tunnel_attach(int fd);
 +bool rp_tunnel_owns(int fd);
@@ -57,10 +60,10 @@ index 0000000..f92c45b
 +#endif
 diff --git a/port/src/rp_tunnel.cpp b/port/src/rp_tunnel.cpp
 new file mode 100644
-index 0000000..98f8667
+index 0000000..e56229b
 --- /dev/null
 +++ b/port/src/rp_tunnel.cpp
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,253 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Rallypoint tunnel mode: see ra2port/rp_tunnel.h. The wire is the one the launcher's agent speaks
 +// (launcher/core/src/agent.rs, ra2/README.md "Network play over the Rallypoint agent"):
@@ -97,6 +100,7 @@ index 0000000..98f8667
 +    std::vector<uint16_t> peers;
 +    std::mutex lock;
 +    int fd = -1;
++    uint16_t port = 0;   // the local port of the first tunnel socket: the agent only hears the endpoint that sent the token
 +    std::atomic<bool> authed{false};
 +    std::atomic<bool> stop{false};
 +    std::thread keeper;
@@ -214,6 +218,28 @@ index 0000000..98f8667
 +
 +uint16_t rp_tunnel_local_id(void) { return T().on ? T().id : 0; }
 +
++bool rp_tunnel_bind(int fd)
++{
++    Tunnel &t = T();
++    uint16_t first = t.port ? t.port : 27500, count = t.port ? 1 : 64;
++    for (int attempt = 0; attempt < (t.port ? 40 : 1); ++attempt) {   // a reopened socket: the old one may still be closing
++        for (uint16_t i = 0; i < count; ++i) {
++            struct sockaddr_in a;
++            memset(&a, 0, sizeof a);
++            a.sin_family = AF_INET;
++            a.sin_port = htons((uint16_t)(first + i));
++            a.sin_addr.s_addr = htonl(INADDR_ANY);
++            if (bind(fd, (struct sockaddr *)&a, sizeof a) == 0) {
++                t.port = (uint16_t)(first + i);
++                return rp_tunnel_attach(fd);
++            }
++        }
++        if (t.port) std::this_thread::sleep_for(std::chrono::milliseconds(50));
++    }
++    fprintf(stderr, "[tunnel] no local port to bind\n");
++    return false;
++}
++
 +bool rp_tunnel_attach(int fd)
 +{
 +    Tunnel &t = T();
@@ -292,7 +318,7 @@ index 0000000..98f8667
 +
 +}  // extern "C"
 diff --git a/port/src/wsock32.cpp b/port/src/wsock32.cpp
-index f5efd7e..768793b 100644
+index f5efd7e..8401218 100644
 --- a/port/src/wsock32.cpp
 +++ b/port/src/wsock32.cpp
 @@ -16,6 +16,7 @@
@@ -324,15 +350,13 @@ index f5efd7e..768793b 100644
      {
          std::lock_guard<std::mutex> g(async_lock);
          async_sockets.erase(s);
-@@ -389,6 +393,15 @@ int ra2_bind(SOCKET s, const void *address, int length)
+@@ -389,6 +393,13 @@ int ra2_bind(SOCKET s, const void *address, int length)
          const WinSockAddrIpx *w = (const WinSockAddrIpx *)address;
          uint16_t number = ntohs(w->socket);
          uint16_t port = 0;
 +        if (number != 0 && rp_tunnel_active()) {
-+            // The game's socket becomes the tunnel's: an ephemeral port, talking to the agent only.
-+            struct sockaddr_in any = udp_address(htonl(INADDR_ANY), 0);
-+            if (bind((int)s, (struct sockaddr *)&any, sizeof any) != 0) return set_error();
-+            if (!rp_tunnel_attach((int)s)) { wsa_error = 10049; return -1; }   // WSAEADDRNOTAVAIL
++            // The game's socket becomes the tunnel's: a local port, talking to the agent only.
++            if (!rp_tunnel_bind((int)s)) { wsa_error = 10049; return -1; }   // WSAEADDRNOTAVAIL
 +            std::lock_guard<std::mutex> g(ipx_lock);
 +            ipx_sockets[s].number = number;
 +            return 0;
@@ -340,7 +364,7 @@ index f5efd7e..768793b 100644
          if (number != 0) {
              port = ipx_claim_port();
              if (port == 0) { wsa_error = 10048; return -1; }   // WSAEADDRINUSE: the range is full
-@@ -411,6 +424,11 @@ int ra2_sendto(SOCKET s, const char *buffer, int length, int flags, const void *
+@@ -411,6 +422,11 @@ int ra2_sendto(SOCKET s, const char *buffer, int length, int flags, const void *
      if (is_ipx(s)) {
          const WinSockAddrIpx *w = (const WinSockAddrIpx *)to;
          static const uint8_t broadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -352,7 +376,7 @@ index f5efd7e..768793b 100644
          if (memcmp(w->nodenum, broadcast, 6) == 0) {
              // The limited broadcast on every port of the range; where it is refused, each
              // interface's directed broadcast; then a unicast to each game heard from (see
-@@ -484,6 +502,27 @@ int ra2_recvfrom(SOCKET s, char *buffer, int length, int flags, void *from, int
+@@ -484,6 +500,27 @@ int ra2_recvfrom(SOCKET s, char *buffer, int length, int flags, void *from, int
  {
      struct sockaddr_in a;
      socklen_t al = sizeof a;
@@ -478,10 +502,10 @@ index 5343dcf..67d92df 100644
          problems.append('edge scroll %.2f pixels a frame in the network game, %.2f in a skirmish' % (net, one))
 diff --git a/tests/tunnel_driver.cpp b/tests/tunnel_driver.cpp
 new file mode 100644
-index 0000000..d87d044
+index 0000000..041fd39
 --- /dev/null
 +++ b/tests/tunnel_driver.cpp
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,152 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// A stand-in for the game's network layer, driving port/src/wsock32.cpp and rp_tunnel.cpp the way
 +// IPXInterfaceClass does (AF_IPX socket, IPX_ADDRESS query, bind, WSAAsyncSelect, broadcast, unicast).
@@ -490,7 +514,9 @@ index 0000000..d87d044
 +// packet it hears from another copy with a numbered private packet (magic 0xAA04, up to 546 bytes,
 +// the game's largest). Exit 0 when the other copy's packets all arrived in order with a good checksum
 +// and the sender's node was its fake address.
-+// Build: see tests/tunnel_test.sh. Env: RA2_TUNNEL_* (ra2port/rp_tunnel.h), DRIVER_SECS.
++// Build: see tests/tunnel_test.sh. Env: RA2_TUNNEL_* (ra2port/rp_tunnel.h), DRIVER_SECS, DRIVER_REOPEN=1 (closes the
++// socket and opens it again half way, as the game may between two games: the agent must still hear it; a few packets
++// are lost meanwhile, so gaps are not checked).
 +#include "ra2port/rp_tunnel.h"
 +#include "ra2port/win32_port.hpp"
 +#include <arpa/inet.h>
@@ -516,6 +542,7 @@ index 0000000..d87d044
 +int ra2_getsockopt(SOCKET, int, int, char *, int *);
 +int WSAAsyncSelect(SOCKET, HWND, UINT, LONG);
 +int WSAGetLastError(void);
++int closesocket(SOCKET);
 +}
 +#pragma pack(push, 1)
 +struct Ipx { int16_t family; uint8_t net[4]; uint8_t node[6]; uint16_t socket; };
@@ -571,11 +598,22 @@ index 0000000..d87d044
 +    if (ra2_bind(s, &b, sizeof b) != 0) { fprintf(stderr, "driver: bind failed %d\n", WSAGetLastError()); return 5; }
 +    WSAAsyncSelect(s, (HWND)1, 0x400, 1);
 +
++    bool reopen = getenv("DRIVER_REOPEN") != nullptr, reopened = false;
 +    uint32_t sent_lobby = 0, sent_private = 0, got_lobby = 0, got_private = 0, bad = 0, gaps = 0;
 +    uint32_t next_lobby = 0, next_private = 0;
 +    auto end = std::chrono::steady_clock::now() + std::chrono::seconds(secs);
 +    auto next = std::chrono::steady_clock::now();
++    auto half = std::chrono::steady_clock::now() + std::chrono::seconds(secs / 2);
++    uint32_t got_before = 0;
 +    while (std::chrono::steady_clock::now() < end) {
++        if (reopen && !reopened && std::chrono::steady_clock::now() >= half) {
++            reopened = true;
++            got_before = got_lobby + got_private;
++            closesocket(s);
++            s = ra2_socket(6, 2, 1000);
++            if (ra2_bind(s, &b, sizeof b) != 0) { fprintf(stderr, "driver: rebind failed %d\n", WSAGetLastError()); return 6; }
++            WSAAsyncSelect(s, (HWND)1, 0x400, 1);
++        }
 +        if (std::chrono::steady_clock::now() >= next) {
 +            next += std::chrono::milliseconds(50);
 +            auto p = make(0xCDEF, sent_lobby++, 180);
@@ -617,6 +655,7 @@ index 0000000..d87d044
 +    fprintf(stderr, "driver %u: sent lobby %u private %u, got lobby %u private %u, bad %u, gaps %u, notifications %d\n",
 +            (unsigned)rp_tunnel_local_id(), sent_lobby, sent_private, got_lobby, got_private, bad, gaps, ra2port::notifications.load());
 +    // the other copy started or stopped a little before or after this one: a few lost at the edges are fine
++    if (reopen) return reopened && bad == 0 && got_lobby + got_private > got_before + 40 ? 0 : 1;
 +    return bad == 0 && got_lobby > 20 && got_private > 20 && gaps <= 2 ? 0 : 1;
 +}
 diff --git a/tests/tunnel_test.sh b/tests/tunnel_test.sh
