@@ -5,6 +5,9 @@
 //! ```text
 //! cargo run -p generals-core --example ra2n_tunnel_run -- <program> [args...]
 //! ```
+//! With `--env-dir <dir>` as the first argument nothing is started: the two environments are written to
+//! `<dir>/a.env` and `<dir>/b.env` (KEY=VALUE lines) and the relay and agents stay up for `RA2N_RUN_SECS` seconds
+//! or until `<dir>/stop` exists, for `ra2/native/tests/lan_pair.py --tunnel-env-a/--tunnel-env-b`.
 //! `RA2N_RUN_SECS` (default 20) is how long a real engine is left running; both children are then stopped.
 //! Exit code 0 when both children exited 0 (the stand-in) or were still running at the end (the engine).
 use generals_core::agent::{Agent, Status};
@@ -55,8 +58,13 @@ fn wait_connected(a: &Agent) -> u8 {
 }
 
 fn main() {
-    let cmd: Vec<String> = std::env::args().skip(1).collect();
-    assert!(!cmd.is_empty(), "usage: ra2n_tunnel_run <program> [args...]");
+    let mut cmd: Vec<String> = std::env::args().skip(1).collect();
+    let env_dir = (cmd.first().map(String::as_str) == Some("--env-dir")).then(|| std::path::PathBuf::from(cmd.remove(1)));
+    if env_dir.is_some() {
+        cmd.remove(0);
+    } else {
+        assert!(!cmd.is_empty(), "usage: ra2n_tunnel_run <program> [args...] | --env-dir <dir>");
+    }
     let secs: u64 = std::env::var("RA2N_RUN_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
     let (server, stop) = spawn_relay();
     let a = Agent::start(&server, "AAA", "ra2:tunnel", "pw", None).expect("agent a");
@@ -65,8 +73,13 @@ fn main() {
     eprintln!("relay {server}: ids {ia} and {ib}");
     let hex = |t: [u8; 16]| t.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut children = Vec::new();
-    for (agent, id, other) in [(&a, ia, ib), (&b, ib, ia)] {
+    for (n, (agent, id, other)) in [(&a, ia, ib), (&b, ib, ia)].into_iter().enumerate() {
         let token = agent.arm_tunnel();
+        if let Some(dir) = &env_dir {
+            let body = format!("RA2_TUNNEL_ADDR=127.0.0.1:{}\nRA2_TUNNEL_ID={id}\nRA2_TUNNEL_TOKEN={}\nRA2_TUNNEL_PEERS={other}\n", agent.tunnel_port(), hex(token));
+            std::fs::write(dir.join(if n == 0 { "a.env" } else { "b.env" }), body).expect("write env");
+            continue;
+        }
         let child = Command::new(&cmd[0])
             .args(&cmd[1..])
             .env("RA2_TUNNEL_ADDR", format!("127.0.0.1:{}", agent.tunnel_port()))
@@ -77,6 +90,18 @@ fn main() {
             .spawn()
             .expect("spawn");
         children.push((id, child));
+    }
+    if let Some(dir) = &env_dir {
+        eprintln!("environments in {}; waiting up to {secs} s (or until {}/stop exists)", dir.display(), dir.display());
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end && !dir.join("stop").exists() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if let (Some(da), Some(db)) = (a.diagnostics(), b.diagnostics()) {
+            eprintln!("agents: {ia} up {} down {} kbps, {ib} up {} down {} kbps (last second)", da.up_kbps, da.down_kbps, db.up_kbps, db.down_kbps);
+        }
+        stop.store(true, Ordering::Relaxed);
+        return;
     }
     let end = Instant::now() + Duration::from_secs(secs);
     let mut codes: Vec<Option<i32>> = vec![None; 2];

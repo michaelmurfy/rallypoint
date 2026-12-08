@@ -1,6 +1,6 @@
 diff --git a/port/include/ra2port/rp_tunnel.h b/port/include/ra2port/rp_tunnel.h
 new file mode 100644
-index 0000000..5995f9e
+index 0000000..f92c45b
 --- /dev/null
 +++ b/port/include/ra2port/rp_tunnel.h
 @@ -0,0 +1,51 @@
@@ -42,7 +42,7 @@ index 0000000..5995f9e
 +uint16_t rp_tunnel_local_id(void);
 +
 +// ---- used by wsock32.cpp ----
-+// Takes over the game's IPX socket `fd`: connects it to the agent, sends the token, starts the keep-alive.
++// Takes over the game's IPX socket `fd` (already bound): it only talks to the agent, sends the token, starts the keep-alive.
 +bool rp_tunnel_attach(int fd);
 +bool rp_tunnel_owns(int fd);
 +void rp_tunnel_detach(int fd);
@@ -57,10 +57,10 @@ index 0000000..5995f9e
 +#endif
 diff --git a/port/src/rp_tunnel.cpp b/port/src/rp_tunnel.cpp
 new file mode 100644
-index 0000000..f44b3b9
+index 0000000..98f8667
 --- /dev/null
 +++ b/port/src/rp_tunnel.cpp
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,230 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Rallypoint tunnel mode: see ra2port/rp_tunnel.h. The wire is the one the launcher's agent speaks
 +// (launcher/core/src/agent.rs, ra2/README.md "Network play over the Rallypoint agent"):
@@ -83,7 +83,6 @@ index 0000000..f44b3b9
 +#include <string.h>
 +#include <sys/socket.h>
 +#include <thread>
-+#include <unistd.h>
 +#include <vector>
 +
 +namespace {
@@ -120,7 +119,7 @@ index 0000000..f44b3b9
 +void raw_send(const uint8_t *d, size_t n)
 +{
 +    Tunnel &t = T();
-+    if (t.fd >= 0) (void)send(t.fd, d, n, 0);
++    if (t.fd >= 0) (void)sendto(t.fd, (const char *)d, n, 0, (const struct sockaddr *)&t.agent, sizeof t.agent);
 +}
 +void send_auth()
 +{
@@ -181,11 +180,18 @@ index 0000000..f44b3b9
 +        fprintf(stderr, "[tunnel] not configured: version %d port %d id %u\n", version, port, (unsigned)local_id);
 +        return false;
 +    }
++    // (only the BSD calls the Windows build's shim has: no inet_pton, connect, send or recv)
++    unsigned o[4];
++    char tail;
++    if (sscanf(addr, "%u.%u.%u.%u%c", &o[0], &o[1], &o[2], &o[3], &tail) != 4 || o[0] > 255 || o[1] > 255 || o[2] > 255 || o[3] > 255) {
++        fprintf(stderr, "[tunnel] bad address '%s'\n", addr);
++        return false;
++    }
 +    struct sockaddr_in a;
 +    memset(&a, 0, sizeof a);
 +    a.sin_family = AF_INET;
 +    a.sin_port = htons((uint16_t)port);
-+    if (inet_pton(AF_INET, addr, &a.sin_addr) != 1) { fprintf(stderr, "[tunnel] bad address '%s'\n", addr); return false; }
++    a.sin_addr.s_addr = htonl(o[0] << 24 | o[1] << 16 | o[2] << 8 | o[3]);
 +    uint8_t tok[16];
 +    bool has = token_hex && *token_hex;
 +    if (has && !hex16(token_hex, tok)) { fprintf(stderr, "[tunnel] the token is not 32 hex digits\n"); return false; }
@@ -213,7 +219,6 @@ index 0000000..f44b3b9
 +    Tunnel &t = T();
 +    std::lock_guard<std::mutex> g(t.lock);
 +    if (!t.on || t.fd >= 0) return false;
-+    if (connect(fd, (struct sockaddr *)&t.agent, sizeof t.agent) != 0) { perror("[tunnel] connect"); return false; }
 +    t.fd = fd;
 +    t.authed = !t.has_token;
 +    if (t.has_token) send_auth();
@@ -261,8 +266,12 @@ index 0000000..f44b3b9
 +    Tunnel &t = T();
 +    uint8_t d[4 + kMaxPayload + 8];
 +    for (;;) {
-+        ssize_t n = recv(fd, d, sizeof d, 0);
-+        if (n < 0) return -1;   // errno from recv: EWOULDBLOCK when nothing is waiting
++        struct sockaddr_in from;
++        socklen_t fl = sizeof from;
++        ssize_t n = recvfrom(fd, (char *)d, sizeof d, 0, (struct sockaddr *)&from, &fl);
++        if (n < 0) return -1;   // errno from recvfrom: EWOULDBLOCK when nothing is waiting
++        // only the agent: its address and port (the socket is not connected, so any local process could write to it)
++        if (from.sin_addr.s_addr != t.agent.sin_addr.s_addr || from.sin_port != t.agent.sin_port) continue;
 +        if (n == 8 && !memcmp(d, "\xFF\xFF\xFF\xFFRPAU", 8)) { t.authed = true; continue; }
 +        if (n < 4) continue;
 +        uint16_t sender = (uint16_t)(d[0] << 8 | d[1]), receiver = (uint16_t)(d[2] << 8 | d[3]);
@@ -283,7 +292,7 @@ index 0000000..f44b3b9
 +
 +}  // extern "C"
 diff --git a/port/src/wsock32.cpp b/port/src/wsock32.cpp
-index f5efd7e..99d008f 100644
+index f5efd7e..768793b 100644
 --- a/port/src/wsock32.cpp
 +++ b/port/src/wsock32.cpp
 @@ -16,6 +16,7 @@
@@ -320,7 +329,7 @@ index f5efd7e..99d008f 100644
          uint16_t number = ntohs(w->socket);
          uint16_t port = 0;
 +        if (number != 0 && rp_tunnel_active()) {
-+            // The game's socket becomes the tunnel's: an ephemeral port, connected to the agent.
++            // The game's socket becomes the tunnel's: an ephemeral port, talking to the agent only.
 +            struct sockaddr_in any = udp_address(htonl(INADDR_ANY), 0);
 +            if (bind((int)s, (struct sockaddr *)&any, sizeof any) != 0) return set_error();
 +            if (!rp_tunnel_attach((int)s)) { wsa_error = 10049; return -1; }   // WSAEADDRNOTAVAIL
@@ -371,6 +380,102 @@ index f5efd7e..99d008f 100644
      ssize_t n = recvfrom((int)s, buffer, (size_t)length, flags, (struct sockaddr *)&a, &al);
      if (n < 0) return set_error();
      if (is_ipx(s)) {
+diff --git a/tests/lan_pair.py b/tests/lan_pair.py
+index 5343dcf..67d92df 100644
+--- a/tests/lan_pair.py
++++ b/tests/lan_pair.py
+@@ -399,6 +399,13 @@ def main():
+     ap.add_argument('--desync', type=int, default=0, help='coverage runs (N22): at this frame Alpha alone gets a tank '
+                     '(RA2_NATIVE_ORDERS spawn), so the games part: passes when one of them reports it (Print_CRCs, SYNC*.TXT) '
+                     'and neither faults')
++    ap.add_argument('--tunnel-env-a', default='', help='Rallypoint tunnel (ra2n_tunnel_run --env-dir): KEY=VALUE lines added to Alpha\'s '
++                    'environment, so the pair plays through two agents and a relay instead of the local network')
++    ap.add_argument('--tunnel-env-b', default='', help='the same for Bravo')
++    ap.add_argument('--wine-prefix-a', default='', help='Alpha also from --binary being a Windows build, under Wine in this prefix '
++                    '(a Linux host running two Windows games)')
++    ap.add_argument('--no-solo', action='store_true', help='skip the one-player skirmish and the checks that compare with it '
++                    '(HD vehicles in a skirmish, edge scroll)')
+     ap.add_argument('--wine-prefix-b', default='')
+     ap.add_argument('--wine', default='')
+     a = ap.parse_args()
+@@ -412,6 +419,13 @@ def main():
+             print('lan-pair: a Windows Bravo needs Wine and --wine-prefix-b; skipped')
+             return SKIP
+         prefix = winehost.Prefix(wine, a.wine_prefix_b)
++    prefix_a = None
++    if a.wine_prefix_a:
++        wine = winehost.find_wine(a.wine)
++        if not wine:
++            print('lan-pair: a Windows Alpha needs Wine; skipped')
++            return SKIP
++        prefix_a = winehost.Prefix(wine, a.wine_prefix_a)
+     work = os.path.abspath(a.work)
+     os.makedirs(work, exist_ok=True)
+     problems = []
+@@ -420,13 +434,21 @@ def main():
+     lock = pair_lock()
+ 
+     # The one-player reference: the same edge holds in a skirmish.
+-    solo = Instance('Solo', a.binary, work, a.data_dir, a.game_exe, skirmish_script(), skirmish=True, hd=a.hd)
+-    solo.run(300)
+-    solo_rates = scroll_rate(solo.out)
+-
+-    alpha = Instance('Alpha', a.binary, work, a.data_dir, a.game_exe, host_script(a.frames, a.extras, a.randmap, a.mode), hd=a.hd)
++    if a.no_solo:
++        solo, solo_rates = None, []
++    else:
++        solo = Instance('Solo', a.binary, work, a.data_dir, a.game_exe, skirmish_script(), skirmish=True, hd=a.hd)
++        solo.run(300)
++        solo_rates = scroll_rate(solo.out)
++
++    alpha = Instance('Alpha', a.binary, work, a.data_dir, a.game_exe, host_script(a.frames, a.extras, a.randmap, a.mode), hd=a.hd,
++                     prefix=prefix_a)
+     bravo = Instance('Bravo', a.binary_b or a.binary, work, a.data_dir, a.game_exe, joiner_script(a.frames, a.background, a.randmap), prefix=prefix,
+                      ios_like=a.background, hd=a.hd)
++    for inst, path in ((alpha, a.tunnel_env_a), (bravo, a.tunnel_env_b)):
++        if path:
++            with open(path) as f:
++                inst.env.update(l.rstrip('\n').split('=', 1) for l in f if '=' in l)
+     if a.desync:
+         alpha.env['RA2_NATIVE_ORDERS'] = '%d spawn MTNK 2 2' % a.desync
+     # Alpha leaves at its frame count; Bravo, told the host has gone, is then closed (20 s on).
+@@ -442,7 +464,11 @@ def main():
+         bravo.end()
+         if prefix:
+             prefix.close()
++        if prefix_a:
++            prefix_a.close()
+     for inst in (solo, alpha, bravo):
++        if inst is None:
++            continue
+         with open(os.path.join(work, inst.name + '.log'), 'w') as f:
+             f.write(inst.out)
+ 
+@@ -481,11 +507,11 @@ def main():
+         problems += background_problems(alpha.out, bravo.out)
+     # HD vehicles in a network game (C22): 3x chosen, 2x played; the skirmish keeps 3x.
+     for inst in (alpha, bravo) if a.hd == '3' else ():
+-        if prefix and inst is bravo:
++        if (prefix and inst is bravo) or (prefix_a and inst is alpha):
+             continue
+         if 'hd-vehicles: 3x chosen, 2x for this network game' not in inst.out or 'hd-vehicles: 3x for this game' in inst.out:
+             problems.append('%s: HD vehicles not capped at 2x in the network game' % inst.name)
+-    if a.hd == '3' and 'hd-vehicles: 3x for this game' not in solo.out:
++    if a.hd == '3' and solo and 'hd-vehicles: 3x for this game' not in solo.out:
+         problems.append('the skirmish did not take HD vehicles 3x (the cap must lift outside network games)')
+     if 'Multiplayer is not available' in alpha.out + bravo.out or 'not available in this build' in alpha.out + bravo.out:
+         problems.append('the Network button showed the not-available box')
+@@ -505,7 +531,9 @@ def main():
+     rates = scroll_rate(alpha.out)
+     print('lan-pair: edge scroll pixels a frame: network %s, skirmish %s' % (rates, solo_rates))
+     net, one = max(rates or [0]), max(solo_rates or [0])
+-    if net <= 0 or one <= 0:
++    if a.no_solo:
++        pass
++    elif net <= 0 or one <= 0:
+         problems.append('no edge scroll measured (network %.2f, skirmish %.2f pixels a frame)' % (net, one))
+     elif net > 1.5 * one:
+         problems.append('edge scroll %.2f pixels a frame in the network game, %.2f in a skirmish' % (net, one))
 diff --git a/tests/tunnel_driver.cpp b/tests/tunnel_driver.cpp
 new file mode 100644
 index 0000000..d87d044
