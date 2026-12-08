@@ -8,3 +8,5 @@ launcher/src-tauri/tauri.version.json
 
 # The native RA2 port keeps its tables in data/ folders
 !ra2/native/**/data/
+/build/
+/build-*.log
