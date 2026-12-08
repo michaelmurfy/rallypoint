@@ -421,7 +421,7 @@ async fn make_ra2_debug_bundle(app: tauri::AppHandle, relay: tauri::State<'_, Re
         None => "not connected".to_string(),
     };
     let src = bundle::Ra2Sources {
-        engine_data: app.path().data_dir().ok().map(|d| d.join("ra2engine").join("RA2")),
+        native_logs: ra2launch::native_log_dir(),
         game_dir: Some(PathBuf::from(&cfg.ra2.game_dir)).filter(|p| p.is_dir()),
         base,
         version: env!("CARGO_PKG_VERSION").to_string(),

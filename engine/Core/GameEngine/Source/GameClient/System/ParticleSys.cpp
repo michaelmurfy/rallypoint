@@ -3258,6 +3258,7 @@ void ParticleSystemManager::friend_addParticleSystem( ParticleSystem *particleSy
 	DEBUG_ASSERTCRASH(particleSystemToAdd != nullptr, ("ParticleSystemManager::friend_addParticleSystem: ParticleSystem is null"));
 	m_allParticleSystemList.push_back(particleSystemToAdd);
 	m_systemMap[particleSystemToAdd->getSystemID()] = particleSystemToAdd;
+	m_systemPlace[particleSystemToAdd] = std::prev(m_allParticleSystemList.end());
 	++m_particleSystemCount;
 }
 
@@ -3266,7 +3267,18 @@ void ParticleSystemManager::friend_addParticleSystem( ParticleSystem *particleSy
 // ------------------------------------------------------------------------------------------------
 void ParticleSystemManager::friend_removeParticleSystem( ParticleSystem *particleSystemToRemove )
 {
-	ParticleSystemListIt it = std::find(m_allParticleSystemList.begin(), m_allParticleSystemList.end(), particleSystemToRemove);
+	// Rallypoint: this searched the list of every particle system for each one that ended (a tenth of the game thread
+	// when a big wave died). The place is remembered when the system is added; the search stays as the fallback.
+	ParticleSystemListIt it = m_allParticleSystemList.end();
+	ParticleSystemPlaceMap::iterator place = m_systemPlace.find(particleSystemToRemove);
+	if (place != m_systemPlace.end())
+	{
+		if (*place->second == particleSystemToRemove)
+			it = place->second;
+		m_systemPlace.erase(place);
+	}
+	if (it == m_allParticleSystemList.end())
+		it = std::find(m_allParticleSystemList.begin(), m_allParticleSystemList.end(), particleSystemToRemove);
 	if (it != m_allParticleSystemList.end()) {
 		m_systemMap.erase((*it)->getSystemID());
 		m_allParticleSystemList.erase(it);

@@ -109,107 +109,6 @@ jobs:
           ./detmath_test.exe
           if ($LASTEXITCODE -ne 0) { throw "the simulation maths differs with MSVC ${{ matrix.arch }}" }
 
-  # The RA2 patch series applied to a pristine ra2/engine and its doctest suite, built the way release.yml builds
-  # it (Windows is the MinGW build under Wine there too). A patch that no longer applies, or a tree that no longer
-  # compiles, used to surface only as a failed Release run on main. ccache keeps a warm run to a few minutes.
-  ra2-engine:
-    name: ra2-engine (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: linux, os: ubuntu-24.04 }
-          - { name: windows-mingw, os: ubuntu-24.04 }
-          - { name: macos, os: macos-15 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env:
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 500M
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # RA2 sources that already passed here are not built again (see the Rust tests above); the docs are not in the key.
-      - id: key
-        run: echo "key=passed-ra2-${{ matrix.name }}-$(git rev-parse HEAD:ra2/engine HEAD:ra2/patches HEAD:ra2/third-party HEAD:ra2/mingw-w64-x86_64.cmake HEAD:.github/workflows/ci.yml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
-      - id: passed
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .passed
-          key: ${{ steps.key.outputs.key }}
-          lookup-only: true
-      - if: steps.passed.outputs.cache-hit == 'true'
-        run: echo "::notice::this ra2/ tree already passed on ${{ matrix.name }}; not built again"
-      - if: steps.passed.outputs.cache-hit != 'true'
-        run: echo "RUN=1" >> "$GITHUB_ENV"
-      - if: env.RUN == '1' && matrix.name == 'linux'
-        run: |
-          sh scripts/ci-apt.sh ccache clang cmake ninja-build python3 libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
-            libxi-dev libxss-dev libxfixes-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev \
-            libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libgl1-mesa-dev libegl1-mesa-dev
-      - if: env.RUN == '1' && matrix.name == 'windows-mingw'
-        run: sh scripts/ci-apt.sh ccache cmake ninja-build python3 mingw-w64 wine wine64
-      - if: env.RUN == '1' && matrix.name == 'macos'
-        run: brew install ninja ccache
-      # Saved by main only (and the older copies deleted, see ra2-ccache-prune): one compiler cache per platform that
-      # every pull request and the release jobs start from. Saving one per pull request push filled the 10 GB cache.
-      - if: env.RUN == '1'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .ccache
-          key: ra2-ccache-${{ matrix.name }}-${{ github.sha }}
-          restore-keys: ra2-ccache-${{ matrix.name }}-
-      - if: env.RUN == '1'
-        run: sh ra2/patches/apply.sh
-      - name: Configure, build and test
-        if: env.RUN == '1'
-        shell: bash
-        run: |
-          case "${{ matrix.name }}" in
-            linux) extra="-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++" ;;
-            windows-mingw) extra="-DCMAKE_TOOLCHAIN_FILE=$PWD/ra2/mingw-w64-x86_64.cmake" ;;
-            macos) extra="-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0" ;;
-          esac
-          cmake -S ra2/engine -B ra2/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache $extra
-          cmake --build ra2/build
-          if [ "${{ matrix.name }}" = windows-mingw ]; then WINEDEBUG=-all wine ra2/build/ra2assets_tests.exe; else ra2/build/ra2assets_tests; fi 2>&1 | tee test.log
-      - if: failure()
-        run: sh scripts/ci-test-report.sh test.log
-      - if: env.RUN == '1'
-        run: ccache -s
-      - if: env.RUN == '1' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .ccache
-          key: ra2-ccache-${{ matrix.name }}-${{ github.sha }}
-      - if: env.RUN == '1'
-        run: mkdir -p .passed && echo "${{ github.sha }}" > .passed/sha
-      - if: env.RUN == '1'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .passed
-          key: ${{ steps.key.outputs.key }}
-
-  # Keeps only the newest compiler cache per platform on main. Its own job, so the jobs that build pull request code
-  # never hold a token that can change the cache.
-  ra2-ccache-prune:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: ra2-engine
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for name in linux windows-mingw macos; do
-            gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key "ra2-ccache-$name-" --limit 100 --json id,createdAt \
-              --jq 'sort_by(.createdAt) | reverse | .[1:][] | .id' | xargs -r -n1 gh cache delete --repo "$GITHUB_REPOSITORY"
-          done
-
   # apply.sh is plain POSIX sh: it must also run under Git Bash, which is what a Windows contributor has.
   ra2-patches-git-bash:
     runs-on: windows-latest
@@ -218,5 +117,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sh ra2/patches/apply.sh && sh ra2/patches/apply.sh
+      - run: sh ra2/native-patches/apply.sh && sh ra2/native-patches/apply.sh
         shell: bash

@@ -88,10 +88,10 @@ void PartitionSolver::solve()
 	// we want to attempt to place the largest things first. This allows us to throw
 	// out whole classes of solutions
 
-	std::sort(m_data.begin(), m_data.end(), greater_than);
+	std::stable_sort(m_data.begin(), m_data.end(), greater_than); // stable: equal elements end up in the same order with every standard library
 
 	// Also make the largest partition first.
-	std::sort(m_spacesForData.begin(), m_spacesForData.end(), greater_than);
+	std::stable_sort(m_spacesForData.begin(), m_spacesForData.end(), greater_than);
 
 	// work in our temporary vector.
 	SpacesVec spacesStillAvailable = m_spacesForData;

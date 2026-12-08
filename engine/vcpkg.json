@@ -3,7 +3,11 @@
     "builtin-baseline": "b02e341c927f16d991edbd915d8ea43eac52096c",
     "dependencies": [
       "zlib",
-      "ffmpeg",
+      {
+        "name": "ffmpeg",
+        "default-features": false,
+        "features": ["avcodec", "avformat", "swresample", "swscale"]
+      },
       {
         "name": "sdl2",
         "platform": "osx | linux"

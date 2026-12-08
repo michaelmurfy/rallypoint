@@ -66,17 +66,6 @@ diff --git a/yr/glue/launch_native.inc b/yr/glue/launch_native.inc
  bool launch_started = false;      // a match was set up: when Select_Game comes round again the process ends
  char launch_error[256];
  
-@@ -204,8 +210,8 @@
- 	if (waypoints < humans + ais) return(Launch_Fail("the map has too few start positions", map));
- 
- 	// The game mode (MPModesMD.ini index, 1-based in the file, 0-based in the game).
--	if (gmode - 1 >= 64) return(Launch_Fail("GameMode out of range", NULL));
--	Session.Options.MPModeIndex = gmode - 1;
-+	// The number is the game's own MPModeIndex, the key in MPModesMD.ini [MultiplayerModes] (1 is Battle), not a list position.
-+	Session.Options.MPModeIndex = gmode;
- 	Session.MPGameMode = MultiplayerGameMode::Get(Session.Options.MPModeIndex);
- 	if (!Session.MPGameMode) return(Launch_Fail("there is no such GameMode in MPModesMD.ini", NULL));
- 	WideWstring message;
 @@ -317,6 +323,14 @@
  		Session.MasterPlayerID = -1;
  		for (int k2 = 0; k2 < count; k2++) if (order[k2] == 0) Session.HostAddress = Session.Players[k2]->Address;

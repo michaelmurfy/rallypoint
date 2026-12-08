@@ -687,7 +687,10 @@ Object::~Object()
 void Object::onContainedBy( Object *containedBy )
 {
 	setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_UNSELECTABLE ) );
-	if (containedBy && containedBy->getContain()->isEnclosingContainerFor(this))
+	// Rallypoint: same guard as calcProjectileLaunchPosition (a stale containedBy can point at an
+	// object with no contain module, and the virtual call on null segfaults).
+	ContainModuleInterface *contain = containedBy ? containedBy->getContain() : nullptr;
+	if (containedBy && contain && contain->isEnclosingContainerFor(this))
 		setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_MASKED ) );
 	else
 		clearStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_MASKED ) );
@@ -3989,6 +3992,13 @@ void Object::crc( Xfer *xfer )
 		tmp.format("getTransformMatrix(): %8.8X, ", tmpXfer.getCRC());
 		tmpXfer.close();
 		logString.concat(tmp);
+		{
+			// Rallypoint: the matrix itself, so two machines' logs show which element differs, not only that the CRC does.
+			UnsignedInt m[12];
+			memcpy(m, getTransformMatrix(), sizeof(m));
+			tmp.format("matrix: %8.8X %8.8X %8.8X %8.8X %8.8X %8.8X %8.8X %8.8X %8.8X %8.8X %8.8X %8.8X, ", m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]);
+			logString.concat(tmp);
+		}
 	}
 #endif // DEBUG_CRC
 
@@ -4009,11 +4019,8 @@ void Object::crc( Xfer *xfer )
 #ifdef DEBUG_CRC
 	if (doLogging)
 	{
-#if RETAIL_COMPATIBLE_CRC
-		tmp.format("m_objectUpgradesCompleted: %I64X, ", m_objectUpgradesCompleted);
-#else
+		// Rallypoint: the retail form passed a class through "%I64X", which printed garbage (Windows) or nothing (macOS).
 		tmp.format("m_objectUpgradesCompleted: %s, ", m_objectUpgradesCompleted.toHexString().str());
-#endif
 		logString.concat(tmp);
 	}
 #endif // DEBUG_CRC

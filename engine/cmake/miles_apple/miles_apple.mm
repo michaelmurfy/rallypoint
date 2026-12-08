@@ -22,6 +22,7 @@
 #include "mss/mss.h"
 
 #include <atomic>
+#include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -189,7 +190,16 @@ static void enqueueCallback(void *owner, dispatch_block_t cb) {
 
 } // namespace
 
+// A voice that is stopped is faded out over a few milliseconds first: cutting a waveform off mid-cycle is a click, and the
+// game stops or steals voices all the time in a battle. `token` changes whenever the voice is stopped or restarted, so a
+// fade that is still running knows it has been overtaken; `pending` says a fade has not reached its `stop` yet.
+struct FadeState {
+    std::atomic<int> token{0};
+    std::atomic<bool> pending{false};
+};
+
 struct ApplePlayerBase {
+    std::shared_ptr<FadeState> fade = std::make_shared<FadeState>();
     AVAudioPlayerNode *node = nil;
     AVAudioPCMBuffer *buffer = nil;
     AVAudioFormat *bufferFormat = nil;
@@ -200,7 +210,45 @@ struct ApplePlayerBase {
     int loopsRemaining = 0;
     std::atomic<bool> playing{false};
     std::atomic<int> generation{0}; // bump on stop/reload so stale completion handlers ignore
+    float sentVolume = -1.0f;  // what the node was last told (see setNodeMix); -1 / -2 = tell it again
+    float sentPan = -2.0f;
 };
+
+// Rallypoint: the game thread no longer talks to AVAudioEngine for sound effects. Attaching a node, starting it,
+// stopping it, setting its pan and detaching it each take the engine's lock and can wait for the audio thread: a
+// profile of a large battle had 57% of the game thread in those calls (-[AVAudioPlayerNode play] alone 25%), and the
+// simulation ran at a quarter of its speed. They now go, in order, to one serial queue. The game thread only records
+// what it wants; completions still come back through enqueueCallback and run on the game thread as before.
+// Streams (music, speech) are few and keep their direct calls.
+static dispatch_queue_t audioQueue() {
+    static dispatch_queue_t q = dispatch_queue_create("rallypoint.audio.commands",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    return q;
+}
+static void audioAsync(dispatch_block_t work) {
+    dispatch_async(audioQueue(), ^{
+        @autoreleasepool {
+            @try { work(); } @catch (NSException *ex) { MLOG(1, "audio command NSException: %s", ex.reason.UTF8String ?: "?"); }
+        }
+    });
+}
+// For the rare calls that still act on a node directly (seeking): let everything queued for it happen first.
+static void audioFlush() { dispatch_sync(audioQueue(), ^{}); }
+
+// Volume and pan are set every frame for every playing 3D voice; only a real change is sent.
+static void setNodeMix(ApplePlayerBase *p, float volume, float pan) {
+    AVAudioPlayerNode *node = p->node;
+    if (!node) return;
+    const bool newVolume = fabsf(volume - p->sentVolume) > 0.004f;
+    const bool newPan = fabsf(pan - p->sentPan) > 0.01f;
+    if (!newVolume && !newPan) return;
+    if (newVolume) p->sentVolume = volume;
+    if (newPan) p->sentPan = pan;
+    audioAsync(^{
+        if (newVolume) node.volume = volume;
+        if (newPan) node.pan = pan;
+    });
+}
 
 struct AppleSample : ApplePlayerBase {
     AIL_sample_callback eosCallback = nullptr;
@@ -281,8 +329,7 @@ static void apply3DPanAndVolumeForSource(Apple3DSample *s) {
     }
     if (pan >  1.0f) pan =  1.0f;
     if (pan < -1.0f) pan = -1.0f;
-    s->player.node.pan = pan;
-    s->player.node.volume = (g_muted ? 0.0f : s->player.volume) * distGain;
+    setNodeMix(&s->player, (g_muted ? 0.0f : s->player.volume) * distGain, pan);
 }
 
 struct AppleStream : ApplePlayerBase {
@@ -700,54 +747,86 @@ static AVAudioPCMBuffer *sliceBufferFromFrame(AVAudioPCMBuffer *src,
 // `owner` is the registered handle pointer (AppleSample* / AppleStream* /
 // Apple3DSample*) tagged onto the queued callback for liveness check; pass
 // the exact pointer that markAlive/markDead see at alloc/release time.
-static void scheduleAndPlay(ApplePlayerBase *p, void *owner, dispatch_block_t onCompleted) {
+// `setVolume` is false for a 3D voice: its node already has the distance volume, and writing the undistanced one here
+// let the audio thread play the first few milliseconds of a far-away sound at full volume: a click.
+static void scheduleAndPlay(ApplePlayerBase *p, void *owner, dispatch_block_t onCompleted, bool setVolume = true) {
     if (!p || !p->node || !p->buffer) return;
-    p->node.volume = g_muted ? 0.0f : p->volume;
-    int gen = p->generation.load();
-    @try {
-        [p->node scheduleBuffer:p->buffer
-                         atTime:nil
-                        options:0
-              completionHandler:^{
+    AVAudioPlayerNode *node = p->node;
+    AVAudioPCMBuffer *buffer = p->buffer;
+    // a fade that has not reached its stop yet is overtaken: cut the old sound off, then start the new one
+    const bool stopFirst = p->fade->pending.exchange(false);
+    if (stopFirst) p->fade->token.fetch_add(1);
+    const float volume = g_muted ? 0.0f : p->volume;
+    if (setVolume) p->sentVolume = volume;
+    p->playing.store(true);
+    audioAsync(^{
+        if (stopFirst) { @try { [node stop]; } @catch (NSException *) {} }
+        if (setVolume) node.volume = volume;
+        @try {
+            [node scheduleBuffer:buffer
+                          atTime:nil
+                         options:0
+               completionHandler:^{
+                enqueueCallback(owner, ^{
+                    if (onCompleted) onCompleted();
+                });
+            }];
+            [node play];
+        } @catch (NSException *ex) {
+            MLOG(0, "scheduleAndPlay NSException: %s — %s", ex.name.UTF8String ?: "?", ex.reason.UTF8String ?: "?");
+            // the sound did not start: tell the game it is over, or the voice would be waited on for ever
             enqueueCallback(owner, ^{
                 if (onCompleted) onCompleted();
             });
-            (void)gen;
-        }];
-        [p->node play];
-        p->playing.store(true);
-        MLOG(2, "scheduleAndPlay: node=%p vol=%.2f pan=%.2f isPlaying=%d engineRunning=%d",
-             (__bridge void*)p->node, p->node.volume, p->node.pan,
-             (int)p->node.isPlaying, (int)g_device.engine.isRunning);
-    } @catch (NSException *ex) {
-        // Diagnose disconnection: dump engine state + node's attached-ness.
-        BOOL attached = [g_device.engine.attachedNodes containsObject:p->node];
-        NSArray<AVAudioConnectionPoint*> *outs =
-            [g_device.engine outputConnectionPointsForNode:p->node outputBus:0];
-        MLOG(0, "scheduleAndPlay NSException: %s — %s [attached=%d outputs=%lu]",
-             ex.name.UTF8String ?: "?", ex.reason.UTF8String ?: "?",
-             (int)attached, (unsigned long)outs.count);
-        p->playing.store(false);
-    }
+        }
+    });
 }
 
-static void stopAndDetach(ApplePlayerBase *p) {
+// Stop a voice without a click: ramp its volume to zero over about 6 ms (on a worker thread), then stop it. With `retire` the
+// node is also taken off the engine afterwards (on the game thread, where the other graph changes happen) and the voice
+// lets go of it now. Without it the voice may be started again at once: `scheduleAndPlay` then finishes the stop itself.
+static void stopAndDetach(ApplePlayerBase *p, bool retire = false) {
     if (!p) return;
     p->generation.fetch_add(1);
-    if (p->node) {
-        @try {
-            [p->node stop];
-        } @catch (NSException *ex) {
-            MLOG(1, "stopAndDetach stop NSException: %s", ex.reason.UTF8String ?: "?");
-        }
-        // NOTE: deliberately not calling `-reset`. On macOS Sequoia (and
-        // possibly earlier) `-reset` puts the node into an internal
-        // "disconnected" state — any subsequent `-play` then throws
-        // `com.apple.coreaudio.avfaudio — player started when in a
-        // disconnected state`. `-stop` alone is sufficient to halt
-        // playback; the next `scheduleBuffer:` clears the pending queue.
+    const bool audible = p->playing.exchange(false); // (asking the node whether it is playing takes the engine's lock)
+    AVAudioPlayerNode *node = p->node;
+    if (!node) return;
+    p->sentVolume = -1.0f; // the fade below changes the node's volume: the next start must set it again
+    p->sentPan = -2.0f;
+    // NOTE: deliberately not calling `-reset`. On macOS Sequoia (and possibly earlier) `-reset` puts the node into an
+    // internal "disconnected" state: any later `-play` throws `player started when in a disconnected state`.
+    // `-stop` alone halts playback; the next `scheduleBuffer:` clears the pending queue.
+    std::shared_ptr<FadeState> fade = p->fade;
+    const int tok = fade->token.fetch_add(1) + 1;
+    if (retire) p->node = nil;
+    if (!audible && !retire) {
+        audioAsync(^{ [node stop]; });
+        fade->pending.store(false);
+        return;
     }
-    p->playing.store(false);
+    if (!retire) fade->pending.store(true);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        @try {
+            if (audible) {
+                const float v0 = node.volume;
+                for (int step = 1; step <= 4; ++step) {
+                    if (!retire && fade->token.load() != tok) return; // started again: scheduleAndPlay owns the node now
+                    node.volume = v0 * (1.0f - 0.25f * step);
+                    usleep(1500);
+                }
+            }
+            if (!retire && fade->token.load() != tok) return;
+            [node stop];
+        } @catch (NSException *ex) {
+            MLOG(1, "stopAndDetach fade NSException: %s", ex.reason.UTF8String ?: "?");
+        }
+        if (retire) {
+            AVAudioEngine *engine = g_device.engine;
+            audioAsync(^{ [engine detachNode:node]; }); // after anything still queued for this node
+        } else if (fade->token.load() == tok) {
+            fade->pending.store(false);
+        }
+    });
 }
 
 // ============================================================================
@@ -908,12 +987,7 @@ HSAMPLE AIL_allocate_sample_handle(HDIGDRIVER dig) {
 void AIL_release_sample_handle(HSAMPLE sample) {
     if (!sample) return;
     AppleSample *s = (AppleSample *)sample;
-    stopAndDetach(s);
-    @try {
-        if (s->node) [g_device.engine detachNode:s->node];
-    } @catch (NSException *ex) {
-        MLOG(1, "release_sample_handle detach NSException: %s", ex.reason.UTF8String ?: "?");
-    }
+    stopAndDetach(s, true);
     s->node = nil; s->buffer = nil; s->bufferFormat = nil;
     // Remove from live-handle set BEFORE delete; drainCallbacks consults this
     // to drop blocks queued for `s` (UAF guard — see PendingCallback docs).
@@ -934,7 +1008,7 @@ int AIL_set_sample_file(HSAMPLE sample, const void *file_image, int /*block*/) {
     if (!sample || !file_image) return 0;
     MLOG(2, "AIL_set_sample_file(%p)", sample);
     AppleSample *s = (AppleSample *)sample;
-    stopAndDetach(s);
+    stopAndDetach(s, true);
     AVAudioPCMBuffer *buf = nil;
     // IMA-ADPCM round-trip: AudioFileCache calls our AIL_decompress_ADPCM,
     // then passes the raw PCM pointer here. No WAV header to parse.
@@ -972,19 +1046,17 @@ int AIL_set_sample_file(HSAMPLE sample, const void *file_image, int /*block*/) {
     // expensive (~µs per voice) but reliable, and Miles only re-binds when
     // an event is starting, never inside the audio thread.
     @try {
-        if (s->node) {
-            // Stop before detach (and bump the generation so stale completion
-            // blocks no-op). Detaching a still-playing node leaves its internal
-            // AudioUnit alive inside AVAudioEngine — at battle sound rates
-            // (~3 binds/s) that accumulated hundreds of AUAudioUnitV2Bridge
-            // objects per minute (heap-diff verified), a steady leak.
-            stopAndDetach(s);
-            [g_device.engine detachNode:s->node];
-            s->node = nil;
-        }
-        s->node = [[AVAudioPlayerNode alloc] init];
-        [g_device.engine attachNode:s->node];
-        [g_device.engine connect:s->node to:g_device.mixer2D format:buf.format];
+        if (s->node) stopAndDetach(s, true); // (stopped, then detached: a node detached while playing leaks its AudioUnit)
+        AVAudioPlayerNode *node = [[AVAudioPlayerNode alloc] init];
+        AVAudioEngine *engine = g_device.engine;
+        AVAudioMixerNode *mixer = g_device.mixer2D;
+        AVAudioFormat *format = buf.format;
+        s->node = node;
+        s->sentVolume = -1.0f; s->sentPan = -2.0f;
+        audioAsync(^{
+            [engine attachNode:node];
+            [engine connect:node to:mixer format:format];
+        });
     } @catch (NSException *ex) {
         MLOG(0, "set_sample_file attach NSException: %s — %s",
              ex.name.UTF8String ?: "?", ex.reason.UTF8String ?: "?");
@@ -1014,6 +1086,7 @@ void AIL_start_sample(HSAMPLE sample) {
         if (captured->loopCount == 0 || --captured->loopsRemaining > 0) {
             int gen2 = captured->generation.load();
             AppleSample *self = captured;
+            audioFlush();
             @try {
                 [self->node scheduleBuffer:self->buffer atTime:nil options:0
                          completionHandler:^{
@@ -1042,14 +1115,15 @@ void AIL_end_sample(HSAMPLE sample) { AIL_stop_sample(sample); }
 void AIL_resume_sample(HSAMPLE sample) {
     if (!sample) return;
     AppleSample *s = (AppleSample *)sample;
-    if (s->node) [s->node play];
+    AVAudioPlayerNode *node = s->node;
+    if (node) audioAsync(^{ [node play]; });
 }
 
 void AIL_set_sample_volume(HSAMPLE sample, int volume) {
     if (!sample) return;
     AppleSample *s = (AppleSample *)sample;
     s->volume = volume / 127.0f;
-    if (s->node) s->node.volume = g_muted ? 0.0f : s->volume;
+    setNodeMix(s, g_muted ? 0.0f : s->volume, (s->pan - 0.5f) * 2.0f);
 }
 int AIL_sample_volume(HSAMPLE sample) {
     if (!sample) return 0;
@@ -1059,7 +1133,7 @@ void AIL_set_sample_pan(HSAMPLE sample, int pan) {
     if (!sample) return;
     AppleSample *s = (AppleSample *)sample;
     s->pan = pan / 127.0f;
-    if (s->node) s->node.pan = (s->pan - 0.5f) * 2.0f;  // -1..1
+    setNodeMix(s, g_muted ? 0.0f : s->volume, (s->pan - 0.5f) * 2.0f);  // -1..1
 }
 int AIL_sample_pan(HSAMPLE sample) {
     if (!sample) return 0;
@@ -1069,10 +1143,7 @@ void AIL_set_sample_volume_pan(HSAMPLE sample, float volume, float pan) {
     if (!sample) return;
     AppleSample *s = (AppleSample *)sample;
     s->volume = volume; s->pan = pan;
-    if (s->node) {
-        s->node.volume = g_muted ? 0.0f : volume;
-        s->node.pan = (pan - 0.5f) * 2.0f;
-    }
+    setNodeMix(s, g_muted ? 0.0f : volume, (pan - 0.5f) * 2.0f);
 }
 void AIL_sample_volume_pan(HSAMPLE sample, float *volume, float *pan) {
     if (!sample) return;
@@ -1117,6 +1188,7 @@ void AIL_set_sample_ms_position(HSAMPLE sample, int ms) {
     }
     AVAudioPCMBuffer *slice = sliceBufferFromFrame(s->buffer, startFrame);
     if (!slice) return;
+    audioFlush();
     @try { [s->node stop]; } @catch (NSException *ex) {
         MLOG(1, "set_sample_ms_position stop NSException: %s", ex.reason.UTF8String ?: "?");
     }
@@ -1210,12 +1282,7 @@ H3DSAMPLE AIL_allocate_3D_sample_handle(HPROVIDER lib) {
 void AIL_release_3D_sample_handle(H3DSAMPLE sample) {
     if (!sample) return;
     Apple3DSample *s = (Apple3DSample *)sample;
-    stopAndDetach(&s->player);
-    @try {
-        if (s->player.node) [g_device.engine detachNode:s->player.node];
-    } @catch (NSException *ex) {
-        MLOG(1, "release_3D_sample_handle detach NSException: %s", ex.reason.UTF8String ?: "?");
-    }
+    stopAndDetach(&s->player, true);
     markDead(s);
     delete s;
 }
@@ -1224,7 +1291,7 @@ int AIL_set_3D_sample_file(H3DSAMPLE sample, const void *file_image) {
     drainCallbacks();
     if (!sample || !file_image) return 0;
     Apple3DSample *s = (Apple3DSample *)sample;
-    stopAndDetach(&s->player);
+    stopAndDetach(&s->player, true);
     AVAudioPCMBuffer *buf = nil;
     {
         std::lock_guard<std::mutex> lk(g_imaLock);
@@ -1263,15 +1330,17 @@ int AIL_set_3D_sample_file(H3DSAMPLE sample, const void *file_image) {
     }
     s->player.buffer = buf;
     @try {
-        if (s->player.node) {
-            // Stop before detach — same AudioUnit-accumulation leak as the 2D
-            // path in AIL_set_sample_file above.
-            stopAndDetach(&s->player);
-            [g_device.engine detachNode:s->player.node];
-            s->player.node = nil;
-        }
-        s->player.node = [[AVAudioPlayerNode alloc] init];
-        [g_device.engine attachNode:s->player.node];
+        if (s->player.node) stopAndDetach(&s->player, true);
+        AVAudioPlayerNode *node = [[AVAudioPlayerNode alloc] init];
+        AVAudioEngine *engine = g_device.engine;
+        AVAudioMixerNode *mixer = g_device.mixer2D;
+        AVAudioFormat *format = buf.format;
+        s->player.node = node;
+        s->player.sentVolume = -1.0f; s->player.sentPan = -2.0f;
+        audioAsync(^{
+            [engine attachNode:node];
+            [engine connect:node to:mixer format:format];
+        });
         // 3D path: player → mainMixer with manual pan + distance-volume
         // applied at start time based on the listener pose. AVAudioEnvironmentNode
         // would do this internally but empirically throws "player started
@@ -1279,7 +1348,6 @@ int AIL_set_3D_sample_file(H3DSAMPLE sample, const void *file_image) {
         // (regardless of rendering algorithm), so we hand-roll the spatial
         // math. For an RTS top-down camera this is plenty: stereo pan from
         // X delta + inverse-distance volume.
-        [g_device.engine connect:s->player.node to:g_device.mixer2D format:buf.format];
     } @catch (NSException *ex) {
         MLOG(0, "set_3D_sample_file attach NSException: %s — %s",
              ex.name.UTF8String ?: "?", ex.reason.UTF8String ?: "?");
@@ -1304,14 +1372,16 @@ void AIL_start_3D_sample(H3DSAMPLE sample) {
         if (captured->player.generation.load() != gen) return;
         captured->player.playing.store(false);
         if (captured->eosCallback) captured->eosCallback((H3DSAMPLE)captured);
-    });
+    }, false);
 }
 void AIL_stop_3D_sample(H3DSAMPLE sample) {
     if (sample) stopAndDetach(&((Apple3DSample *)sample)->player);
 }
 void AIL_end_3D_sample(H3DSAMPLE sample) { AIL_stop_3D_sample(sample); }
 void AIL_resume_3D_sample(H3DSAMPLE sample) {
-    if (sample) [((Apple3DSample *)sample)->player.node play];
+    if (!sample) return;
+    AVAudioPlayerNode *node = ((Apple3DSample *)sample)->player.node;
+    if (node) audioAsync(^{ [node play]; });
 }
 
 #ifdef MILES_NOFLOAT
@@ -1322,7 +1392,7 @@ void AIL_set_3D_sample_volume(H3DSAMPLE sample, int v) {
     if (!sample) return;
     Apple3DSample *s = (Apple3DSample *)sample;
     s->player.volume = v / 127.0f;
-    if (s->player.node) s->player.node.volume = g_muted ? 0.0f : s->player.volume;
+    apply3DPanAndVolumeForSource(s);
 }
 #else
 float AIL_3D_sample_volume(H3DSAMPLE sample) {
@@ -1332,7 +1402,7 @@ void AIL_set_3D_sample_volume(H3DSAMPLE sample, float v) {
     if (!sample) return;
     Apple3DSample *s = (Apple3DSample *)sample;
     s->player.volume = v;
-    if (s->player.node) s->player.node.volume = g_muted ? 0.0f : v;
+    apply3DPanAndVolumeForSource(s);
 }
 #endif
 
@@ -1366,6 +1436,7 @@ void AIL_set_3D_sample_offset(H3DSAMPLE sample, unsigned int bytes) {
     }
     AVAudioPCMBuffer *slice = sliceBufferFromFrame(s->player.buffer, startFrame);
     if (!slice) return;
+    audioFlush();
     @try { [s->player.node stop]; } @catch (NSException *ex) {
         MLOG(1, "set_3D_sample_offset stop NSException: %s", ex.reason.UTF8String ?: "?");
     }
@@ -1572,6 +1643,7 @@ HSTREAM AIL_open_stream(HDIGDRIVER dig, const char *filename, int /*mem*/) {
     (void)fromCache;
     @try {
         st->node = [[AVAudioPlayerNode alloc] init];
+        st->sentVolume = -1.0f; st->sentPan = -2.0f;
         [g_device.engine attachNode:st->node];
         [g_device.engine connect:st->node to:g_device.mixer2D format:buf.format];
     } @catch (NSException *ex) {
@@ -1592,12 +1664,7 @@ HSTREAM AIL_open_stream_by_sample(HDIGDRIVER d, HSAMPLE, const char *fn, int m) 
 void AIL_close_stream(HSTREAM stream) {
     if (!stream) return;
     AppleStream *s = (AppleStream *)stream;
-    stopAndDetach(s);
-    @try {
-        if (s->node) [g_device.engine detachNode:s->node];
-    } @catch (NSException *ex) {
-        MLOG(1, "close_stream detach NSException: %s", ex.reason.UTF8String ?: "?");
-    }
+    stopAndDetach(s, true);
     if (g_streamCount.load() > 0) g_streamCount.fetch_sub(1);
     // Drop this stream from the live-handle set BEFORE the actual delete —
     // any pending loop-continuation block enqueued from its AVAudio
@@ -1655,7 +1722,7 @@ void AIL_set_stream_volume(HSTREAM stream, int volume) {
     if (!stream) return;
     AppleStream *s = (AppleStream *)stream;
     s->volume = volume / 127.0f;
-    if (s->node) s->node.volume = g_muted ? 0.0f : s->volume;
+    setNodeMix(s, g_muted ? 0.0f : s->volume, (s->pan - 0.5f) * 2.0f);
 }
 int AIL_stream_volume(HSTREAM stream) {
     return stream ? (int)(((AppleStream *)stream)->volume * 127.0f) : 0;
@@ -1664,7 +1731,7 @@ void AIL_set_stream_pan(HSTREAM stream, int pan) {
     if (!stream) return;
     AppleStream *s = (AppleStream *)stream;
     s->pan = pan / 127.0f;
-    if (s->node) s->node.pan = (s->pan - 0.5f) * 2.0f;
+    setNodeMix(s, g_muted ? 0.0f : s->volume, (s->pan - 0.5f) * 2.0f);
 }
 int AIL_stream_pan(HSTREAM stream) {
     return stream ? (int)(((AppleStream *)stream)->pan * 127.0f) : 0;
@@ -1674,10 +1741,8 @@ void AIL_set_stream_volume_pan(HSTREAM stream, float volume, float pan) {
     AppleStream *s = (AppleStream *)stream;
     MLOG(2, "AIL_set_stream_volume_pan(%p, vol=%.3f, pan=%.3f)", stream, volume, pan);
     s->volume = volume; s->pan = pan;
-    if (s->node) {
-        s->node.volume = g_muted ? 0.0f : volume;
-        s->node.pan = (pan - 0.5f) * 2.0f;
-    }
+    // (the game sets this every frame for the music; unchanged values are not sent, and it never waits for the engine)
+    setNodeMix(s, g_muted ? 0.0f : volume, (pan - 0.5f) * 2.0f);
 }
 void AIL_stream_volume_pan(HSTREAM stream, float *volume, float *pan) {
     if (!stream) return;

@@ -198,7 +198,7 @@ void AIPlayer::checkForSupplyCenter( BuildListInfo *info, Object *bldg )
 		const AISideInfo *resInfo = TheAI->getAiData()->m_sideInfo;
 		while (resInfo) {
 			if (resInfo->m_side == m_player->getSide()) {
-				GameDifficulty difficulty = m_difficulty;
+				GameDifficulty difficulty = getAIDifficulty(); // floored by "Stronger AI", like everything else
 				if (difficulty == DIFFICULTY_EASY) {
 					desiredGatherers = resInfo->m_easy;
 				}
@@ -213,7 +213,7 @@ void AIPlayer::checkForSupplyCenter( BuildListInfo *info, Object *bldg )
 		}
 		info->setSupplyBuilding(true);
 		info->setCurrentGatherers(-1);
-		info->setDesiredGatherers(desiredGatherers+1); // get a freebie with the supply depots.
+		info->setDesiredGatherers(desiredGatherers+1+AI::boostGatherers()); // get a freebie with the supply depots.
 	}
 }
 
@@ -774,8 +774,8 @@ void AIPlayer::processBaseBuilding()
 			}
 			if (info->getObjectID()==INVALID_ID && info->getObjectTimestamp()>0) {
 				// this object was built at some time, and got destroyed at or near objectTimestamp.
-				// Wait a few seconds before initiating a rebuild.
-				if (info->getObjectTimestamp()+TheAI->getAiData()->m_rebuildDelaySeconds*LOGICFRAMES_PER_SECOND > TheGameLogic->getFrame()) {
+				// Wait a few seconds before initiating a rebuild (less with Rallypoint "Stronger AI").
+				if (info->getObjectTimestamp()+TheAI->getAiData()->m_rebuildDelaySeconds*LOGICFRAMES_PER_SECOND/AI::boostSpeed() > TheGameLogic->getFrame()) {
 					continue;
 				}	else {
 					DEBUG_LOG(("Enabling rebuild for %s", info->getTemplateName().str()));
@@ -801,7 +801,7 @@ void AIPlayer::processBaseBuilding()
 						info->decrementNumRebuilds();
 
 						m_readyToBuildStructure = false;
-						m_structureTimer = TheAI->getAiData()->m_structureSeconds*LOGICFRAMES_PER_SECOND;
+						m_structureTimer = TheAI->getAiData()->m_structureSeconds*LOGICFRAMES_PER_SECOND/AI::boostSpeed();
 						if (m_player->getMoney()->countMoney() < TheAI->getAiData()->m_resourcesPoor) {
 							m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresPoorMod;
 						}	else if (m_player->getMoney()->countMoney() > TheAI->getAiData()->m_resourcesWealthy) {
@@ -837,7 +837,7 @@ void AIPlayer::processBaseBuilding()
 								info->decrementNumRebuilds();
 
 								m_readyToBuildStructure = false;
-								m_structureTimer = TheAI->getAiData()->m_structureSeconds*LOGICFRAMES_PER_SECOND;
+								m_structureTimer = TheAI->getAiData()->m_structureSeconds*LOGICFRAMES_PER_SECOND/AI::boostSpeed();
 								if (m_player->getMoney()->countMoney() < TheAI->getAiData()->m_resourcesPoor) {
 									m_structureTimer = m_structureTimer/TheAI->getAiData()->m_structuresPoorMod;
 								}	else if (m_player->getMoney()->countMoney() > TheAI->getAiData()->m_resourcesWealthy) {
@@ -1058,6 +1058,16 @@ void AIPlayer::onUnitProduced( Object *factory, Object *unit )
 	// To keep retail compatibility it needs to be set true in VS6 builds.
 #if defined(_MSC_VER) && _MSC_VER < 1300
 	Bool supplyTruck = true;
+
+#if RTS_GENERALS
+	// A special initialization case for the call site in SpawnBehavior::createSpawn
+	// to mimic the initialization behavior in the retail Generals binary.
+	if (TheGameLogic->m_onUnitProducedZeroInit)
+	{
+		supplyTruck = false;
+	}
+#endif
+
 #else
 	Bool supplyTruck = false;
 #endif
@@ -1487,7 +1497,7 @@ Bool AIPlayer::isPossibleToBuildTeam( TeamPrototype *proto, Bool requireIdleFact
 			cost += thingCost * ((unitInfo[i].maxUnits+unitInfo[i].minUnits)/2.0f);
 		}
 	}
-	cost *= TheAI->getAiData()->m_teamResourcesToBuild;
+	cost *= TheAI->getAiData()->m_teamResourcesToBuild * AI::boostTeamFunds(); // "Stronger AI" starts teams with less banked
 	if (m_player->getMoney()->countMoney() < cost)	{
 		notEnoughMoney = true;
 		return false; // too expensive
@@ -1739,7 +1749,7 @@ Bool AIPlayer::selectTeamToBuild()
 		// Build it at low priority, as we have selected it automagically.
 		buildSpecificAITeam(teamProto, false);
 		m_readyToBuildTeam = false;
-		m_teamTimer = m_teamSeconds*LOGICFRAMES_PER_SECOND;
+		m_teamTimer = m_teamSeconds*LOGICFRAMES_PER_SECOND/AI::boostSpeed();
 		if (m_player->getMoney()->countMoney() < TheAI->getAiData()->m_resourcesPoor) {
 			m_teamTimer = m_teamTimer/TheAI->getAiData()->m_teamPoorMod;
 		}	else if (m_player->getMoney()->countMoney() > TheAI->getAiData()->m_resourcesWealthy) {
@@ -3044,6 +3054,13 @@ void AIPlayer::update()
 
 	doUpgradesAndSkills(); // See if it's time to build an upgrade or buy a skill.
 
+	// Rallypoint "Stronger AI": free supplies once a second. This runs only for computer players (only they
+	// have an AIPlayer), on the game frame so every machine agrees, and counts as income on the score screen.
+	Int boostCash = AI::boostIncome();
+	if (boostCash > 0 && TheGameLogic->getFrame() % LOGICFRAMES_PER_SECOND == 0) {
+		m_player->getMoney()->deposit(boostCash, FALSE, TRUE);
+	}
+
 	updateBridgeRepair(); // Handle any bridge repairs.
 
 }
@@ -3222,6 +3239,15 @@ void AIPlayer::queueDozer()
 //-------------------------------------------------------------------------------------------------
 enum GameDifficulty AIPlayer::getAIDifficulty() const
 {
+	// Rallypoint "Stronger AI": a boosted computer player fights at least as well as the level below says.
+	// Everything that reads the difficulty (victim choice, team focus fire, gatherer counts, map team conditions)
+	// moves up together; the saved m_difficulty is untouched, so this matches on every machine.
+	if (AI::boostLevel() >= 2) {
+		return DIFFICULTY_HARD;
+	}
+	if (AI::boostLevel() == 1 && m_difficulty == DIFFICULTY_EASY) {
+		return DIFFICULTY_NORMAL;
+	}
 	return m_difficulty;
 }
 
@@ -3804,19 +3830,24 @@ void WorkOrder::loadPostProcess()
 /**
  * Get the bounds for a player's structure.
  */
-void AIPlayer::getPlayerStructureBounds( Region2D *bounds, Int playerNdx, Bool conservative )
+void AIPlayer::getPlayerStructureBounds(Region2D *bounds, Int playerNdx, Bool conservative)
 {
-	Player::PlayerTeamList::const_iterator it;
-	Bool firstObject = true;
-	Bool firstStructure = true;
-	bounds->hi.x = bounds->lo.x = bounds->hi.y = bounds->lo.y = 0;
-	Region2D objBounds;
-	objBounds.hi.x = objBounds.lo.x = objBounds.hi.y = objBounds.lo.y = 0;
+#if RTS_GENERALS && RETAIL_COMPATIBLE_CRC
+	// TheSuperHackers @info In the Generals code, lo.y used to be uninitialized for both Region2D variables in this function.
+#endif
+	bounds->zero();
 
 	Player* pPlayer = ThePlayerList->getNthPlayer(playerNdx);
 	if (pPlayer == nullptr)
 		return;
-	for (it = pPlayer->getPlayerTeams()->begin(); it != pPlayer->getPlayerTeams()->end(); ++it)
+
+	Bool firstObject = true;
+	Bool firstStructure = true;
+	Region2D objBounds;
+	objBounds.zero();
+
+	const Player::PlayerTeamList& list = *pPlayer->getPlayerTeams();
+	for (Player::PlayerTeamList::const_iterator it = list.begin(); it != list.end(); ++it)
 	{
 		for (DLINK_ITERATOR<Team> iter = (*it)->iterate_TeamInstanceList(); !iter.done(); iter.advance())
 		{

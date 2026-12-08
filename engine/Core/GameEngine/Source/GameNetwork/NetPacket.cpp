@@ -28,6 +28,7 @@
 
 #include "GameNetwork/NetPacket.h"
 #include "GameNetwork/NetCommandMsg.h"
+#include "GameNetwork/LANWire.h"
 #include "GameNetwork/NetworkDefs.h"
 #include "GameNetwork/networkutil.h"
 #include "GameNetwork/GameMessageParser.h"
@@ -971,12 +972,15 @@ void NetPacket::readGameMessageArgumentFromPacket(GameMessageArgumentDataType ty
 		break;
 
 	case ARGUMENTDATATYPE_WIDECHAR:
-		WideChar c;
-		memcpy(&c, data + i, sizeof(c));
-		i += sizeof(c);
-		arg.wChar = c;
+	{
+		// One character travels as one UTF-16 unit (see NetPacketGameCommandData::copyBytes).
+		uint16_t u;
+		memcpy(&u, data + i, sizeof(u));
+		i += sizeof(u);
+		arg.wChar = (WideChar)u;
 		msg->addArgument(type, arg);
 		break;
+	}
 
 	}
 
@@ -1201,9 +1205,12 @@ NetCommandMsg * NetPacket::readDisconnectChatMessage(UnsignedByte *data, Int &i)
 	UnsignedByte length;
 	memcpy(&length, data + i, sizeof(UnsignedByte));
 	++i;
-	memcpy(text, data + i, length * sizeof(WideChar));
-	i += length * sizeof(WideChar);
-	text[length] = 0;
+	// The text travels as UTF-16 code units (see NetPacketDisconnectChatCommandData::copyBytes).
+	uint16_t wire[256];
+	const Int wireLength = length;
+	memcpy(wire, data + i, (size_t)wireLength * sizeof(uint16_t));
+	i += wireLength * sizeof(uint16_t);
+	LANWire::text(text, 256, wire, (size_t)wireLength);
 
 	UnicodeString unitext;
 	unitext.set(text);
@@ -1225,9 +1232,12 @@ NetCommandMsg * NetPacket::readChatMessage(UnsignedByte *data, Int &i) {
 	Int playerMask;
 	memcpy(&length, data + i, sizeof(UnsignedByte));
 	++i;
-	memcpy(text, data + i, length * sizeof(WideChar));
-	i += length * sizeof(WideChar);
-	text[length] = 0;
+	// The text travels as UTF-16 code units (see NetPacketChatCommandData::copyBytes).
+	uint16_t wire[256];
+	const Int wireLength = length;
+	memcpy(wire, data + i, (size_t)wireLength * sizeof(uint16_t));
+	i += wireLength * sizeof(uint16_t);
+	LANWire::text(text, 256, wire, (size_t)wireLength);
 	memcpy(&playerMask, data + i, sizeof(Int));
 	i += sizeof(Int);
 

@@ -178,10 +178,47 @@ pub fn validate(mut setup: Ra2Setup, starts: usize, online: bool) -> Result<Ra2S
 }
 
 
-/// The engine bundled with the launcher, if this build has one (`ra2game.exe` on Windows: it has no console window).
+/// The engine's file inside the `ra2engine` resource folder: the native Yuri's Revenge port (GUI subsystem on Windows,
+/// so no console window; the app bundle's own executable on macOS).
+pub const ENGINE_FILE: &str = if cfg!(windows) {
+    "YRNative.exe"
+} else if cfg!(target_os = "macos") {
+    "RA2.app/Contents/MacOS/RA2"
+} else {
+    "yr-native"
+};
+
+/// The engine bundled with the launcher, if this build has one.
 pub fn engine(resources: Option<&Path>) -> Option<PathBuf> {
-    let exe = if cfg!(windows) { "ra2game.exe" } else { "ra2engine" };
-    resources.map(|r| r.join("ra2engine").join(exe)).filter(|p| p.is_file())
+    resources.map(|r| r.join("ra2engine").join(ENGINE_FILE)).filter(|p| p.is_file())
+}
+
+/// Where the native port writes its own logs: `$XDG_STATE_HOME/RA2Native/Logs` (Linux), `%LOCALAPPDATA%\RA2Native\Logs`
+/// (Windows), `~/Library/Logs/RA2Native` (macOS).
+pub fn native_log_dir() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        var("LOCALAPPDATA").map(|d| d.join("RA2Native").join("Logs"))
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Logs/RA2Native"))
+    } else {
+        var("XDG_STATE_HOME").or_else(|| var("HOME").map(|h| h.join(".local/state"))).map(|d| d.join("RA2Native").join("Logs"))
+    }
+}
+
+/// `RA2_NATIVE_ENHANCEMENTS` for the launcher's interface size and world zoom (`platform/sdl/enhancements.cpp`: `uisize`
+/// and `mapzoom` take 1, 1.25, 1.5 or 2). Small/Medium/Large interface are 1, 1.5 and 2; the zoom is the percent itself.
+pub fn enhancements(display: &crate::ra2::Ra2Config) -> Option<String> {
+    let mut v: Vec<String> = Vec::new();
+    if let Some(s) = ["1", "1.5", "2"].get((display.ui_scale as usize).wrapping_sub(1)) {
+        v.push(format!("uisize={s}"));
+    }
+    match display.world_zoom {
+        150 => v.push("mapzoom=1.5".into()),
+        200 => v.push("mapzoom=2".into()),
+        _ => {}
+    }
+    (!v.is_empty()).then(|| v.join(","))
 }
 
 /// The engine's launch file (ra2/README.md, "The launch file") for a checked `setup`: `map` is the exact `Map=` value
@@ -251,7 +288,7 @@ pub fn launch_ini(setup: &Ra2Setup, map: &str, local: usize) -> Result<String, S
 }
 
 /// The engine's command line: the game files, the launch file, the window. A size of 0 x 0 is the screen's own.
-/// `ui_scale` and `world_zoom` become `RA2_UI_SCALE` and `RA2_WORLD_ZOOM` when set; sound off adds `--no-audio`.
+/// `ui_scale` and `world_zoom` become `RA2_NATIVE_ENHANCEMENTS` when set; sound off adds `--no-audio`.
 pub fn command(engine: &Path, game_dir: &Path, launch_file: &Path, display: &crate::ra2::Ra2Config) -> std::process::Command {
     let mut c = std::process::Command::new(engine);
     c.arg("--data").arg(game_dir).arg("--launch").arg(launch_file);
@@ -262,11 +299,8 @@ pub fn command(engine: &Path, game_dir: &Path, launch_file: &Path, display: &cra
     if !display.sound {
         c.arg("--no-audio");
     }
-    if display.ui_scale != 0 {
-        c.env(crate::ra2::UI_SCALE_ENV, display.ui_scale.to_string());
-    }
-    if display.world_zoom != 0 {
-        c.env(crate::ra2::WORLD_ZOOM_ENV, format!("{}", display.world_zoom as f64 / 100.0));
+    if let Some(e) = enhancements(display) {
+        c.env(crate::ra2::ENHANCEMENTS_ENV, e);
     }
     if let Some(g) = display.gfx.env_value() {
         c.env(crate::ra2::GFX_ENV, g);
@@ -422,14 +456,8 @@ mod tests {
         assert!(args.windows(2).any(|w| w[0] == "--width" && w[1] == "1920"));
         assert!(args.contains(&"--windowed".into()));
         assert_eq!(
-            c.get_envs()
-                .find(|(k, _)| *k == OsStr::new(crate::ra2::UI_SCALE_ENV))
-                .map(|(_, v)| v),
-            Some(OsStr::new("2").into())
-        );
-        assert_eq!(
-            c.get_envs().find(|(k, _)| *k == OsStr::new(crate::ra2::WORLD_ZOOM_ENV)).map(|(_, v)| v),
-            Some(OsStr::new("1.5").into())
+            c.get_envs().find(|(k, _)| *k == OsStr::new(crate::ra2::ENHANCEMENTS_ENV)).map(|(_, v)| v),
+            Some(OsStr::new("uisize=1.5,mapzoom=1.5").into())
         );
         let native = command(Path::new("e"), Path::new("."), Path::new("x.ini"), &Ra2Config::default());
         let native_args: Vec<_> = native.get_args().collect();
@@ -440,7 +468,7 @@ mod tests {
         assert!(native.get_envs().all(|(k, _)| k != OsStr::new(crate::ra2::GFX_ENV)), "default graphics send nothing");
         let fx = command(Path::new("e"), Path::new("."), Path::new("x.ini"), &Ra2Config { gfx: crate::ra2::Ra2Gfx { bloom: 1, ..Default::default() }, ..Default::default() });
         assert_eq!(fx.get_envs().find(|(k, _)| *k == OsStr::new(crate::ra2::GFX_ENV)).map(|(_, v)| v), Some(OsStr::new("Bloom=1").into()));
-        assert!(native.get_envs().all(|(k, _)| k != OsStr::new(crate::ra2::UI_SCALE_ENV) && k != OsStr::new(crate::ra2::WORLD_ZOOM_ENV)));
+        assert!(native.get_envs().all(|(k, _)| k != OsStr::new(crate::ra2::ENHANCEMENTS_ENV)), "defaults send nothing");
     }
 
     #[test]

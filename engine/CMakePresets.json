@@ -105,6 +105,24 @@
                 }
             }
         },
+    {
+            "name": "win64",
+            "inherits": "default",
+            "hidden": false,
+            "displayName": "Windows 64bit Release (experimental)",
+            "architecture": {
+                "value": "x64",
+                "strategy": "external"
+            },
+            "cacheVariables": {
+                "RTS_FLAGS": "/W3"
+            },
+            "vendor": {
+                "jetbrains.com/clion": {
+                    "toolchain": "Visual Studio"
+                }
+            }
+        },
         {
             "name": "win32-profile",
             "inherits": "win32",
@@ -129,6 +147,24 @@
             "displayName": "Windows 32bit VCPKG Release",
             "architecture": {
                 "value": "Win32",
+                "strategy": "external"
+            },
+            "cacheVariables": {
+                "RTS_FLAGS": "/W3"
+            },
+            "vendor": {
+                "jetbrains.com/clion": {
+                    "toolchain": "Visual Studio"
+                }
+            }
+        },
+    {
+            "name": "win64-vcpkg",
+            "inherits": "default-vcpkg",
+            "hidden": false,
+            "displayName": "Windows 64bit VCPKG Release (experimental)",
+            "architecture": {
+                "value": "x64",
                 "strategy": "external"
             },
             "cacheVariables": {
@@ -195,6 +231,30 @@
             "inherits": "apple-arm64",
             "displayName": "macOS Apple Silicon (arm64) Release self-contained (no FFmpeg)",
             "cacheVariables": {
+                "RTS_BUILD_OPTION_FFMPEG": "OFF"
+            }
+        },
+        {
+            "name": "linux-x64",
+            "displayName": "Linux x86_64 Release",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "RTS_BUILD_GENERALS": "OFF",
+                "RTS_BUILD_ZEROHOUR": "ON",
+                "RTS_BUILD_CORE_TOOLS": "OFF",
+                "RTS_BUILD_ZEROHOUR_TOOLS": "OFF",
+                "RTS_BUILD_ZEROHOUR_EXTRAS": "OFF",
+                "RTS_BUILD_CORE_EXTRAS": "OFF",
+                "RTS_CRASHDUMP_ENABLE": "OFF",
+                "RTS_DEBUG_LOGGING": "ON",
+                "RTS_DEBUG_PROFILE": "OFF",
+                "RTS_DEBUG_STACKTRACE": "OFF",
+                "RTS_DEBUG_CRASHING": "OFF",
                 "RTS_BUILD_OPTION_FFMPEG": "OFF"
             }
         },
@@ -268,6 +328,13 @@
             "description": "Build Windows 32bit Release",
             "configuration": "Release"
         },
+    {
+            "name": "win64",
+            "configurePreset": "win64",
+            "displayName": "Build Windows 64bit (experimental) Release",
+            "description": "Build Windows 64bit (experimental) Release",
+            "configuration": "Release"
+        },
         {
             "name": "win32-profile",
             "configurePreset": "win32-profile",
@@ -287,6 +354,13 @@
             "configurePreset": "win32-vcpkg",
             "displayName": "Build Windows 32bit VCPKG Release",
             "description": "Build Windows 32bit VCPKG Release",
+            "configuration": "Release"
+        },
+    {
+            "name": "win64-vcpkg",
+            "configurePreset": "win64-vcpkg",
+            "displayName": "Build Windows 64bit (experimental) VCPKG Release",
+            "description": "Build Windows 64bit (experimental) VCPKG Release",
             "configuration": "Release"
         },
         {

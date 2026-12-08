@@ -7,6 +7,6 @@ root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
 export RA2_MP_LOG="${RA2_MP_LOG:-/tmp/ra2-mp-harness}"
 export RA2_DATA="${RA2_DATA:-$HOME/rp-steam/game/RA2}"
-export RA2ENGINE="${RA2ENGINE:-$HOME/rp-build/ra2engine}"
+export RA2ENGINE="${RA2ENGINE:-$HOME/rp-build/yr-native}"
 mkdir -p "$RA2_MP_LOG"
 exec cargo run -p generals-core --example ra2_mp_harness -- "$@"

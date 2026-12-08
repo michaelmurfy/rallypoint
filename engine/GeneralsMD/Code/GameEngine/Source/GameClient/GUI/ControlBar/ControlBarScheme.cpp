@@ -57,6 +57,7 @@
 #include "Common/PlayerTemplate.h"
 #include "Common/Recorder.h"
 #include "GameClient/ControlBarScheme.h"
+#include "Common/WideScreen.h"
 #include "GameClient/Display.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Image.h"
@@ -418,8 +419,10 @@ void ControlBarScheme::init()
 	}
 	GameWindow *win = nullptr;
 	Coord2D resMultiplier;
-	resMultiplier.x = TheDisplay->getWidth()/INT_TO_REAL(m_ScreenCreationRes.x) ;
-	resMultiplier.y = TheDisplay->getHeight()/INT_TO_REAL(m_ScreenCreationRes.y);
+	const WideScreen::UiScale schemeUi = WideScreen::schemeScale(TheDisplay->getWidth(), TheDisplay->getHeight(), m_ScreenCreationRes.x, m_ScreenCreationRes.y);
+	resMultiplier.x = schemeUi.x;
+	resMultiplier.y = schemeUi.y;
+	const Int xOff = schemeUi.xOffset;
 
 	win= TheWindowManager->winGetWindowFromId( nullptr, TheNameKeyGenerator->nameToKey( "ControlBar.wnd:PopupCommunicator" ) );
 	if(win)
@@ -438,12 +441,12 @@ void ControlBarScheme::init()
 		{
 			Int parX, parY;
 			parent->winGetScreenPosition(&parX, &parY);
-			x = m_chatUL.x * resMultiplier.x - parX;
+			x = m_chatUL.x * resMultiplier.x + xOff - parX;
 			y = m_chatUL.y * resMultiplier.y - parY;
 		}
 		else
 		{
-			x = m_chatUL.x * resMultiplier.x;
+			x = m_chatUL.x * resMultiplier.x + xOff;
 			y = m_chatUL.y * resMultiplier.y;
 		}
 		win->winSetPosition(x,y );
@@ -463,12 +466,12 @@ void ControlBarScheme::init()
 		{
 			Int parX, parY;
 			parent->winGetScreenPosition(&parX, &parY);
-			x = m_workerUL.x * resMultiplier.x - parX;
+			x = m_workerUL.x * resMultiplier.x + xOff - parX;
 			y = m_workerUL.y * resMultiplier.y - parY;
 		}
 		else
 		{
-			x = m_workerUL.x * resMultiplier.x;
+			x = m_workerUL.x * resMultiplier.x + xOff;
 			y = m_workerUL.y * resMultiplier.y;
 		}
 		win->winSetPosition(x,y );
@@ -494,12 +497,12 @@ void ControlBarScheme::init()
 		{
 			Int parX, parY;
 			parent->winGetScreenPosition(&parX, &parY);
-			x = m_optionsUL.x * resMultiplier.x - parX;
+			x = m_optionsUL.x * resMultiplier.x + xOff - parX;
 			y = m_optionsUL.y * resMultiplier.y - parY;
 		}
 		else
 		{
-			x = m_optionsUL.x * resMultiplier.x;
+			x = m_optionsUL.x * resMultiplier.x + xOff;
 			y = m_optionsUL.y * resMultiplier.y;
 		}
 		win->winSetPosition(x,y );
@@ -519,12 +522,12 @@ void ControlBarScheme::init()
 		{
 			Int parX, parY;
 			parent->winGetScreenPosition(&parX, &parY);
-			x = m_beaconUL.x * resMultiplier.x - parX;
+			x = m_beaconUL.x * resMultiplier.x + xOff - parX;
 			y = m_beaconUL.y * resMultiplier.y - parY;
 		}
 		else
 		{
-			x = m_beaconUL.x * resMultiplier.x;
+			x = m_beaconUL.x * resMultiplier.x + xOff;
 			y = m_beaconUL.y * resMultiplier.y;
 		}
 		win->winSetPosition(x,y );
@@ -541,12 +544,12 @@ void ControlBarScheme::init()
 		{
 			Int parX, parY;
 			parent->winGetScreenPosition(&parX, &parY);
-			x = m_moneyUL.x * resMultiplier.x - parX;
+			x = m_moneyUL.x * resMultiplier.x + xOff - parX;
 			y = m_moneyUL.y * resMultiplier.y - parY;
 		}
 		else
 		{
-			x = m_moneyUL.x * resMultiplier.x;
+			x = m_moneyUL.x * resMultiplier.x + xOff;
 			y = m_moneyUL.y * resMultiplier.y;
 		}
 		win->winSetPosition(x,y );
@@ -563,12 +566,12 @@ void ControlBarScheme::init()
 		{
 			Int parX, parY;
 			parent->winGetScreenPosition(&parX, &parY);
-			x = m_powerBarUL.x * resMultiplier.x - parX;
+			x = m_powerBarUL.x * resMultiplier.x + xOff - parX;
 			y = m_powerBarUL.y * resMultiplier.y - parY;
 		}
 		else
 		{
-			x = m_powerBarUL.x * resMultiplier.x;
+			x = m_powerBarUL.x * resMultiplier.x + xOff;
 			y = m_powerBarUL.y * resMultiplier.y;
 		}
 		win->winSetPosition(x,y );
@@ -591,12 +594,12 @@ void ControlBarScheme::init()
 		{
 			Int parX, parY;
 			parent->winGetScreenPosition(&parX, &parY);
-			x = m_generalUL.x * resMultiplier.x - parX;
+			x = m_generalUL.x * resMultiplier.x + xOff - parX;
 			y = m_generalUL.y * resMultiplier.y - parY;
 		}
 		else
 		{
-			x = m_generalUL.x * resMultiplier.x;
+			x = m_generalUL.x * resMultiplier.x + xOff;
 			y = m_generalUL.y * resMultiplier.y;
 		}
 		win->winSetPosition(x,y );
@@ -617,12 +620,12 @@ void ControlBarScheme::init()
 		{
 			Int parX, parY;
 			parent->winGetScreenPosition(&parX, &parY);
-			x = m_minMaxUL.x * resMultiplier.x - parX;
+			x = m_minMaxUL.x * resMultiplier.x + xOff - parX;
 			y = m_minMaxUL.y * resMultiplier.y - parY;
 		}
 		else
 		{
-			x = m_minMaxUL.x * resMultiplier.x;
+			x = m_minMaxUL.x * resMultiplier.x + xOff;
 			y = m_minMaxUL.y * resMultiplier.y;
 		}
 		win->winSetPosition(x,y );
@@ -641,12 +644,12 @@ void ControlBarScheme::init()
 		{
 			Int parX, parY;
 			parent->winGetScreenPosition(&parX, &parY);
-			x = m_uAttackUL.x * resMultiplier.x - parX;
+			x = m_uAttackUL.x * resMultiplier.x + xOff - parX;
 			y = m_uAttackUL.y * resMultiplier.y - parY;
 		}
 		else
 		{
-			x = m_uAttackUL.x * resMultiplier.x;
+			x = m_uAttackUL.x * resMultiplier.x + xOff;
 			y = m_uAttackUL.y * resMultiplier.y;
 		}
 		win->winSetPosition(x,y );
@@ -1040,8 +1043,10 @@ void ControlBarSchemeManager::setControlBarScheme(AsciiString schemeName)
 	if(tempScheme)
 	{
 		// setup the multiplier value
-		m_multiplier.x = TheDisplay->getWidth() / tempScheme->m_ScreenCreationRes.x;
-		m_multiplier.y = TheDisplay->getHeight() / tempScheme->m_ScreenCreationRes.y;
+		const WideScreen::UiScale ui = WideScreen::schemeScale(TheDisplay->getWidth(), TheDisplay->getHeight(), tempScheme->m_ScreenCreationRes.x, tempScheme->m_ScreenCreationRes.y);
+		m_multiplier.x = ui.x;
+		m_multiplier.y = ui.y;
+		m_xOffset = ui.xOffset;
 		m_currentScheme = tempScheme;
 	}
 	else
@@ -1066,13 +1071,39 @@ void ControlBarSchemeManager::update()
 void ControlBarSchemeManager::drawForeground( ICoord2D offset )
 {
 	if(m_currentScheme)
+	{
+		offset.x += m_xOffset;
 		m_currentScheme->drawForeground( m_multiplier, offset);
+	}
 }
 //-----------------------------------------------------------------------------
 void ControlBarSchemeManager::drawBackground( ICoord2D offset )
 {
 	if(m_currentScheme)
+	{
+		offset.x += m_xOffset;
 		m_currentScheme->drawBackground( m_multiplier, offset );
+	}
+}
+
+// A mod can add generals that the loaded control bar has no scheme for: Shockwave's Armor, Special Weapons and Salvage
+// generals with Control Bar Pro, whose ControlBarScheme.ini replaces the mod's. They get their faction's scheme
+// (PlayerTemplate BaseSide; "USA" there is "America" in the scheme names) instead of the Default one.
+static ControlBarScheme *schemeForBaseSide(const std::list<ControlBarScheme*> &schemes, const AsciiString &baseSide)
+{
+	AsciiString base = baseSide;
+	if (base.compareNoCase("USA") == 0)
+		base.set("America");
+	ControlBarScheme *best = nullptr;
+	if (base.isEmpty())
+		return best;
+	for (std::list<ControlBarScheme*>::const_iterator it = schemes.begin(); it != schemes.end(); ++it)
+	{
+		ControlBarScheme *scheme = *it;
+		if (scheme && scheme->m_side.compareNoCase(base) == 0 && (!best || best->m_ScreenCreationRes.x < scheme->m_ScreenCreationRes.x))
+			best = scheme;
+	}
+	return best;
 }
 
 //-----------------------------------------------------------------------------
@@ -1119,11 +1150,16 @@ void ControlBarSchemeManager::setControlBarSchemeByPlayerTemplate( const PlayerT
 		it ++;
 	}
 
+	if(!tempScheme)
+		tempScheme = schemeForBaseSide(m_schemeList, pt->getBaseSide());
+
 	if(tempScheme)
 	{
 		// setup the multiplier value
-		m_multiplier.x = TheDisplay->getWidth() / (Real)tempScheme->m_ScreenCreationRes.x;
-		m_multiplier.y = TheDisplay->getHeight() / (Real)tempScheme->m_ScreenCreationRes.y;
+		const WideScreen::UiScale ui = WideScreen::schemeScale(TheDisplay->getWidth(), TheDisplay->getHeight(), tempScheme->m_ScreenCreationRes.x, tempScheme->m_ScreenCreationRes.y);
+		m_multiplier.x = ui.x;
+		m_multiplier.y = ui.y;
+		m_xOffset = ui.xOffset;
 		m_currentScheme = tempScheme;
 	}
 	else
@@ -1131,6 +1167,15 @@ void ControlBarSchemeManager::setControlBarSchemeByPlayerTemplate( const PlayerT
 		// well, we couldn't find
 		m_currentScheme = findControlBarScheme("Default");
 		DEBUG_LOG(("There's no ControlBarScheme with a side of %s", side.str()));
+		// The Default scheme needs its own scale too: it was drawn with whatever the last scheme left (1 at start,
+		// so an 800x600 frame sat small in the top left corner of a large display).
+		if (m_currentScheme)
+		{
+			const WideScreen::UiScale ui = WideScreen::schemeScale(TheDisplay->getWidth(), TheDisplay->getHeight(), m_currentScheme->m_ScreenCreationRes.x, m_currentScheme->m_ScreenCreationRes.y);
+			m_multiplier.x = ui.x;
+			m_multiplier.y = ui.y;
+			m_xOffset = ui.xOffset;
+		}
 //		m_currentScheme = nullptr;
 	}
 	if(m_currentScheme)
@@ -1187,11 +1232,16 @@ void ControlBarSchemeManager::setControlBarSchemeByPlayer(Player *p)
 		it ++;
 	}
 
+	if(!tempScheme)
+		tempScheme = schemeForBaseSide(m_schemeList, p->getBaseSide());
+
 	if(tempScheme)
 	{
 		// setup the multiplier value
-		m_multiplier.x = TheDisplay->getWidth() / (Real)tempScheme->m_ScreenCreationRes.x;
-		m_multiplier.y = TheDisplay->getHeight() / (Real)tempScheme->m_ScreenCreationRes.y;
+		const WideScreen::UiScale ui = WideScreen::schemeScale(TheDisplay->getWidth(), TheDisplay->getHeight(), tempScheme->m_ScreenCreationRes.x, tempScheme->m_ScreenCreationRes.y);
+		m_multiplier.x = ui.x;
+		m_multiplier.y = ui.y;
+		m_xOffset = ui.xOffset;
 		m_currentScheme = tempScheme;
 	}
 	else
@@ -1199,6 +1249,15 @@ void ControlBarSchemeManager::setControlBarSchemeByPlayer(Player *p)
 		// well, we couldn't find
 		m_currentScheme = findControlBarScheme("Default");
 		DEBUG_LOG(("There's no ControlBarScheme with a side of %s", side.str()));
+		// The Default scheme needs its own scale too: it was drawn with whatever the last scheme left (1 at start,
+		// so an 800x600 frame sat small in the top left corner of a large display).
+		if (m_currentScheme)
+		{
+			const WideScreen::UiScale ui = WideScreen::schemeScale(TheDisplay->getWidth(), TheDisplay->getHeight(), m_currentScheme->m_ScreenCreationRes.x, m_currentScheme->m_ScreenCreationRes.y);
+			m_multiplier.x = ui.x;
+			m_multiplier.y = ui.y;
+			m_xOffset = ui.xOffset;
+		}
 //		m_currentScheme = nullptr;
 	}
 	if(m_currentScheme)

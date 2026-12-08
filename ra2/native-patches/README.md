@@ -21,15 +21,19 @@ changed for `wchar_t` (`tools/libcxx_overlay.py` does it at configure time, noth
 
 **Configure and build:**
 
-    RA2_LLVM_MINGW=<llvm-mingw folder> \
+    mkdir -p build/mingw-headers build/sdl
+    tar -xJf ra2/third-party/mingw-w64-headers-llvm-mingw-20261020.tar.xz -C build/mingw-headers
+    tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C build/sdl
+    export RA2_LLVM_MINGW=$PWD/build/mingw-headers
     cmake -S ra2/native -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_ASM_COMPILER=clang \
-      -DRA2_SDL_SOURCE=<SDL3-3.4.2 source folder> [-DRA2_LIBCXX_ROOT=<libc++ folder>] \
+      -DRA2_SDL_SOURCE=$PWD/build/sdl/SDL3-3.4.2 [-DRA2_LIBCXX_ROOT=<libc++ folder>] \
       -DRA2_NATIVE_YR=ON -DRB_DATA_DIR=<RA2 install folder>
     ninja -C build/linux -j6 yr-native ra2-native
 
-`RA2_LLVM_MINGW` is only for the Windows headers the sources are compiled against (they are rewritten for
-x86_64 Linux at configure time). The configure step and the data/layout steps take about 15 minutes on the first run.
+`RA2_LLVM_MINGW` is only for the Windows headers the sources are compiled against (vendored in `ra2/third-party`,
+rewritten for x86_64 Linux at configure time). `nm` and `c++filt` must be LLVM's (package `llvm`; patch 0021 finds
+`llvm-nm` or `llvm-nm-NN` and refuses GNU's, which silently gives wrong data). The configure step and the data/layout steps take about 15 minutes on the first run.
 
 **Run:** `xvfb-run -a build/linux/yr-native --data-dir <game folder>` (`SDL_VIDEODRIVER=x11` or `wayland` on a desktop).
 
@@ -80,5 +84,12 @@ same point of the scenario start, with no clock and no local random number. Each
   computer instead of being defeated. The original already does this when a recording plays (`queue.cpp`: not human, maximum IQ,
   named Computer, computer players paranoid); the option switches the same code on for a live game. Events run on every machine at
   the same frame.
-- `GameMode=` in the launch file is the game's own `MPModeIndex` (the key in `MPModesMD.ini`, 1 is Battle), not a list position: 0040
-  subtracted one and every launch failed with "there is no such GameMode".
+
+## Picture options (patch 0120, `RA2_GFX`)
+
+The launcher's `RA2_GFX="Scale=..;Smooth=0..2;Bloom=0..2;Vignette=0..2;Grade=standard|warm|cool|vivid"` is read by the SDL host
+(`platform/sdl/gfx_post.hpp`), presentation only; absent is the picture as before. `Scale` picks the port's own scaling mode
+(`auto` keeps the Picture scaling enhancement; `integer` is nearest with a whole device-pixel scale, in the main layout only).
+Grade, bloom and vignette cover the map view in play (not menus, movies or the sidebar); Smooth covers the whole picture.
+`Sprites`, `ZoomSmooth` and `ZoomRange` of the old engine are ignored: the port has HD vehicles and its own 0.5x to 3x map zoom.
+`RA2_NATIVE_GFX_COMPARE=1` with `RA2_NATIVE_WINDOW_DUMP` also writes `<file>.<n>.plain.bmp`, the same picture without the effects.

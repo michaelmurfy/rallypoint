@@ -16,7 +16,7 @@
 // full rationale; the helper is shared (guarded against double definition).
 #ifndef OSDEP_COMPAT_NP_DEFINED
 #define OSDEP_COMPAT_NP_DEFINED
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 #include "apple_path_shim.h"
 namespace osdep_compat_detail {
   inline const char* np(const char* p)  { return p ? ::apple_path::normalize(p)   : p; }

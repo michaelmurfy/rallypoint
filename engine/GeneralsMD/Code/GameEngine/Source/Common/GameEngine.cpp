@@ -28,6 +28,8 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include <chrono>
+
 #if defined(__APPLE__)
 #include <strings.h>  // strcasecmp for GEN_FORCE_* env-var harness
 #endif
@@ -118,7 +120,7 @@
 
 //-------------------------------------------------------------------------------------------------
 
-#ifdef DEBUG_CRC
+#if defined(DEBUG_CRC) && defined(RTS_DEBUG)
 class DeepCRCSanityCheck : public SubsystemInterface
 {
 public:
@@ -198,7 +200,8 @@ static void updateWindowTitle()
 		title.concat(str);
 	}
 
-	UnicodeString productString = TheVersion->getUnicodeProductString();
+	// Rallypoint: the title names the game being run, not the engine fork (the launcher sets GEN_WINDOW_TITLE to the game or mod).
+	UnicodeString productString;
 
 	if (!productString.isEmpty())
 	{
@@ -234,6 +237,12 @@ static void updateWindowTitle()
 		title.concat(gameTitleFinal.str());
 		title.concat(L" ");
 		title.concat(gameVersion.str());
+	}
+
+	if (const char *envTitle = ::getenv("GEN_WINDOW_TITLE"); envTitle && envTitle[0])
+	{
+		AsciiString envA(envTitle);
+		title.translate(envA);
 	}
 
 	if (!title.isEmpty())
@@ -528,7 +537,7 @@ void GameEngine::init()
 	#endif/////////////////////////////////////////////////////////////////////////////////////////////
 
 
-#ifdef DEBUG_CRC
+#if defined(DEBUG_CRC) && defined(RTS_DEBUG)
 		initSubsystem(TheDeepCRCSanityCheck, "TheDeepCRCSanityCheck", MSGNEW("GameEngineSubystem") DeepCRCSanityCheck, nullptr);
 #endif // DEBUG_CRC
 		initSubsystem(TheGameText, "TheGameText", CreateGameTextInterface(), nullptr);
@@ -856,21 +865,6 @@ void GameEngine::init()
 			           (int)TheGlobalData->m_waterType));
 		}
 
-		// macOS port debugging convenience: GEN_AUTO_SKIRMISH=1 (optionally
-		// GEN_AUTO_MAP=<map path>) launches straight into a 1-human-vs-1-easy-AI
-		// skirmish on startup, skipping the shell menus. This makes it cheap to
-		// repeatedly reproduce in-game issues without clicking through the UI.
-		{
-			const char *autoSkirmish = ::getenv("GEN_AUTO_SKIRMISH");
-			if (autoSkirmish && autoSkirmish[0] && autoSkirmish[0] != '0')
-			{
-				TheWritableGlobalData->m_shellMapOn = FALSE;
-				TheWritableGlobalData->m_playIntro = FALSE;
-				TheWritableGlobalData->m_afterIntro = TRUE;
-				const char *autoMap = ::getenv("GEN_AUTO_MAP");
-				DebugAutoStartSkirmish(autoMap ? autoMap : "");
-			}
-		}
 		// GEN_QUICK_MENU=1: skip cinematic intro + shellmap backdrop and land on
 		// the main menu immediately, for fast UI-debug iteration (menu button
 		// borders, fonts, dialog rendering, etc.).
@@ -898,7 +892,38 @@ void GameEngine::init()
 				TheWritableGlobalData->m_shellMapOn = FALSE;
 			}
 		}
-#endif
+#endif // __APPLE__
+
+		// Rallypoint: the launcher's Quick Skirmish (and the skirmish started from the map list) on every platform; this was inside
+		// the macOS-only block above, so on Windows the game opened at the main menu.
+		// GEN_AUTO_SKIRMISH=1 (optionally
+		// GEN_AUTO_MAP=<map path>) launches straight into a 1-human-vs-1-easy-AI
+		// skirmish on startup, skipping the shell menus. This makes it cheap to
+		// repeatedly reproduce in-game issues without clicking through the UI.
+		{
+			const char *autoSkirmish = ::getenv("GEN_AUTO_SKIRMISH");
+			if (autoSkirmish && autoSkirmish[0] && autoSkirmish[0] != '0')
+			{
+				TheWritableGlobalData->m_shellMapOn = FALSE;
+				TheWritableGlobalData->m_playIntro = FALSE;
+				TheWritableGlobalData->m_afterIntro = TRUE;
+				const char *autoMap = ::getenv("GEN_AUTO_MAP");
+				DebugAutoStartSkirmish(autoMap ? autoMap : "");
+			}
+		}
+
+		// Rallypoint: GEN_AUTO_REPLAY=<file in the Replays folder> plays that replay at start (see GameEngine::execute), and
+		// GEN_AUTO_LAN goes straight to the room's LAN game (MainMenu.cpp, AutoLanUpdate): no intro or shell map either way.
+		{
+			const char *autoReplay = ::getenv("GEN_AUTO_REPLAY");
+			const char *autoLan = ::getenv("GEN_AUTO_LAN");
+			if ((autoReplay && autoReplay[0]) || (autoLan && autoLan[0]))
+			{
+				TheWritableGlobalData->m_shellMapOn = FALSE;
+				TheWritableGlobalData->m_playIntro = FALSE;
+				TheWritableGlobalData->m_afterIntro = TRUE;
+			}
+		}
 
 		//
 		if (TheMapCache && TheGlobalData->m_shellMapOn)
@@ -1056,6 +1081,149 @@ Bool GameEngine::canUpdateRegularGameLogic()
 	return false;
 }
 
+// Rallypoint: where the time of a game goes, once every 1000 logic frames on stderr (so in engine.log):
+// "[perf] frame 34000: 1000 frames in 58.1 s (17.2 a second), logic 21.3 ms, picture 36.0 ms a frame (1.0 pictures a frame),
+// worst logic 180 ms, 5210 objects". "logic" is GameLogic::update, "picture" everything else in the loop (drawing, sound,
+// input, network), per logic frame. Two clock reads a loop, nothing else.
+namespace
+{
+	struct PerfWindow
+	{
+		std::chrono::steady_clock::time_point start;
+		double logic = 0.0, client = 0.0, worstLogic = 0.0;
+		Int frames = 0, loops = 0, skipped = 0;
+		Bool running = FALSE;
+	};
+	PerfWindow s_perf;
+
+	double perfSeconds(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b)
+	{
+		return std::chrono::duration<double>(b - a).count();
+	}
+
+	void notePerfIdle(std::chrono::steady_clock::time_point start, std::chrono::steady_clock::time_point clientDone)
+	{
+		if (s_perf.running)
+		{
+			s_perf.client += perfSeconds(start, clientDone);
+			++s_perf.loops;
+			if (TheFramePacer->isPictureSkipped())
+				++s_perf.skipped;
+		}
+	}
+
+	// Rallypoint: the loop is "sound, input, picture, network, one logic frame, wait for the frame cap". A loop that takes
+	// longer than a logic frame (33 ms) therefore slowed the simulation, and in a network game the slowest machine's rate
+	// becomes everyone's (ConnectionManager::updateRunAhead). The logic has a schedule: the network's own frame clock in a
+	// network game, one frame per cap period otherwise. After each loop this looks at it:
+	//  - the next frame is not due yet: wait until it is (not to the cap, which could be a little later and lose the slot);
+	//  - it is overdue: do not wait, and if it is more than half a frame late leave out the picture of the next loop
+	//    (never two in a row), so that loop is short and the simulation catches up.
+	// Lost time is never made up beyond two frames (the network clock already works like that). GEN_NO_PICTURE_SKIP=1
+	// switches it off. Nothing here touches the simulation itself.
+	void planNextFrame(Bool ranLogic)
+	{
+		static Int off = -1;
+		static Bool haveDue = FALSE;
+		static std::chrono::steady_clock::time_point due;
+		if (off < 0)
+		{
+			const char *e = ::getenv("GEN_NO_PICTURE_SKIP");
+			off = (e && e[0] && e[0] != '0') ? 1 : 0;
+		}
+
+		const Bool skippedThis = TheFramePacer->isPictureSkipped();
+		TheFramePacer->setPictureSkipped(FALSE);
+		TheFramePacer->setWaitLimit(-1.0f);
+
+		const Bool playing = !off && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() && !TheGameLogic->isGamePaused()
+			&& !(TheGlobalData->m_TiVOFastMode && TheGameLogic->isInReplayGame());
+		if (!playing)
+		{
+			haveDue = FALSE;
+			return;
+		}
+
+		Real untilDue = 0.0f;
+		Real period = 0.0f;
+		if (TheNetwork != nullptr)
+		{
+			if (!TheNetwork->getSecondsUntilNextFrame(untilDue, period))
+				return;
+			if (!ranLogic && untilDue <= 0.0f)
+				return;	// due, but the other players' commands are not here yet: nothing to catch up with
+		}
+		else
+		{
+			const Int cap = TheFramePacer->getActualFramesPerSecondLimit();
+			if (!ranLogic || TheFramePacer->isLogicTimeScaleEnabled() || cap < (Int)LOGICFRAMES_PER_SECOND || cap > 60)
+			{
+				haveDue = FALSE;
+				return;
+			}
+			period = 1.0f / (Real)cap;
+			const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+			const std::chrono::steady_clock::duration step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(period));
+			if (!haveDue)
+			{
+				haveDue = TRUE;
+				due = now;
+			}
+			due += step;
+			if (due + 2 * step < now)
+				due = now;
+			untilDue = (Real)perfSeconds(now, due);
+		}
+
+		if (untilDue > 0.0f)
+		{
+			TheFramePacer->setWaitLimit(untilDue);
+		}
+		else
+		{
+			TheFramePacer->setWaitLimit(0.0f);
+			if (untilDue < -0.5f * period && !skippedThis)
+				TheFramePacer->setPictureSkipped(TRUE);
+		}
+	}
+
+	void notePerfFrame(std::chrono::steady_clock::time_point start, std::chrono::steady_clock::time_point clientDone)
+	{
+		const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+		if (!TheGameLogic->isInGame() || TheGameLogic->isInShellGame())
+		{
+			s_perf.running = FALSE;
+			return;
+		}
+		if (!s_perf.running)
+		{
+			s_perf = PerfWindow();
+			s_perf.running = TRUE;
+			s_perf.start = start;
+		}
+		const double logic = perfSeconds(clientDone, now);
+		s_perf.client += perfSeconds(start, clientDone);
+		s_perf.logic += logic;
+		if (logic > s_perf.worstLogic)
+			s_perf.worstLogic = logic;
+		++s_perf.loops;
+		if (TheFramePacer->isPictureSkipped())
+			++s_perf.skipped;
+		if (++s_perf.frames >= 1000)
+		{
+			const double wall = perfSeconds(s_perf.start, now);
+			fprintf(stderr, "[perf] frame %u: %d frames in %.1f s (%.1f a second), logic %.1f ms, picture %.1f ms a frame (%.2f pictures a frame), worst logic %.0f ms, %u objects\n",
+				TheGameLogic->getFrame(), s_perf.frames, wall, wall > 0.0 ? s_perf.frames / wall : 0.0,
+				1000.0 * s_perf.logic / s_perf.frames, 1000.0 * s_perf.client / s_perf.frames, (double)(s_perf.loops - s_perf.skipped) / s_perf.frames,
+				1000.0 * s_perf.worstLogic, TheGameLogic->getObjectCount());
+			fflush(stderr);
+			s_perf = PerfWindow();
+			s_perf.running = TRUE;
+			s_perf.start = now;
+		}
+	}
+}
+
 /// -----------------------------------------------------------------------------------------------
 DECLARE_PERF_TIMER(GameEngine_update)
 
@@ -1065,6 +1233,8 @@ DECLARE_PERF_TIMER(GameEngine_update)
 void GameEngine::update()
 {
 	USE_PERF_TIMER(GameEngine_update)
+	const std::chrono::steady_clock::time_point perfStart = std::chrono::steady_clock::now();
+	std::chrono::steady_clock::time_point perfClientDone = perfStart;
 	{
 		{
 			// VERIFY CRC needs to be in this code block.  Please to not pull TheGameLogic->update() inside this block.
@@ -1083,6 +1253,7 @@ void GameEngine::update()
 				TheNetwork->UPDATE();
 			}
 		}
+		perfClientDone = std::chrono::steady_clock::now();
 
 #ifdef RTS_HAS_EXTERNAL_CONTROL
 		// Service external-control API requests on the engine thread, before the logic update.
@@ -1107,12 +1278,19 @@ void GameEngine::update()
 		{
 			TheGameClient->step();
 			TheGameLogic->UPDATE();
+			notePerfFrame(perfStart, perfClientDone);
+			planNextFrame(TRUE);
 		}
-		else if (canUpdateScript)
+		else
 		{
-			// TheSuperHackers @info Still update the Script Engine to allow
-			// for scripted camera movements while the time is frozen.
-			TheScriptEngine->UPDATE();
+			notePerfIdle(perfStart, perfClientDone);
+			if (canUpdateScript)
+			{
+				// TheSuperHackers @info Still update the Script Engine to allow
+				// for scripted camera movements while the time is frozen.
+				TheScriptEngine->UPDATE();
+			}
+			planNextFrame(FALSE);
 		}
 	}
 }
@@ -1130,9 +1308,48 @@ void GameEngine::execute()
 	DWORD startTime = timeGetTime() / 1000;
 #endif
 
+	// Rallypoint: a development aid for performance work. GEN_AUTO_REPLAY=<file in the Replays folder> plays that replay
+	// straight away, GEN_AUTO_REPLAY_SKIP=<frame> fast-forwards to that frame (logic as fast as it goes, a picture every
+	// 30th frame) and GEN_AUTO_REPLAY_END=<frame> closes the game there. With the [perf] lines of GameEngine::update this
+	// measures the same game before and after a change.
+	Int autoReplaySkip = 0;
+	Int autoReplayEnd = 0;
+	Bool autoReplay = FALSE;
+	{
+		const char *name = ::getenv("GEN_AUTO_REPLAY");
+		if (name && name[0] && TheRecorder)
+		{
+			const char *skip = ::getenv("GEN_AUTO_REPLAY_SKIP");
+			const char *end = ::getenv("GEN_AUTO_REPLAY_END");
+			autoReplaySkip = skip ? atoi(skip) : 0;
+			autoReplayEnd = end ? atoi(end) : 0;
+			autoReplay = TheRecorder->playbackFile(name);
+			fprintf(stderr, "[perf] replay '%s' %s, fast to frame %d, ends at frame %d\n", name, autoReplay ? "started" : "could not be opened", autoReplaySkip, autoReplayEnd);
+			fflush(stderr);
+		}
+	}
+
 	// pretty basic for now
 	while( !m_quitting )
 	{
+		if (autoReplay && TheGameLogic->isInGame())
+		{
+			const Int frame = (Int)TheGameLogic->getFrame();
+			if (autoReplaySkip > 0 && frame > 1)
+			{
+				const Bool fast = frame < autoReplaySkip;
+				if ((TheGlobalData->m_TiVOFastMode != 0) != fast)
+					TheWritableGlobalData->m_TiVOFastMode = fast;
+				if (!fast)
+					autoReplaySkip = 0;
+			}
+			if (autoReplayEnd > 0 && frame >= autoReplayEnd)
+			{
+				fprintf(stderr, "[perf] replay reached frame %d, closing\n", frame);
+				fflush(stderr);
+				_exit(0);
+			}
+		}
 
 		//if (TheGlobalData->m_vTune)
 		{

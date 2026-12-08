@@ -48,7 +48,8 @@ static const Int m_lanMaxOptionsLength = MAX_LANAPI_PACKET_SIZE - ( 8 + (g_lanGa
 																														+ (g_lanLoginNameLength+1) + (g_lanHostNameLength+1) );
 static const Int g_maxSerialLength = 23; // including the trailing '\0'
 
-struct LANMessage;
+template <class WChar> struct LANMessageT;
+typedef LANMessageT<WideChar> LANMessage;
 
 /**
  * The LANAPI class is used to instantiate a singleton which
@@ -141,7 +142,8 @@ public:
  * LAN message class
  */
 #pragma pack(push, 1)
-struct LANMessage
+template <class WChar>
+struct LANMessageT
 {
 	enum Type				          ///< What kind of message are we?
 	{
@@ -171,7 +173,7 @@ struct LANMessage
 		MSG_REQUEST_GAME_INFO,	///< For direct connect, get the game info from a specific IP Address
 	} messageType;
 
-	WideChar name[g_lanPlayerNameLength+1]; ///< My name, for convenience
+	WChar name[g_lanPlayerNameLength+1]; ///< My name, for convenience
 	char userName[g_lanLoginNameLength+1];	///< login name, for convenience
 	char hostName[g_lanHostNameLength+1];		///< machine name, for convenience
 
@@ -188,13 +190,13 @@ struct LANMessage
 		// GameJoined is sent with REQUEST_GAME_LEAVE
 		struct
 		{
-			WideChar gameName[g_lanGameNameLength+1];
+			WChar gameName[g_lanGameNameLength+1];
 		} GameToLeave;
 
 		// GameInfo if sent with GAME_ANNOUNCE
 		struct
 		{
-			WideChar gameName[g_lanGameNameLength+1];
+			WChar gameName[g_lanGameNameLength+1];
 			Bool inProgress;
 			char options[m_lanMaxOptionsLength+1];
 			Bool isDirectConnect;
@@ -204,7 +206,7 @@ struct LANMessage
 		struct
 		{
 			UnsignedInt ip;
-			WideChar playerName[g_lanPlayerNameLength+1];
+			WChar playerName[g_lanPlayerNameLength+1];
 		} PlayerInfo;
 
 		// GameToJoin is sent with REQUEST_JOIN
@@ -219,7 +221,7 @@ struct LANMessage
 		// GameJoined is sent with JOIN_ACCEPT
 		struct
 		{
-			WideChar gameName[g_lanGameNameLength+1];
+			WChar gameName[g_lanGameNameLength+1];
 			UnsignedInt gameIP;
 			UnsignedInt playerIP;
 			Int slotPosition;
@@ -228,7 +230,7 @@ struct LANMessage
 		// GameNotJoined is sent with JOIN_DENY
 		struct
 		{
-			WideChar gameName[g_lanGameNameLength+1];
+			WChar gameName[g_lanGameNameLength+1];
 			UnsignedInt gameIP;
 			UnsignedInt playerIP;
 			LANAPIInterface::ReturnType reason;
@@ -237,14 +239,14 @@ struct LANMessage
 		// Accept is sent with SET_ACCEPT
 		struct
 		{
-			WideChar gameName[g_lanGameNameLength+1];
+			WChar gameName[g_lanGameNameLength+1];
 			Bool isAccepted;
 		} Accept;
 
 		// Accept is sent with MAP_AVAILABILITY
 		struct
 		{
-			WideChar gameName[g_lanGameNameLength+1];
+			WChar gameName[g_lanGameNameLength+1];
 			UnsignedInt mapCRC;	// to make sure we're talking about the same map
 			Bool hasMap;
 		} MapStatus;
@@ -252,9 +254,9 @@ struct LANMessage
 		// Chat is sent with CHAT
 		struct
 		{
-			WideChar gameName[g_lanGameNameLength+1];
+			WChar gameName[g_lanGameNameLength+1];
 			LANAPIInterface::ChatType chatType;
-			WideChar message[g_lanMaxChatLength+1];
+			WChar message[g_lanMaxChatLength+1];
 		} Chat;
 
 		// GameOptions is sent with GAME_OPTIONS
@@ -267,15 +269,11 @@ struct LANMessage
 };
 #pragma pack(pop)
 
-// TODO(macos): On non-Windows, WideChar maps to the platform wchar_t (4 bytes
-// on macOS/Linux) rather than the 2-byte UTF-16 unit assumed by the wire format,
-// so the WideChar[] members inside LANMessage are twice as large and the struct
-// overflows MAX_LANAPI_PACKET_SIZE. LAN multiplayer is not wire-compatible (or
-// functional) on this port yet, so this layout assert is Windows-only. A future
-// phase that wants cross-platform LAN play must make WideChar a true 16-bit type.
-#if defined(_WIN32)
-static_assert(sizeof(LANMessage) <= MAX_LANAPI_PACKET_SIZE, "LANMessage struct cannot be larger than the max packet size");
-#endif
+// The in-memory message uses the platform's WideChar; what goes on the wire is the same layout with 16-bit
+// characters (what Windows sends), so every platform fits a packet and can talk to the others.
+typedef LANMessageT<WideChar> LANMessage;
+typedef LANMessageT<uint16_t> LANWireMessage;
+static_assert(sizeof(LANWireMessage) <= MAX_LANAPI_PACKET_SIZE, "LANWireMessage struct cannot be larger than the max packet size");
 
 
 /**
@@ -392,6 +390,7 @@ protected:
 
 protected:
 	void sendMessage(LANMessage *msg, UnsignedInt ip = 0); // Convenience function
+	void sendWire(LANWireMessage *msg, UnsignedInt ip);
 	void removePlayer(LANPlayer *player);
 	void removeGame(LANGameInfo *game);
 	void addPlayer(LANPlayer *player);

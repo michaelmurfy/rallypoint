@@ -29,6 +29,7 @@
 
 
 #include "Common/ActionManager.h"
+#include "detmath.h"
 #include "Common/BuildAssistant.h"
 #include "Common/CRCDebug.h"
 #include "Common/Player.h"
@@ -1883,8 +1884,8 @@ void getHelicopterOffset( Coord3D& posOut, Int idx )
   }
 
   Coord3D tempCtr = posOut;
-  posOut.x = tempCtr.x + (sin(angle) * radius);
-  posOut.y = tempCtr.y + (cos(angle) * radius);
+  posOut.x = tempCtr.x + (DetMath::sin(angle) * radius);
+  posOut.y = tempCtr.y + (DetMath::cos(angle) * radius);
 
 }
 
