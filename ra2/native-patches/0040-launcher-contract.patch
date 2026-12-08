@@ -1,0 +1,848 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ac8fc26..5122fdb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -83,7 +83,7 @@ endif()
+ # The SDL host (platform/sdl): window, input, touch, the app's setup and the Enhancements page, in its game mode
+ # (RA2_NATIVE_GAME: the players' app mode, which asks for the user's game folder on first start).
+ set(ra2_host_sources platform/sdl/main.cpp platform/sdl/host.cpp platform/sdl/touch.cpp platform/sdl/enhancements.cpp
+-    platform/sdl/mod_import.cpp)
++    platform/sdl/mod_import.cpp platform/sdl/launch.cpp)
+ if(APPLE)
+   list(APPEND ra2_host_sources platform/sdl/host_apple.mm)
+   set_source_files_properties(platform/sdl/host_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+diff --git a/platform/sdl/host.cpp b/platform/sdl/host.cpp
+index bee875b..c7f5007 100644
+--- a/platform/sdl/host.cpp
++++ b/platform/sdl/host.cpp
+@@ -92,6 +92,7 @@ bool picture_vsync = false;
+ // Mac app options (main.cpp, ra2_sdl_host_options): start in fullscreen; ask
+ // before quitting a game; what to save before a quit ends the process.
+ bool want_fullscreen = false;
++extern "C" const char *ra2_launch_title(void);   // launch.cpp: --title / RA2_WINDOW_TITLE
+ bool app_mode = false;
+ // The host pause (ra2port::request_pause, Scout1247) when the window loses the focus:
+ // on in the app, off in test runs; RA2_NATIVE_FOCUS_PAUSE=1 or 0 overrides either.
+@@ -802,6 +803,7 @@ int toggle_at(float wx, float wy)
+ 
+ void *create_window(const char *title, int width, int height)
+ {
++    if (const char *launcher_title = ra2_launch_title()) title = launcher_title;
+     if (!renderer) {
+         // Resizable, HiDPI (the renderer draws in device pixels; the picture
+         // keeps its aspect, letterboxed).
+diff --git a/platform/sdl/launch.cpp b/platform/sdl/launch.cpp
+new file mode 100644
+index 0000000..73c2088
+--- /dev/null
++++ b/platform/sdl/launch.cpp
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The launcher contract's host side (Rallypoint patch 0040): the command line options the launcher passes
++// (--launch <file.ini>, --extract-maps <dir>, --title, --width/--height, --fullscreen/--windowed, --no-audio) and
++// the launch file itself, which is plain INI: names are case-insensitive, `;` starts a comment (so no value can
++// contain one), a key before any [Section] is ignored. The game side (yr/glue/yr_launch.cpp) asks for values with
++// ra2_launch_get(); it never sees a file path or a parser, so this file has no game headers.
++#include <ctype.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <map>
++#include <string>
++
++namespace {
++struct State {
++    std::string file, extract_dir, title;
++    int width = 0, height = 0;
++    int fullscreen = -1;                     // -1: not asked, 0: --windowed, 1: --fullscreen
++    bool no_audio = false;
++    bool loaded = false;
++    std::map<std::string, std::map<std::string, std::string>> values;   // lower-case section -> lower-case key -> value
++};
++State &state() { static State s; return s; }
++
++std::string lower(std::string s)
++{
++    for (char &c : s) c = (char)tolower((unsigned char)c);
++    return s;
++}
++std::string trim(const std::string &s)
++{
++    size_t a = 0, b = s.size();
++    while (a < b && isspace((unsigned char)s[a])) ++a;
++    while (b > a && isspace((unsigned char)s[b - 1])) --b;
++    return s.substr(a, b - a);
++}
++}
++
++// Parses INI text into section -> key -> value (tested by tests/launch_file_test.cpp).
++bool ra2_launch_parse_text(const char *text, std::map<std::string, std::map<std::string, std::string>> &out)
++{
++    std::string section;
++    bool in_section = false;
++    const char *p = text;
++    while (*p) {
++        const char *end = p;
++        while (*end && *end != '\n') ++end;
++        std::string line(p, end - p);
++        p = *end ? end + 1 : end;
++        size_t semi = line.find(';');
++        if (semi != std::string::npos) line.erase(semi);
++        line = trim(line);
++        if (line.empty()) continue;
++        if (line[0] == '[') {
++            size_t close = line.find(']');
++            if (close == std::string::npos) return false;
++            section = lower(trim(line.substr(1, close - 1)));
++            in_section = true;
++            out[section];
++            continue;
++        }
++        size_t eq = line.find('=');
++        if (eq == std::string::npos || !in_section) continue;
++        out[section][lower(trim(line.substr(0, eq)))] = trim(line.substr(eq + 1));
++    }
++    return true;
++}
++
++extern "C" {
++
++void ra2_launch_options(const char *file, const char *extract_dir, const char *title, int width, int height, int fullscreen, int no_audio)
++{
++    State &s = state();
++    if (file) s.file = file;
++    if (extract_dir) s.extract_dir = extract_dir;
++    if (title) s.title = title;
++    s.width = width;
++    s.height = height;
++    s.fullscreen = fullscreen;
++    s.no_audio = no_audio != 0;
++}
++
++const char *ra2_launch_file(void) { return state().file.empty() ? nullptr : state().file.c_str(); }
++const char *ra2_launch_extract_dir(void) { return state().extract_dir.empty() ? nullptr : state().extract_dir.c_str(); }
++const char *ra2_launch_title(void) { return state().title.empty() ? nullptr : state().title.c_str(); }
++int ra2_launch_width(void) { return state().width; }
++int ra2_launch_height(void) { return state().height; }
++int ra2_launch_fullscreen(void) { return state().fullscreen; }
++int ra2_launch_no_audio(void) { return state().no_audio ? 1 : 0; }
++
++// Reads the launch file. Returns 1, or 0 with a message in `error`.
++int ra2_launch_load(char *error, size_t error_size)
++{
++    State &s = state();
++    if (s.file.empty()) return 0;
++    FILE *f = fopen(s.file.c_str(), "rb");
++    if (!f) {
++        snprintf(error, error_size, "cannot open the launch file %s", s.file.c_str());
++        return 0;
++    }
++    std::string text;
++    char chunk[4096];
++    size_t n;
++    while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) text.append(chunk, n);
++    fclose(f);
++    s.values.clear();
++    if (!ra2_launch_parse_text(text.c_str(), s.values)) {
++        snprintf(error, error_size, "the launch file %s has a section header without a closing bracket", s.file.c_str());
++        return 0;
++    }
++    s.loaded = true;
++    return 1;
++}
++
++// A value of the loaded launch file, or `fallback` when the section or key is absent (or empty).
++const char *ra2_launch_get(const char *section, const char *key, const char *fallback)
++{
++    State &s = state();
++    auto sec = s.values.find(lower(section));
++    if (sec == s.values.end()) return fallback;
++    auto k = sec->second.find(lower(key));
++    if (k == sec->second.end() || k->second.empty()) return fallback;
++    return k->second.c_str();
++}
++
++int ra2_launch_has_section(const char *section) { return state().values.count(lower(section)) ? 1 : 0; }
++
++}
+diff --git a/platform/sdl/main.cpp b/platform/sdl/main.cpp
+index 9929474..d2cb683 100644
+--- a/platform/sdl/main.cpp
++++ b/platform/sdl/main.cpp
+@@ -62,6 +62,10 @@ namespace ra2port { int load_original_data(const ra2_original_global *table, con
+ void ra2_native_original_records();
+ #endif
+ void ra2_install_sdl_host();
++// The launcher contract (launch.cpp; Rallypoint patch 0040): --launch, --extract-maps, --title, --width/--height,
++// --fullscreen/--windowed and --no-audio.
++extern "C" void ra2_launch_options(const char *file, const char *extract_dir, const char *title, int width, int height, int fullscreen, int no_audio);
++extern "C" int ra2_launch_load(char *error, size_t error_size);
+ #ifdef RA2_NATIVE_GAME
+ void ra2_sdl_host_options(bool app, bool fullscreen, void (*on_quit)());
+ bool ra2_sdl_host_fullscreen();
+@@ -340,8 +344,27 @@ int main(int argc, char **argv)
+     // First-run setup, the settings, the log file and the crash dialog.
+     bool app_flag = false, setup_flag = false;
+     const char *mod = getenv("RA2_NATIVE_MOD");
++    // The Rallypoint launcher's command line (README "Launcher interface"): the game folder (--data, or
++    // RA2_INSTALL_DIR), a launch file that starts a skirmish or a network game with no menu, a folder to
++    // write every multiplayer map into, and the window.
++    const char *launch_file = nullptr, *extract_dir = nullptr, *title = getenv("RA2_WINDOW_TITLE");
++    int launch_width = 0, launch_height = 0, launch_fullscreen = -1;
++    bool launch_no_audio = false;
++    if (!data) data = getenv("RA2_INSTALL_DIR");
++    if (data && !*data) data = nullptr;
+     for (int i = 1; i < argc; ++i) {
+-        if (!strcmp(argv[i], "--data-dir") && i + 1 < argc) data = argv[++i];
++        if (!strcmp(argv[i], "--data") && i + 1 < argc) data = argv[++i];
++        else if (!strncmp(argv[i], "--data=", 7)) data = argv[i] + 7;
++        else if (!strcmp(argv[i], "--launch") && i + 1 < argc) launch_file = argv[++i];
++        else if (!strcmp(argv[i], "--extract-maps") && i + 1 < argc) extract_dir = argv[++i];
++        else if (!strcmp(argv[i], "--title") && i + 1 < argc) title = argv[++i];
++        else if (!strcmp(argv[i], "--width") && i + 1 < argc) launch_width = atoi(argv[++i]);
++        else if (!strcmp(argv[i], "--height") && i + 1 < argc) launch_height = atoi(argv[++i]);
++        else if (!strcmp(argv[i], "--fullscreen")) launch_fullscreen = 1;
++        else if (!strcmp(argv[i], "--windowed")) launch_fullscreen = 0;
++        else if (!strcmp(argv[i], "--no-audio")) launch_no_audio = true;
++        else if (!strcmp(argv[i], "--write-dir") && i + 1 < argc) write_dir = argv[++i];
++        else if (!strcmp(argv[i], "--data-dir") && i + 1 < argc) data = argv[++i];
+         else if (!strcmp(argv[i], "--smoke-test")) smoke = true;
+         else if (!strncmp(argv[i], "--run-to=", 9)) run_to = argv[i] + 9;
+         else if (!strncmp(argv[i], "--run-seconds=", 14)) run_seconds = atoi(argv[i] + 14);
+@@ -371,7 +394,7 @@ int main(int argc, char **argv)
+ #endif
+     }
+ #ifdef RA2_APP_MODE
+-    bool app_mode = app_flag || (app::in_bundle() && !run_to && !skirmish && !smoke);
++    bool app_mode = !launch_file && !extract_dir && (app_flag || (app::in_bundle() && !run_to && !skirmish && !smoke));
+     if (app_mode && (run_to || skirmish || smoke)) { fprintf(stderr, "--app is the interactive game: not with --run-to, --skirmish or --smoke-test\n"); return 64; }
+     if (app_mode) {
+         app::install_crash_handler();
+@@ -404,6 +427,35 @@ int main(int argc, char **argv)
+     // dialogs yet), no frame limit, no scripted orders; the player's mouse
+     // and keyboard drive the game until it is closed.
+     if (play) ra2port_set_skirmish(play, 0);
++    // The launcher's modes: a launch file (a skirmish or network game, no menu) or a map extraction (no window).
++    bool launch_mode = launch_file || extract_dir;
++    if (launch_mode) {
++        if (!data) { fprintf(stderr, "--launch and --extract-maps need the game folder: --data <dir> or RA2_INSTALL_DIR\n"); return 64; }
++        if (run_to || skirmish || play || smoke || app_mode) { fprintf(stderr, "--launch and --extract-maps are the launcher's: not with --run-to, --skirmish, --play, --smoke-test or --app\n"); return 64; }
++        if (launch_file && extract_dir) { fprintf(stderr, "--launch and --extract-maps exclude each other\n"); return 64; }
++        ra2_launch_options(launch_file, extract_dir, title, launch_width, launch_height, launch_fullscreen, launch_no_audio ? 1 : 0);
++        if (launch_file) {
++            char error[512] = "";
++            if (!ra2_launch_load(error, sizeof error)) { fprintf(stderr, "launch: %s\n", error); return 2; }
++        }
++#ifdef RA2_APP_MODE
++        // The game's own writes (RA2MD.INI, saved games) go to its write folder, never into the game folder.
++        if (!write_dir) {
++            static std::string launch_writes;
++            launch_writes = hostos::game_write_dir();
++#ifdef RA2_NATIVE_YR
++            launch_writes += "/YR";
++#endif
++            app::make_dirs(launch_writes);
++            write_dir = launch_writes.c_str();
++        }
++#endif
++        if (launch_no_audio) {
++            static std::string args;
++            args = std::string(game_args) + (*game_args ? " " : "") + "-noaudio";
++            game_args = args.c_str();
++        }
++    }
+     static char write_template[1024];
+     if (run_to && !write_dir) {
+         const char *tmp = getenv("TMPDIR");
+@@ -618,6 +670,11 @@ int main(int argc, char **argv)
+     }
+ #endif
+     if (data) ra2port::set_data_dir(data);
++#ifdef RA2_APP_MODE
++    // --width/--height: the game's own resolution setting (RA2MD.INI [Video], read from the write folder first).
++    if (launch_mode && launch_file && launch_width > 0 && launch_height > 0 && write_dir)
++        app::set_ini_resolution(write_dir, data, launch_width, launch_height);
++#endif
+     if (mod && *mod) {
+         // A mod (lane C16): a folder given as it is, else Mods/<name> beside the app's settings
+         // (the app) or in the installation (any case for the folder names).
+@@ -648,6 +705,7 @@ int main(int argc, char **argv)
+         // Hand over to the game: it creates its window through CreateWindowExA
+         // (the host hook opens the SDL window) and runs its own message loop.
+         ra2_install_sdl_host();
++        if (launch_mode) ra2_sdl_host_options(false, launch_fullscreen == 1, nullptr);
+         static char command_line[1024];
+         bool has_cd = false;
+         for (const char *p = game_args; *p; ++p) {
+diff --git a/tests/launch_file_test.cpp b/tests/launch_file_test.cpp
+new file mode 100644
+index 0000000..5c66421
+--- /dev/null
++++ b/tests/launch_file_test.cpp
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The launch file parser of platform/sdl/launch.cpp (Rallypoint patch 0040). Plain c++, no game:
++//   c++ -std=c++17 -o /tmp/launch_file_test tests/launch_file_test.cpp platform/sdl/launch.cpp && /tmp/launch_file_test
++#include <stdio.h>
++#include <string.h>
++#include <map>
++#include <string>
++
++bool ra2_launch_parse_text(const char *text, std::map<std::string, std::map<std::string, std::string>> &out);
++extern "C" {
++void ra2_launch_options(const char *, const char *, const char *, int, int, int, int);
++int ra2_launch_load(char *error, size_t size);
++const char *ra2_launch_get(const char *section, const char *key, const char *fallback);
++int ra2_launch_has_section(const char *section);
++}
++
++static int failures = 0;
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
++
++int main()
++{
++    const char *text =
++        "ignored=before any section\r\n"
++        "[Game]\r\n"
++        "Mode = skirmish ; a comment\r\n"
++        "Map=xmp01t4.map\n"
++        "SEED=42\n"
++        "[Player0]\nType=human\nName=Alice\n"
++        "[Player1]\nType=ai\nAI=brutal\n"
++        "[Tunnel]\n";
++    std::map<std::string, std::map<std::string, std::string>> v;
++    CHECK(ra2_launch_parse_text(text, v));
++    CHECK(v["game"]["mode"] == "skirmish");
++    CHECK(v["game"]["map"] == "xmp01t4.map");
++    CHECK(v["game"]["seed"] == "42");
++    CHECK(v["player0"]["name"] == "Alice");
++    CHECK(v["player1"]["ai"] == "brutal");
++    CHECK(v.count("tunnel") == 1);
++    CHECK(v.count("") == 0);
++    std::map<std::string, std::map<std::string, std::string>> bad;
++    CHECK(!ra2_launch_parse_text("[Game\nMode=x\n", bad));
++
++    // Through the file API.
++    const char *path = "launch_file_test.tmp.ini";
++    FILE *f = fopen(path, "wb");
++    fputs(text, f);
++    fclose(f);
++    ra2_launch_options(path, nullptr, nullptr, 0, 0, -1, 0);
++    char err[200];
++    CHECK(ra2_launch_load(err, sizeof err));
++    CHECK(!strcmp(ra2_launch_get("GAME", "Mode", "x"), "skirmish"));
++    CHECK(!strcmp(ra2_launch_get("Game", "Credits", "10000"), "10000"));
++    CHECK(ra2_launch_has_section("Tunnel") && !ra2_launch_has_section("Player7"));
++    remove(path);
++    if (!failures) puts("launch_file_test: ok");
++    return failures ? 1 : 0;
++}
+diff --git a/yr/fixups.json b/yr/fixups.json
+index 34022a6..0043369 100644
+--- a/yr/fixups.json
++++ b/yr/fixups.json
+@@ -1877,6 +1877,47 @@
+    "old": "\tAllowHiResModes = INI_RA2MD.Get_Bool(\"Video\", \"AllowHiResModes\", AllowHiResModes);\n",
+    "new": "\tAllowHiResModes = INI_RA2MD.Get_Bool(\"Video\", \"AllowHiResModes\", AllowHiResModes);\n\tAllowHiResModes = true;   /* NATIVE (lane P100): every mode the port lists, for the session */\n",
+    "why": "Native addition (lane P100, codex1's real-PC check of 0.1.1, 2026-12-03; not original behaviour): the Options dialog's Set Game Resolution lists modes wider than 1024 or taller than 768 only with RA2MD.INI's [Video] AllowHiResModes (the Options dialog's mode list in mainopt.cpp, as the original). On Windows (and the Mac with widescreen off) the port's driver offers 12 modes (lane P99: the usual 16:9 and 16:10 ones) but only 640x480, 800x600 and 1024x768 reached the list unless the player's INI set the key. Set for the session after the settings are read, on every platform; Save_Settings never writes the key, so the player's INI is untouched."
++  },
++  {
++   "file": "src/netdlg2.cpp",
++   "append": "launch_native.inc",
++   "why": "NATIVE (Rallypoint patch 0040, lane L3): the launcher contract (--launch, --extract-maps), written where the lobby globals are in scope. Not original behaviour; the original lobby is untouched when no launch file is given."
++  },
++  {
++   "file": "src/init.cpp",
++   "old": "bool Select_Game(bool )\n{",
++   "new": "int Yr_Launch_Selection(void);   // NATIVE (Rallypoint 0040, glue/launch_native.inc)\nbool Yr_Launch_Finished(void);\nbool Yr_Launch_Skirmish(void);\nbool Yr_Launch_Network(void);\nbool Yr_Launch_Extract(void);\nbool Select_Game(bool )\n{",
++   "why": "NATIVE (L3): declarations of the launch glue (netdlg2.cpp)."
++  },
++  {
++   "file": "src/init.cpp",
++   "old": "restart:\n\tgameloaded = false;",
++   "new": "restart:\n\tif (Yr_Launch_Finished()) {\n\t\treturn(false);   // NATIVE (L3): a launched match has been and gone, the process ends\n\t}\n\tgameloaded = false;",
++   "why": "NATIVE (L3): with --launch Select_Game runs once; the second time round (the match ended, or Start_Scenario failed) it leaves, which ends the game as Exit does."
++  },
++  {
++   "file": "src/init.cpp",
++   "old": "\t\t\t\tselection = Main_Menu(3600);",
++   "new": "\t\t\t\tselection = Yr_Launch_Selection();   // NATIVE (L3): the launch file answers, as the menu would (11 skirmish, 3 LAN)\n\t\t\t\tif (selection == 0) {\n\t\t\t\t\tselection = Main_Menu(3600);\n\t\t\t\t}",
++   "why": "NATIVE (L3): with --launch the main menu is skipped; the launch file picks skirmish or LAN. Without it the original line runs."
++  },
++  {
++   "file": "src/init.cpp",
++   "old": "if (!Skirmish_Mode_Dialog()) {",
++   "new": "if (!(Yr_Launch_Selection() ? Yr_Launch_Skirmish() : Skirmish_Mode_Dialog())) {",
++   "why": "NATIVE (L3): the launch file fills the session in place of the skirmish dialog."
++  },
++  {
++   "file": "src/init.cpp",
++   "old": "if (Net2Init_Network() && Net2Remote_Connect()) {",
++   "new": "if (Yr_Launch_Selection() ? Yr_Launch_Network() : (Net2Init_Network() && Net2Remote_Connect())) {",
++   "why": "NATIVE (L3): the launch file starts the network game with no lobby (every machine reads the same file)."
++  },
++  {
++   "file": "src/conquer.cpp",
++   "old": "\twhile (Select_Game(fade)) {",
++   "new": "\t{\n\t\textern bool Yr_Launch_Extract(void);   // NATIVE (L3): --extract-maps writes the maps and ends\n\t\tif (Yr_Launch_Extract()) {\n\t\t\treturn;\n\t\t}\n\t}\n\twhile (Select_Game(fade)) {",
++   "why": "NATIVE (L3): --extract-maps runs once the game data and the scenario list are loaded, with no menu."
+   }
+  ]
+ }
+diff --git a/yr/glue/launch_native.inc b/yr/glue/launch_native.inc
+new file mode 100644
+index 0000000..065c008
+--- /dev/null
++++ b/yr/glue/launch_native.inc
+@@ -0,0 +1,451 @@
++// NATIVE (Rallypoint patch 0040, lane L3; not original behaviour): the launcher contract. Appended to netdlg2.cpp,
++// where the lobby's own globals are in scope. The host (platform/sdl/launch.cpp) reads the command line and the
++// launch file (ra2/README.md "The launch file"); this fills the game's session as the lobby would and lets
++// Select_Game (yr/fixups.json) carry on with its own code: Init_Random, Start_Scenario, Create_Connections.
++// Skirmish mirrors Skirmish_On_WM_COMMAND's OK, network mirrors the LAN host's start (Net2Remote_Connect, the NET_GO
++// wait and the scenario send are left out: every machine reads the same file, see README "Network play").
++#include "wsproto.h"
++#include <ctype.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <wchar.h>
++
++extern "C" {
++const char * ra2_launch_file(void);
++const char * ra2_launch_extract_dir(void);
++const char * ra2_launch_get(const char * section, const char * key, const char * fallback);
++int ra2_launch_has_section(const char * section);
++// L4's tunnel (port/src/rp_tunnel.cpp). Weak stand-ins so this builds without it; the real ones win at link time.
++bool rp_tunnel_active(void);
++unsigned int rp_tunnel_fake_ipv4(unsigned short tunnel_id);
++bool rp_tunnel_configure(const char * addr, int port, int version, const char * token_hex, unsigned short local_id);
++void rp_tunnel_add_peer(unsigned short tunnel_id);
++__attribute__((weak)) bool rp_tunnel_active(void) { return(false); }
++__attribute__((weak)) unsigned int rp_tunnel_fake_ipv4(unsigned short id) { return(0x0AC80000u | id); }
++__attribute__((weak)) bool rp_tunnel_configure(const char *, int, int, const char *, unsigned short) { return(false); }
++__attribute__((weak)) void rp_tunnel_add_peer(unsigned short) {}
++}
++
++extern int Seed;
++
++namespace {
++
++bool launch_started = false;      // a match was set up: when Select_Game comes round again the process ends
++char launch_error[256];
++
++bool Launch_Fail(char const * what, char const * detail)
++{
++	snprintf(launch_error, sizeof(launch_error), "%s%s%s", what, detail ? ": " : "", detail ? detail : "");
++	fprintf(stderr, "launch: %s\n", launch_error);
++	return(false);
++}
++
++bool Launch_Yes(char const * text, bool fallback)
++{
++	if (!text || !*text) return(fallback);
++	return(!stricmp(text, "yes") || !stricmp(text, "true") || !strcmp(text, "1") || !stricmp(text, "on"));
++}
++
++// A whole number in [lo, hi]; absent keeps `fallback`.
++bool Launch_Int(char const * section, char const * key, int lo, int hi, int fallback, int * out)
++{
++	char const * text = ra2_launch_get(section, key, NULL);
++	if (!text) { *out = fallback; return(true); }
++	char * end;
++	long v = strtol(text, &end, 10);
++	if (*end || v < lo || v > hi) {
++		char buf[96];
++		snprintf(buf, sizeof(buf), "[%s] %s=%s must be %d to %d", section, key, text, lo, hi);
++		return(Launch_Fail(buf, NULL));
++	}
++	*out = (int)v;
++	return(true);
++}
++
++struct LaunchSlot {
++	int type;          // 0 closed, 1 human, 2 AI
++	char name[32];
++	int difficulty;    // AI: 0 brutal, 1 medium, 2 easy (the game's own values)
++	int country, color, start, team;   // -2 random (country, colour), -1 random (start) / none (team)
++	int tunnel;
++};
++
++bool Launch_Country(char const * text, int * out)
++{
++	if (!text || !*text || !stricmp(text, "random")) { *out = -2; return(true); }
++	char * end;
++	long v = strtol(text, &end, 10);
++	if (!*end) {
++		if (v < 0 || v > 9) return(false);
++		*out = (int)v;
++		return(true);
++	}
++	for (int i = 0; i < 10 && i < HouseTypes.Count(); i++) {
++		if (!stricmp(HouseTypes[i]->IniName, text)) { *out = i; return(true); }
++	}
++	return(false);
++}
++
++bool Launch_Read_Slot(int n, LaunchSlot * s)
++{
++	char section[16];
++	snprintf(section, sizeof(section), "Player%d", n);
++	memset(s, 0, sizeof(*s));
++	s->country = -2; s->color = -2; s->start = -1; s->team = -1;
++	if (!ra2_launch_has_section(section)) return(true);
++	char const * type = ra2_launch_get(section, "Type", "closed");
++	if (!stricmp(type, "human")) s->type = 1;
++	else if (!stricmp(type, "ai")) s->type = 2;
++	else if (stricmp(type, "closed")) return(Launch_Fail(section, "Type must be human, ai or closed"));
++	if (!s->type) return(true);
++
++	snprintf(s->name, sizeof(s->name), "%s", ra2_launch_get(section, "Name", s->type == 1 ? "Player" : "Computer"));
++	if (!Launch_Country(ra2_launch_get(section, "Country", "random"), &s->country)) {
++		char buf[96];
++		snprintf(buf, sizeof(buf), "[%s] Country=%s is not a country", section, ra2_launch_get(section, "Country", ""));
++		return(Launch_Fail(buf, NULL));
++	}
++	char const * color = ra2_launch_get(section, "Color", "random");
++	if (stricmp(color, "random")) {
++		int c;
++		if (!Launch_Int(section, "Color", 0, 7, 0, &c)) return(false);
++		s->color = c;
++	}
++	char const * start = ra2_launch_get(section, "Start", "random");
++	if (stricmp(start, "random")) {
++		int st;
++		if (!Launch_Int(section, "Start", 1, 8, 1, &st)) return(false);
++		s->start = st - 1;
++	}
++	char const * team = ra2_launch_get(section, "Team", "none");
++	if (!stricmp(team, "none") || !*team) s->team = -1;
++	else if (strlen(team) == 1 && toupper((unsigned char)team[0]) >= 'A' && toupper((unsigned char)team[0]) <= 'D') s->team = toupper((unsigned char)team[0]) - 'A';
++	else if (strlen(team) == 1 && team[0] >= '1' && team[0] <= '4') s->team = team[0] - '1';
++	else return(Launch_Fail(section, "Team must be A to D, 1 to 4 or none"));
++
++	if (s->type == 2) {
++		char const * ai = ra2_launch_get(section, "AI", "medium");
++		if (!stricmp(ai, "brutal") || !stricmp(ai, "hard")) s->difficulty = 0;
++		else if (!stricmp(ai, "medium") || !stricmp(ai, "normal")) s->difficulty = 1;
++		else if (!stricmp(ai, "easy")) s->difficulty = 2;
++		else return(Launch_Fail(section, "AI must be easy, medium or brutal"));
++	} else if (!Launch_Int(section, "TunnelId", 0, 65535, 0, &s->tunnel)) {
++		return(false);
++	}
++	return(true);
++}
++
++// The map by its file name in the scenario list (the game's own lists: multimd.mix, .pkt, .yro, loose .mpr/.yrm).
++// Any path is reduced to its last component.
++int Launch_Find_Map(char const * map)
++{
++	char const * base = map;
++	for (char const * p = map; *p; ++p) if (*p == '/' || *p == '\\') base = p + 1;
++	for (int i = 0; i < Session.Scenarios.Count(); i++) {
++		char const * f = Session.Scenarios[i]->Get_Filename();
++		if (!stricmp(f, base) || !stricmp(f, map)) return(i);
++	}
++	return(-1);
++}
++
++struct LaunchColors { bool used[9]; };
++
++int Launch_Random_Color(LaunchColors & c)
++{
++	int pick;
++	do { pick = Scen->RandomNumber(0, 7); } while (c.used[pick]);
++	c.used[pick] = true;
++	return(pick);
++}
++
++// Everything both modes share: the map, the options, the slots with their random choices resolved from the seed,
++// in slot order, so every machine gets the same table. `network`: Players are all the humans; else the one human.
++bool Launch_Fill(bool network)
++{
++	char const * file = ra2_launch_file();
++	if (!file) return(Launch_Fail("no launch file", NULL));
++	char const * mode = ra2_launch_get("Game", "Mode", "skirmish");
++	if (network != !stricmp(mode, "network")) return(Launch_Fail("[Game] Mode must be skirmish or network", mode));
++
++	int seed, credits, speed, units, tech, gmode, local;
++	if (!Launch_Int("Game", "Seed", 1, 0x7FFFFFFF, 0, &seed)) return(false);
++	if (network && seed == 0) return(Launch_Fail("[Game] Seed is required for a network game", NULL));
++	if (seed == 0) seed = (int)(GetTickCount() & 0x7FFFFFFF) | 1;
++	if (!Launch_Int("Game", "Credits", 0, 1000000, 10000, &credits)) return(false);
++	if (!Launch_Int("Game", "GameSpeed", 0, 6, 1, &speed)) return(false);
++	if (!Launch_Int("Game", "UnitCount", 0, 10, 10, &units)) return(false);
++	if (!Launch_Int("Game", "TechLevel", 1, 10, 10, &tech)) return(false);
++	if (!Launch_Int("Game", "GameMode", 1, 64, 1, &gmode)) return(false);
++	if (!Launch_Int("Game", "LocalPlayer", 0, 7, -1, &local)) return(false);
++
++	char const * map = ra2_launch_get("Game", "Map", NULL);
++	if (!map) return(Launch_Fail("[Game] Map is missing", NULL));
++	int scen = Launch_Find_Map(map);
++	if (scen < 0) return(Launch_Fail("the map is not in the game's map list", map));
++
++	LaunchSlot slots[8];
++	for (int i1 = 0; i1 < 8; i1++) if (!Launch_Read_Slot(i1, &slots[i1])) return(false);
++	int humans = 0, ais = 0, first_human = -1;
++	for (int i2 = 0; i2 < 8; i2++) {
++		if (slots[i2].type == 1) { humans++; if (first_human < 0) first_human = i2; }
++		if (slots[i2].type == 2) ais++;
++	}
++	if (local < 0) local = first_human;
++	if (local < 0 || slots[local].type != 1) return(Launch_Fail("LocalPlayer is not a human [PlayerN]", NULL));
++	if (network) {
++		if (slots[0].type != 1) return(Launch_Fail("[Player0] must be human in a network game (it is the host)", NULL));
++		if (humans < 2) return(Launch_Fail("a network game needs two humans", NULL));
++	} else if (humans != 1) {
++		return(Launch_Fail("a skirmish has exactly one human", NULL));
++	}
++	if (humans + ais < 2) return(Launch_Fail("the match needs at least two players", NULL));
++	int waypoints = RandomMapWaypointCount(scen);
++	if (waypoints < humans + ais) return(Launch_Fail("the map has too few start positions", map));
++
++	// The game mode (MPModesMD.ini index, 1-based in the file, 0-based in the game).
++	if (gmode - 1 >= 64) return(Launch_Fail("GameMode out of range", NULL));
++	Session.Options.MPModeIndex = gmode - 1;
++	Session.MPGameMode = MultiplayerGameMode::Get(Session.Options.MPModeIndex);
++	if (!Session.MPGameMode) return(Launch_Fail("there is no such GameMode in MPModesMD.ini", NULL));
++	WideWstring message;
++	if (!Session.MPGameMode->vt_entry_14(&message)) return(Launch_Fail("the game mode does not allow this setup", NULL));
++	Session.Options.ScenarioIndex = scen;
++	if (!Set_Scenario_Info_From_Index(scen)) return(Launch_Fail("the map cannot be read", map));
++
++	// The same seed everywhere; the random choices below draw from it in slot order.
++	::Seed = seed;
++	CustomSeed = seed;
++	Scen->RandomNumber = seed;
++
++	LaunchColors colors;
++	memset(&colors, 0, sizeof(colors));
++	for (int i3 = 0; i3 < 8; i3++) if (slots[i3].type && slots[i3].color >= 0) colors.used[slots[i3].color] = true;
++	for (int i4 = 0; i4 < 8; i4++) {
++		if (!slots[i4].type) continue;
++		if (slots[i4].country == -2) slots[i4].country = slots[i4].type == 1 ? Session.MPGameMode->RandomHumanCountryIndex() : Session.MPGameMode->RandomAICountryIndex();
++		if (slots[i4].color == -2) slots[i4].color = Launch_Random_Color(colors);
++	}
++
++	// Options, as the OK of the dialog (skirmish) or the host's options (network) leave them.
++	Session.Options.Credits = credits;
++	Session.Options.GameSpeed = speed;
++	Options.GameSpeed = speed;
++	Session.Options.UnitCount = units;
++	BuildLevel = tech;
++	Session.Options.Bases = true;
++	Session.Options.ShortGame = Launch_Yes(ra2_launch_get("Game", "ShortGame", NULL), false);
++	Session.Options.SWAllowed = Launch_Yes(ra2_launch_get("Game", "SuperWeapons", NULL), false);
++	Session.Options.Goodies = Launch_Yes(ra2_launch_get("Game", "Crates", NULL), false);
++	Session.Options.BuildOffAlly = Launch_Yes(ra2_launch_get("Game", "BuildOffAlly", NULL), false);
++	Session.Options.MCVRedeploy = Launch_Yes(ra2_launch_get("Game", "MCVRedeploy", NULL), false);
++	if (ra2_launch_get("Game", "AlliesAllowed", NULL)) Session.Options.AlliesAllowed = Launch_Yes(ra2_launch_get("Game", "AlliesAllowed", NULL), true);
++	Session.Options.FogOfWar = false;
++	Session.Options.BridgeDestruction = true;
++	Session.Options.HarvTruce = false;
++	Session.Options.CrapEngineers = false;
++	Session.Options.AIPlayers = ais;
++	Session.Skirmish.MPGameMode = Session.Options.MPModeIndex;
++	Session.Skirmish.ScenIndex = scen;
++	Session.Skirmish.GameSpeed = speed;
++	Session.Skirmish.Credits = credits;
++	Session.Skirmish.UnitCount = units;
++	Session.Skirmish.ShortGame = Session.Options.ShortGame;
++	Session.Skirmish.SuperWeaponsAllowed = Session.Options.SWAllowed;
++	Session.Skirmish.BuildOffAlly = Session.Options.BuildOffAlly;
++	Session.Skirmish.MCVRepacks = Session.Options.MCVRedeploy;
++	Session.Skirmish.CratesAppear = Session.Options.Goodies;
++
++	// The computer players: AI slot n+1 for the n-th computer place, in file order.
++	for (int i7 = 0; i7 < 8; i7++) {
++		Session.Options.AISlots.Difficulties[i7] = 2;
++		Session.Options.AISlots.Countries[i7] = -1;
++		Session.Options.AISlots.Colors[i7] = -1;
++		Session.Options.AISlots.Starts[i7] = -1;
++		Session.Options.AISlots.Allies[i7] = -1;
++	}
++	int ai_slot = 1;
++	for (int i5 = 0; i5 < 8; i5++) {
++		if (slots[i5].type != 2) continue;
++		Session.Options.AISlots.Difficulties[ai_slot] = slots[i5].difficulty;
++		Session.Options.AISlots.Countries[ai_slot] = slots[i5].country;
++		Session.Options.AISlots.Colors[ai_slot] = slots[i5].color;
++		Session.Options.AISlots.Starts[ai_slot] = slots[i5].start;
++		Session.Options.AISlots.Allies[ai_slot] = slots[i5].team;
++		if (!network) {
++			Session.Skirmish.SlotData[ai_slot][0] = slots[i5].difficulty == 0 ? 4 : slots[i5].difficulty == 1 ? 5 : 6;
++			Session.Skirmish.SlotData[ai_slot][1] = slots[i5].country;
++			Session.Skirmish.SlotData[ai_slot][2] = slots[i5].color;
++		}
++		ai_slot++;
++	}
++
++	// Humans: this machine first, the others in slot order (the lobby's own order), each with its fake address.
++	Session.Players.Clear();
++	int order[8], count = 0;
++	order[count++] = local;
++	for (int i6 = 0; i6 < 8; i6++) if (slots[i6].type == 1 && i6 != local) order[count++] = i6;
++	for (int k = 0; k < count; k++) {
++		LaunchSlot & s = slots[order[k]];
++		NodeNameType * who = new NodeNameType;
++		wcscpy(who->Name, Narrow_To_Wide(s.name));
++		who->Slot.Country = who->Slot.InitialCountry = s.country;
++		who->Slot.ColorIdx = who->Slot.InitialColor = s.color;
++		who->Slot.Start = who->Slot.InitialStart = s.start;
++		who->Slot.Team = who->Slot.InitialTeam = s.team;
++		who->Slot.SpectatorFlag = 0;
++		who->Slot.Time = -1;
++		if (network) {
++			unsigned int ip = rp_tunnel_fake_ipv4((unsigned short)s.tunnel);
++			NetNumType net = { 0, 0, 0, 0 };
++			NetNodeType node = { (unsigned char)(ip >> 24), (unsigned char)(ip >> 16), (unsigned char)(ip >> 8), (unsigned char)ip, 0, 0 };
++			who->Address.Set_Address(net, node, 0);
++		}
++		Session.Players.Add(who);
++	}
++	LaunchSlot & me = slots[local];
++	strncpy(Session.Handle, me.name, sizeof(Session.Handle) - 1);
++	Session.Handle[sizeof(Session.Handle) - 1] = 0;
++	Session.FUN_0069B760(me.country, true);
++	Session.Set_Color(me.color, true);
++	Session.Start = me.start;
++	Session.Team = me.team;
++	Session.NumPlayers = Session.Players.Count();
++
++	if (network) {
++		wcscpy(Session.MasterPlayerName, Narrow_To_Wide(slots[0].name));
++		Session.MasterPlayerID = -1;
++		for (int k2 = 0; k2 < count; k2++) if (order[k2] == 0) Session.HostAddress = Session.Players[k2]->Address;
++	}
++	launch_started = true;
++	return(true);
++}
++
++}
++
++// The tunnel from [Tunnel] (network only), before the game opens its socket.
++static bool Launch_Tunnel(void)
++{
++	if (!ra2_launch_has_section("Tunnel")) return(Launch_Fail("a network game needs a [Tunnel] section", NULL));
++	char const * addr = ra2_launch_get("Tunnel", "Address", "127.0.0.1");
++	int port, version, local;
++	if (!Launch_Int("Tunnel", "Port", 1, 65535, 0, &port) || port == 0) return(Launch_Fail("[Tunnel] Port is missing", NULL));
++	if (!Launch_Int("Tunnel", "Version", 2, 3, 2, &version)) return(false);
++	int local_player;
++	if (!Launch_Int("Game", "LocalPlayer", 0, 7, -1, &local_player)) return(false);
++	if (local_player < 0) {
++		for (int j = 0; j < 8; j++) {
++			char sec[16];
++			snprintf(sec, sizeof(sec), "Player%d", j);
++			if (!stricmp(ra2_launch_get(sec, "Type", ""), "human")) { local_player = j; break; }
++		}
++	}
++	char section[16];
++	snprintf(section, sizeof(section), "Player%d", local_player);
++	if (!Launch_Int(section, "TunnelId", 1, 65535, 0, &local) || local == 0) return(Launch_Fail("the local player needs a TunnelId", NULL));
++	if (!rp_tunnel_configure(addr, port, version, ra2_launch_get("Tunnel", "Token", ""), (unsigned short)local)) {
++		return(Launch_Fail("the tunnel could not be configured", addr));
++	}
++	for (int i = 0; i < 8; i++) {
++		snprintf(section, sizeof(section), "Player%d", i);
++		int id;
++		if (i != local_player && !stricmp(ra2_launch_get(section, "Type", ""), "human") && Launch_Int(section, "TunnelId", 1, 65535, 0, &id) && id) {
++			rp_tunnel_add_peer((unsigned short)id);
++		}
++	}
++	return(true);
++}
++
++// Select_Game: what Main_Menu would answer (11 skirmish, 3 LAN, 7 leave), 0 when not launched.
++int Yr_Launch_Selection(void)
++{
++	if (!ra2_launch_file()) return(0);
++	char const * mode = ra2_launch_get("Game", "Mode", "skirmish");
++	if (!stricmp(mode, "network")) return(3);
++	return(11);
++}
++
++// Select_Game: true when the process should leave (the match has been and gone).
++bool Yr_Launch_Finished(void)
++{
++	return(ra2_launch_file() && launch_started);
++}
++
++// Select_Game, in place of Skirmish_Mode_Dialog().
++bool Yr_Launch_Skirmish(void)
++{
++	return(Launch_Fill(false));
++}
++
++// Select_Game, in place of Net2Init_Network() && Net2Remote_Connect().
++bool Yr_Launch_Network(void)
++{
++	if (!Launch_Tunnel()) return(false);
++	if (!Net2Init_Network()) return(Launch_Fail("the network could not be started", NULL));
++	// The part of Net2Remote_Connect that is not the game list.
++	RulesID = RulesClass::Get_Rule_Unique_ID();
++	RulesClass::Load_Art_INI();
++	ArtID = RulesClass::Get_Art_Unique_ID();
++	AIID = RulesClass::Get_AI_Unique_ID();
++	Ipx.Set_Timing(TIMER_SECOND / 2, (unsigned int)-1, 10 * TIMER_SECOND);
++	Session.NetStealth = false;
++	Session.GameName[0] = 0;
++	if (!Launch_Fill(true)) return(false);
++	// The LAN host's start (Net2GameStarted ... PregameSetup ... MaxAhead).
++	Net2GameStarted = true;
++	PregameSetup();
++	Session.FrameSendRate = 5;
++	Session.LatencyFudge = 0;
++	Session.PrecalcMaxAhead = 0;
++	Session.PrecalcDesiredFrameRate = 0;
++	Session.MaxAhead = MAX(((((Ipx.Global_Response_Time() / 8) + (Session.FrameSendRate - 1)) / Session.FrameSendRate) * Session.FrameSendRate), NETWORK_MIN_MAX_AHEAD * Session.FrameSendRate);
++	Session.NetOpen = false;
++	return(true);
++}
++
++// Main_Game: --extract-maps. Writes every map the game lists as plain INI plus index.json; true when it did (the
++// process then ends without a window ever showing a menu).
++bool Yr_Launch_Extract(void)
++{
++	char const * dir = ra2_launch_extract_dir();
++	if (!dir) return(false);
++	char path[1024];
++	snprintf(path, sizeof(path), "%s/index.json", dir);
++	FILE * index = fopen(path, "wb");
++	if (!index) { fprintf(stderr, "extract-maps: cannot write %s\n", path); return(true); }
++	fputs("[\n", index);
++	int written = 0;
++	for (int i = 0; i < Session.Scenarios.Count(); i++) {
++		char const * name = Session.Scenarios[i]->Get_Filename();
++		int players = RandomMapWaypointCount(i);
++		CCFileClass in(name);
++		if (!in.Is_Available() || !in.Open(FileClass::READ)) continue;
++		int size = in.Size();
++		if (size <= 0 || size > 64 * 1024 * 1024) continue;
++		char * data = (char *)malloc(size);
++		if (!data) continue;
++		int got = in.Read(data, size);
++		in.Close();
++		if (got != size) { free(data); continue; }
++		snprintf(path, sizeof(path), "%s/%s", dir, name);
++		FILE * out = fopen(path, "wb");
++		if (!out) { free(data); continue; }
++		fwrite(data, 1, size, out);
++		fclose(out);
++		free(data);
++		char title[128] = "";
++		wchar_t const * d = Session.Scenarios[i]->Description();
++		int n = 0;
++		for (; d && d[n] && n < 100; n++) {
++			unsigned c = (unsigned)d[n];
++			title[n] = (c >= 32 && c < 127 && c != '"' && c != '\\') ? (char)c : '?';
++		}
++		title[n] = 0;
++		fprintf(index, "%s  {\"file\": \"%s\", \"name\": \"%s\", \"source\": \"game\", \"map\": \"%s\", \"players\": %d}\n", written ? "," : " ", name, title, name, players);
++		written++;
++	}
++	fputs("]\n", index);
++	fclose(index);
++	fprintf(stderr, "extract-maps: %d maps written to %s\n", written, dir);
++	return(true);
++}
