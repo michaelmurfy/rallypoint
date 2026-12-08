@@ -1,0 +1,430 @@
+diff --git a/platform/sdl/gfx_post.hpp b/platform/sdl/gfx_post.hpp
+new file mode 100644
+index 0000000..41a6282
+--- /dev/null
++++ b/platform/sdl/gfx_post.hpp
+@@ -0,0 +1,277 @@
++#pragma once
++// RA2_GFX: the launcher's picture settings (Settings > Graphics for Red Alert 2), presentation only. They
++// change how the finished picture reaches the window and nothing else: no simulation, save, command or
++// network code reads them. One variable carries all:
++//   RA2_GFX="Scale=sharp;Smooth=1;Bloom=1;Vignette=1;Grade=warm"
++// Keys are case-insensitive; unknown keys and bad values are ignored; absent or empty is the picture as
++// before. Scale picks the port's own scaling mode (auto keeps the Picture scaling enhancement); Sprites,
++// ZoomSmooth and ZoomRange belong to the old engine and are ignored here (the port has HD vehicles and
++// its own map zoom, 0.5x to 3x with the wheel or a pinch). Smooth, Bloom, Vignette and Grade are drawn
++// over the world view with SDL's renderer (GPU blends, small render targets, no shader).
++#include <SDL3/SDL.h>
++
++#include <algorithm>
++#include <cctype>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <vector>
++
++namespace ra2gfx {
++
++enum class Scale { Auto, Nearest, Integer, Bilinear, Sharp };
++enum class Grade { Standard, Warm, Cool, Vivid };
++
++struct Settings {
++    Scale scale = Scale::Auto;
++    int smooth = 0, bloom = 0, vignette = 0;   // 0 off, 1 subtle, 2 strong
++    Grade grade = Grade::Standard;
++    bool world_fx() const { return bloom > 0 || vignette > 0 || grade != Grade::Standard; }
++    bool any() const { return scale != Scale::Auto || smooth > 0 || world_fx(); }
++};
++
++inline std::string lower(std::string s)
++{
++    for (char &c : s) c = (char)std::tolower((unsigned char)c);
++    return s;
++}
++inline std::string trim(std::string s)
++{
++    while (!s.empty() && std::isspace((unsigned char)s.front())) s.erase(s.begin());
++    while (!s.empty() && std::isspace((unsigned char)s.back())) s.pop_back();
++    return s;
++}
++inline int level(const std::string &v)
++{
++    if (v == "off" || v == "0" || v == "no") return 0;
++    if (v == "low" || v == "subtle" || v == "1") return 1;
++    if (v == "high" || v == "strong" || v == "2") return 2;
++    return -1;
++}
++
++inline Settings parse(const char *text)
++{
++    Settings g;
++    if (!text) return g;
++    const std::string all = text;
++    for (size_t at = 0; at <= all.size();) {
++        size_t end = all.find(';', at);
++        if (end == std::string::npos) end = all.size();
++        const std::string item = all.substr(at, end - at);
++        at = end + 1;
++        const size_t eq = item.find('=');
++        if (eq == std::string::npos) continue;
++        const std::string k = lower(trim(item.substr(0, eq))), v = lower(trim(item.substr(eq + 1)));
++        int n;
++        if (k == "scale") {
++            if (v == "auto") g.scale = Scale::Auto;
++            else if (v == "nearest") g.scale = Scale::Nearest;
++            else if (v == "integer") g.scale = Scale::Integer;
++            else if (v == "bilinear") g.scale = Scale::Bilinear;
++            else if (v == "sharp") g.scale = Scale::Sharp;
++        } else if (k == "smooth") {
++            if ((n = level(v)) >= 0) g.smooth = n;
++        } else if (k == "bloom") {
++            if ((n = level(v)) >= 0) g.bloom = n;
++        } else if (k == "vignette") {
++            if ((n = level(v)) >= 0) g.vignette = n;
++        } else if (k == "grade") {
++            if (v == "standard" || v == "off") g.grade = Grade::Standard;
++            else if (v == "warm") g.grade = Grade::Warm;
++            else if (v == "cool") g.grade = Grade::Cool;
++            else if (v == "vivid") g.grade = Grade::Vivid;
++        }
++    }
++    return g;
++}
++
++inline const Settings &get()
++{
++    static const Settings g = [] {
++        Settings v = parse(getenv("RA2_GFX"));
++        if (v.any())
++            fprintf(stderr, "gfx: RA2_GFX scale %d, smooth %d, bloom %d, vignette %d, grade %d\n", (int)v.scale, v.smooth, v.bloom, v.vignette, (int)v.grade);
++        return v;
++    }();
++    return g;
++}
++
++// The scale mode a Scale value stands for; Auto: `fallback` (the enhancement's choice).
++inline SDL_ScaleMode scale_mode(SDL_ScaleMode fallback)
++{
++    switch (get().scale) {
++        case Scale::Nearest: case Scale::Integer: return SDL_SCALEMODE_NEAREST;
++        case Scale::Bilinear: return SDL_SCALEMODE_LINEAR;
++        case Scale::Sharp: return SDL_SCALEMODE_PIXELART;
++        default: return fallback;
++    }
++}
++
++// Vignette: alpha (0..255 of black) at (u, v) in 0..1: nothing inside an ellipse touching the middle of
++// each side, a smooth rise to `corner` in the corners.
++inline int vignette_alpha(double u, double v, int lvl)
++{
++    if (lvl <= 0) return 0;
++    const double dx = (u - 0.5) * 2.0, dy = (v - 0.5) * 2.0;
++    const double r = std::sqrt(dx * dx + dy * dy) / std::sqrt(2.0);
++    const double t = std::max(0.0, (r - 0.45) / 0.55);
++    return (int)std::lround(t * t * (3.0 - 2.0 * t) * (lvl == 1 ? 80.0 : 150.0));
++}
++
++struct Tint { Uint8 r, g, b, gain; };   // a multiplier (never above 255: a grade only takes light away); gain: additive copy of the picture
++inline Tint tint(Grade g)
++{
++    switch (g) {
++        case Grade::Warm: return {255, 244, 222, 0};
++        case Grade::Cool: return {226, 240, 255, 0};
++        case Grade::Vivid: return {255, 255, 255, 40};
++        default: return {255, 255, 255, 0};
++    }
++}
++
++// The effects over the world view. `dst` is where the view is in the renderer's pixels, `src` the part of
++// the game's texture it shows. Called after the picture is drawn; leaves the renderer's state as found.
++class Post {
++public:
++    ~Post() { release(); }
++    void release()
++    {
++        kill_targets();
++        kill(vig_);
++        vw_ = vh_ = vig_level_ = 0;
++    }
++    void draw(SDL_Renderer *r, SDL_Texture *world, const SDL_FRect &src, const SDL_FRect &dst, const Settings &g)
++    {
++        if (dst.w < 1 || dst.h < 1) return;
++        SDL_BlendMode old_draw = SDL_BLENDMODE_NONE;
++        SDL_GetRenderDrawBlendMode(r, &old_draw);
++        const Tint t = tint(g.grade);
++        if (t.r != 255 || t.g != 255 || t.b != 255) {
++            SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_MUL);
++            SDL_SetRenderDrawColor(r, t.r, t.g, t.b, 255);
++            SDL_RenderFillRect(r, &dst);
++        }
++        SDL_BlendMode old_blend = SDL_BLENDMODE_NONE;
++        SDL_ScaleMode old_scale = SDL_SCALEMODE_LINEAR;
++        Uint8 old_alpha = 255;
++        SDL_GetTextureBlendMode(world, &old_blend);
++        SDL_GetTextureScaleMode(world, &old_scale);
++        SDL_GetTextureAlphaMod(world, &old_alpha);
++        if (t.gain) {   // Vivid: the picture added onto itself, brights clip towards white
++            SDL_SetTextureScaleMode(world, SDL_SCALEMODE_LINEAR);
++            SDL_SetTextureBlendMode(world, SDL_BLENDMODE_ADD);
++            SDL_SetTextureAlphaMod(world, t.gain);
++            SDL_RenderTexture(r, world, &src, &dst);
++        }
++        if (g.bloom > 0) bloom(r, world, src, dst, g.bloom);
++        SDL_SetTextureAlphaMod(world, old_alpha);
++        SDL_SetTextureBlendMode(world, old_blend);
++        SDL_SetTextureScaleMode(world, old_scale);
++        vignette(r, dst, g.vignette);
++        SDL_SetRenderDrawBlendMode(r, old_draw);
++    }
++
++private:
++    SDL_Texture *half_ = nullptr, *quarter_ = nullptr, *bright_ = nullptr, *eighth_ = nullptr, *tmp_ = nullptr, *vig_ = nullptr;
++    int vw_ = 0, vh_ = 0, vig_level_ = 0;
++    void kill_targets()
++    {
++        kill(half_);
++        kill(quarter_);
++        kill(bright_);
++        kill(eighth_);
++        kill(tmp_);
++    }
++    static void kill(SDL_Texture *&t)
++    {
++        if (t) SDL_DestroyTexture(t);
++        t = nullptr;
++    }
++    static SDL_Texture *target(SDL_Renderer *r, int w, int h)
++    {
++        SDL_Texture *t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, std::max(1, w), std::max(1, h));
++        if (t) {
++            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
++            SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
++        }
++        return t;
++    }
++    // Targets sized from the source part, not the window: the bloom is a blur, so a quarter of the game's
++    // own pixels is plenty and costs the same at any window size.
++    bool ensure(SDL_Renderer *r, int vw, int vh)
++    {
++        if (half_ && vw_ == vw && vh_ == vh) return true;
++        kill_targets();
++        vw_ = vw;
++        vh_ = vh;
++        half_ = target(r, (vw + 1) / 2, (vh + 1) / 2);
++        quarter_ = target(r, (vw + 3) / 4, (vh + 3) / 4);
++        bright_ = target(r, (vw + 3) / 4, (vh + 3) / 4);
++        eighth_ = target(r, (vw + 7) / 8, (vh + 7) / 8);
++        tmp_ = target(r, (vw + 3) / 4, (vh + 3) / 4);
++        if (half_ && quarter_ && bright_ && eighth_ && tmp_) return true;
++        kill_targets();
++        return false;
++    }
++    // world -> 1/2 -> 1/4 (linear: a box average each), squared 3 or 4 times with a multiply blend (only
++    // near-white survives), -> 1/8 (more blur), added back over the view.
++    void bloom(SDL_Renderer *r, SDL_Texture *world, const SDL_FRect &src, const SDL_FRect &dst, int lvl)
++    {
++        const Uint8 alpha = lvl >= 2 ? 150 : 120;
++        const int squares = lvl >= 2 ? 3 : 4;
++        if (!ensure(r, std::max(1, (int)src.w), std::max(1, (int)src.h))) return;
++        SDL_Texture *prev = SDL_GetRenderTarget(r);
++        SDL_SetTextureScaleMode(world, SDL_SCALEMODE_LINEAR);
++        SDL_SetTextureBlendMode(world, SDL_BLENDMODE_NONE);
++        SDL_SetTextureAlphaMod(world, 255);
++        SDL_SetRenderTarget(r, half_);
++        SDL_RenderTexture(r, world, &src, nullptr);
++        SDL_SetRenderTarget(r, quarter_);
++        SDL_RenderTexture(r, half_, nullptr, nullptr);
++        SDL_SetRenderTarget(r, bright_);
++        SDL_RenderTexture(r, quarter_, nullptr, nullptr);
++        for (int i = 0; i < squares; ++i) {   // a multiply blend cannot read its own target: copy, then multiply by the copy
++            SDL_SetRenderTarget(r, tmp_);
++            SDL_SetTextureBlendMode(bright_, SDL_BLENDMODE_NONE);
++            SDL_RenderTexture(r, bright_, nullptr, nullptr);
++            SDL_SetRenderTarget(r, bright_);
++            SDL_SetTextureBlendMode(tmp_, SDL_BLENDMODE_MUL);
++            SDL_RenderTexture(r, tmp_, nullptr, nullptr);
++            SDL_SetTextureBlendMode(tmp_, SDL_BLENDMODE_NONE);
++        }
++        SDL_SetRenderTarget(r, eighth_);
++        SDL_RenderTexture(r, bright_, nullptr, nullptr);
++        SDL_SetRenderTarget(r, prev);
++        SDL_SetTextureBlendMode(eighth_, SDL_BLENDMODE_ADD);
++        SDL_SetTextureAlphaMod(eighth_, alpha);
++        SDL_RenderTexture(r, eighth_, nullptr, &dst);
++        SDL_SetTextureBlendMode(bright_, SDL_BLENDMODE_ADD);
++        SDL_SetTextureAlphaMod(bright_, (Uint8)(alpha / 2));
++        SDL_RenderTexture(r, bright_, nullptr, &dst);
++        SDL_SetTextureAlphaMod(eighth_, 255);
++        SDL_SetTextureAlphaMod(bright_, 255);
++        SDL_SetTextureBlendMode(eighth_, SDL_BLENDMODE_NONE);
++        SDL_SetTextureBlendMode(bright_, SDL_BLENDMODE_NONE);
++    }
++    void vignette(SDL_Renderer *r, const SDL_FRect &dst, int lvl)
++    {
++        if (lvl <= 0) return;
++        if (!vig_ || vig_level_ != lvl) {
++            kill(vig_);
++            constexpr int W = 128, H = 72;
++            std::vector<Uint32> px((size_t)W * H);
++            for (int y = 0; y < H; ++y)
++                for (int x = 0; x < W; ++x) px[(size_t)y * W + x] = (Uint32)vignette_alpha((x + 0.5) / W, (y + 0.5) / H, lvl) << 24;
++            vig_ = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, W, H);
++            if (!vig_) return;
++            SDL_UpdateTexture(vig_, nullptr, px.data(), W * 4);
++            SDL_SetTextureBlendMode(vig_, SDL_BLENDMODE_BLEND);
++            SDL_SetTextureScaleMode(vig_, SDL_SCALEMODE_LINEAR);
++            vig_level_ = lvl;
++        }
++        SDL_RenderTexture(r, vig_, nullptr, &dst);
++    }
++};
++
++}  // namespace ra2gfx
+diff --git a/platform/sdl/host.cpp b/platform/sdl/host.cpp
+index c7f5007..2676118 100644
+--- a/platform/sdl/host.cpp
++++ b/platform/sdl/host.cpp
+@@ -17,6 +17,7 @@
+ #include "ra2port/win32_port.hpp"
+ #include "host_os.hpp"
+ #include "touch.hpp"
++#include "gfx_post.hpp"
+ 
+ namespace ra2port { void set_key_state(int vk, bool down); }
+ void ra2_enhancements_start();   // platform/sdl/enhancements.cpp
+@@ -86,7 +87,8 @@ int tex_w = 0, tex_h = 0;
+ // Enhancements (platform/sdl/enhancements.cpp; native additions, off by default): how the
+ // game picture is scaled to the window (the original look: SDL_SCALEMODE_PIXELART, sharp
+ // pixels at any scale) and whether presents wait for the display (off: the game paces itself).
+-SDL_ScaleMode picture_scale_mode = SDL_SCALEMODE_PIXELART;
++SDL_ScaleMode picture_scale_mode = ra2gfx::scale_mode(SDL_SCALEMODE_PIXELART);   // RA2_GFX Scale wins over the enhancement
++ra2gfx::Post gfx_post;
+ bool picture_vsync = false;
+ 
+ // Mac app options (main.cpp, ra2_sdl_host_options): start in fullscreen; ask
+@@ -618,6 +620,11 @@ void update_layout()
+         fit_h = 600;
+     }
+     double scale = SDL_min(usable.w / fit_w, usable.h / fit_h);
++    if (ra2gfx::get().scale == ra2gfx::Scale::Integer && window) {   // RA2_GFX Scale=integer: whole device pixels per game pixel
++        double d = SDL_GetWindowPixelDensity(window);
++        if (d <= 0) d = 1;
++        if (scale * d >= 1) scale = floor(scale * d) / d;
++    }
+     split_scale = scale;
+     regions.clear();
+     int bw = 0, bh = 0;
+@@ -2136,6 +2143,55 @@ void present_now(const void *pixels, int width, int height, int pitch)
+         drawable_waiting = false;
+     }
+     float density = pixel_density();
++    // RA2_GFX (gfx_post.hpp): Smooth over the whole picture, grade, bloom and vignette over the world view in
++    // play (not the menus, movies or the sidebar). Picture only; nothing here reads or changes the game.
++    static bool gfx_compare_plain = false;   // RA2_NATIVE_GFX_COMPARE=1: the dump also writes the picture without RA2_GFX's effects
++    auto gfx_effects = [&](float dens) {
++        const ra2gfx::Settings &g = ra2gfx::get();
++        if (gfx_compare_plain) return;
++        if (!texture || (!g.smooth && !g.world_fx())) return;
++        int box_w = 0, box_h = 0;
++        if (dialog_box_shown(&box_w, &box_h)) return;
++        if (g.smooth) {   // a linear copy blended over the picture: 1/3 or 2/3 soft
++            SDL_BlendMode b = SDL_BLENDMODE_NONE;
++            SDL_ScaleMode sm = picture_scale_mode;
++            Uint8 a = 255;
++            SDL_GetTextureBlendMode(texture, &b);
++            SDL_GetTextureAlphaMod(texture, &a);
++            SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
++            SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
++            SDL_SetTextureAlphaMod(texture, g.smooth == 1 ? 85 : 170);
++            if (!regions.empty()) {
++                for (const Region &r : regions) {
++                    SDL_FRect src = {(float)r.sx, (float)r.sy, (float)r.sw, (float)r.sh};
++                    SDL_FRect to = {(float)(r.dx * dens), (float)(r.dy * dens), (float)(r.dw * dens), (float)(r.dh * dens)};
++                    SDL_RenderTexture(renderer, texture, &src, &to);
++                }
++            } else {
++                SDL_FRect to = {(float)(picture.x * dens), (float)(picture.y * dens), (float)(picture.w * dens), (float)(picture.h * dens)};
++                SDL_RenderTexture(renderer, texture, nullptr, &to);
++            }
++            SDL_SetTextureAlphaMod(texture, a);
++            SDL_SetTextureBlendMode(texture, b);
++            SDL_SetTextureScaleMode(texture, sm);
++        }
++        if (!g.world_fx() || ra2port_menu_shown() || ra2port::movie_playing() || !ra2_enh_game_in_play()) return;
++        SDL_FRect src, to;
++        if (zoom_on && !regions.empty()) {   // the map view is the first region
++            const Region &r = regions.front();
++            src = {(float)r.sx, (float)r.sy, (float)r.sw, (float)r.sh};
++            to = {(float)(r.dx * dens), (float)(r.dy * dens), (float)(r.dw * dens), (float)(r.dh * dens)};
++        } else {
++            int full[4];
++            if (!ra2_enh_tactical_rect(full)) return;
++            float x0, y0, x1, y1;
++            game_to_window((float)full[0], (float)full[1], &x0, &y0);
++            game_to_window((float)(full[0] + full[2]), (float)(full[1] + full[3]), &x1, &y1);
++            src = {(float)full[0], (float)full[1], (float)full[2], (float)full[3]};
++            to = {x0 * dens, y0 * dens, (x1 - x0) * dens, (y1 - y0) * dens};
++        }
++        gfx_post.draw(renderer, texture, src, to, g);
++    };
+     // The picture (with_hd: and the HD vehicles' overlay; RA2_NATIVE_HD_COMPARE dumps it both ways).
+     auto draw_picture = [&](bool with_hd) {
+         bool hd_was = hd_shown;
+@@ -2163,6 +2219,20 @@ void present_now(const void *pixels, int width, int height, int pitch)
+             SDL_RenderTexture(renderer, texture, nullptr, &dst);
+             if (hd_shown && hd_texture) SDL_RenderTexture(renderer, hd_texture, nullptr, &dst);
+         }
++        if (with_hd) {
++            Uint64 t0 = SDL_GetPerformanceCounter();
++            gfx_effects(density);
++            if (ra2gfx::get().any()) {   // cost of the effects' draw calls (CPU side; the GPU's share shows in the present)
++                static double sum = 0;
++                static int n = 0;
++                sum += (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
++                if (++n == 300) {
++                    fprintf(stderr, "gfx: effects %.3f ms a picture over %d pictures\n", sum / n, n);
++                    sum = 0;
++                    n = 0;
++                }
++            }
++        }
+         draw_overlay(density);
+         hd_shown = hd_was;
+     };
+@@ -2196,6 +2266,18 @@ void present_now(const void *pixels, int width, int height, int pitch)
+             SDL_DestroySurface(shot);
+             // RA2_NATIVE_HD_COMPARE=1 (HD vehicles, lane C16): the same picture without the 2x overlay
+             // beside it, <file>.<n>.1x.bmp, for before/after comparisons of one frame.
++            static const bool gfx_compare = getenv("RA2_NATIVE_GFX_COMPARE") != nullptr;
++            if (gfx_compare && ra2gfx::get().any()) {
++                gfx_compare_plain = true;
++                draw_picture(true);
++                if (SDL_Surface *plain = SDL_RenderReadPixels(renderer, nullptr)) {
++                    snprintf(name, sizeof name, "%s.%d.plain.bmp", window_dump, window_dump_count - 1);
++                    SDL_SaveBMP(plain, name);
++                    SDL_DestroySurface(plain);
++                }
++                gfx_compare_plain = false;
++                draw_picture(true);
++            }
+             static const bool hd_compare = getenv("RA2_NATIVE_HD_COMPARE") != nullptr;
+             if (hd_compare && hd_shown) {
+                 draw_picture(false);
+@@ -2971,7 +3053,7 @@ void audio_interruption(bool on)
+ // Picture scaling: 0 sharp (SDL_SCALEMODE_PIXELART, the original look), 1 nearest, 2 smooth.
+ void ra2_host_set_picture_scaling(int mode)
+ {
+-    picture_scale_mode = mode == 1 ? SDL_SCALEMODE_NEAREST : mode == 2 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_PIXELART;
++    picture_scale_mode = ra2gfx::scale_mode(mode == 1 ? SDL_SCALEMODE_NEAREST : mode == 2 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_PIXELART);
+     if (texture) SDL_SetTextureScaleMode(texture, picture_scale_mode);
+     redraw();
+ }
+@@ -3055,6 +3137,7 @@ void ra2_sdl_host_release()
+     if (audio_stream) SDL_DestroyAudioStream(audio_stream);
+     audio_stream = nullptr;
+     if (window) SDL_StopTextInput(window);
++    gfx_post.release();
+     if (renderer) SDL_DestroyRenderer(renderer);   // its textures with it
+     renderer = nullptr;
+     texture = nullptr;
