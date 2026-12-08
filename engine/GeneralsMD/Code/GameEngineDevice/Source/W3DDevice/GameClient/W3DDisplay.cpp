@@ -35,6 +35,8 @@ static void drawFramerateBar();
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <numeric>
+#include "WW3D2/gfx_vulkan.h"
+#include "Common/OptionPreferences.h"
 #include <stdlib.h>
 #include <windows.h>
 #include <io.h>
@@ -834,6 +836,46 @@ void W3DDisplay::init()
 		{
 			SortingRendererClass::SetMinVertexBufferSize(1);
 		}
+		{
+			// graphics settings of the native Vulkan renderer (Options.ini), applied before the renderer starts
+			OptionPreferences prefs;
+			// the launcher's choices (GEN_GFX) win over Options.ini
+			AsciiString v;
+			auto flag = [&](const char* key, bool def) { return prefs.getGraphicsSetting(key, v) ? stricmp(v.str(), "no") != 0 : def; };
+			auto number = [&](const char* key, float def) { return prefs.getGraphicsSetting(key, v) ? (float)atof(v.str()) : def; };
+			VkGfx_Settings gs;
+			gs.classic = prefs.getGraphicsSetting("GraphicsMode", v) && stricmp(v.str(), "classic") == 0;
+			gs.postProcessing = flag("PostProcessing", true);
+			gs.bloom = flag("Bloom", true);
+			gs.ambientOcclusion = flag("AmbientOcclusion", true);
+			gs.fxaa = flag("AntiAliasingFXAA", true);
+			gs.softShadows = flag("SoftShadows", true);
+			gs.sunAzimuth = number("SunAzimuth", -1.0f);
+			gs.sunElevation = number("SunElevation", -1.0f);
+			gs.clouds = flag("Clouds", false);
+			gs.cloudShadows = flag("CloudShadows", true);
+			gs.cloudBase = number("CloudBase", gs.cloudBase);
+			gs.cloudThickness = number("CloudThickness", gs.cloudThickness);
+			gs.cloudCoverage = number("CloudCoverage", gs.cloudCoverage);
+			gs.cloudDensity = number("CloudDensity", gs.cloudDensity);
+			gs.cloudSpeed = number("CloudSpeed", gs.cloudSpeed);
+			gs.cloudShadowStrength = number("CloudShadowStrength", gs.cloudShadowStrength);
+			gs.dynamicLights = flag("DynamicLights", true);
+			if (prefs.getGraphicsSetting("ShadowQuality", v)) gs.shadowQuality = stricmp(v.str(), "low") == 0 ? 0 : (stricmp(v.str(), "medium") == 0 ? 1 : 2);
+			if (prefs.getGraphicsSetting("AmbientOcclusionQuality", v)) gs.aoHalfResolution = stricmp(v.str(), "full") != 0;
+			gs.dynamicLightStrength = number("DynamicLightStrength", gs.dynamicLightStrength);
+			gs.anisotropy = (int)number("AnisotropicFiltering", (float)gs.anisotropy);
+			gs.pixelLighting = flag("PixelLighting", true);
+			gs.specularStrength = number("SpecularStrength", gs.specularStrength);
+			// Rallypoint (beta): glow strength, colour look, sharpening, vignette and the particle settings
+			if (prefs.getGraphicsSetting("BloomStrength", v)) gs.bloomStrength = stricmp(v.str(), "subtle") == 0 ? 0.6f : (stricmp(v.str(), "strong") == 0 ? 1.7f : 1.0f);
+			if (prefs.getGraphicsSetting("ColorLook", v)) gs.colorLook = stricmp(v.str(), "vivid") == 0 ? 1 : (stricmp(v.str(), "cinematic") == 0 ? 2 : 0);
+			if (prefs.getGraphicsSetting("Sharpen", v)) gs.sharpen = stricmp(v.str(), "low") == 0 ? 0.4f : (stricmp(v.str(), "high") == 0 ? 0.8f : 0.0f);
+			gs.vignette = flag("Vignette", false) ? 1.0f : 0.0f;
+			gs.softParticles = flag("SoftParticles", true);
+			gs.smokeShading = flag("SmokeShading", true);
+			VkGfx_Configure(gs);
+		}
 		if (WW3D::Init( ApplicationHWnd ) != WW3D_ERROR_OK)
 			throw ERROR_INVALID_D3D;	//failed to initialize.  User probably doesn't have DX 8.1
 
@@ -841,7 +883,7 @@ void W3DDisplay::init()
 		WW3D::Set_Collision_Box_Display_Mask(0x00);	///<set to 0xff to make collision boxes visible
 		WW3D::Enable_Static_Sort_Lists(true);
 		WW3D::Set_Thumbnail_Enabled(false);
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 		// Metal's rasterizer (like D3D10+) samples texel centers at pixel
 		// centers for screen-space quads, so the legacy D3D8 -0.5px half-texel
 		// compensation must NOT be applied here. With it on, every 2D UI draw
@@ -871,6 +913,18 @@ void W3DDisplay::init()
 			{
 			case 0:
 			{
+				// Linux has no display-mode switch. Fullscreen means the window covers the
+				// XFCE screen, so the picture has to be that size or it sits in the corner.
+#if defined(__linux__)
+				if (!TheGlobalData->m_windowed) {
+					int sw = ::GetSystemMetrics(SM_CXSCREEN);
+					int sh = ::GetSystemMetrics(SM_CYSCREEN);
+					if (sw >= 640 && sh >= 480) {
+						TheWritableGlobalData->m_xResolution = sw;
+						TheWritableGlobalData->m_yResolution = sh;
+					}
+				}
+#endif
 				// set our default width and height and bit depth
 				setWidth( TheGlobalData->m_xResolution );
 				setHeight( TheGlobalData->m_yResolution );
@@ -1067,11 +1121,22 @@ void W3DDisplay::updateAverageFPS()
 		historyOffset = 0;
 
 	m_currentFPS = 1.0f/elapsedSeconds;
-	fpsHistory[historyOffset++] = m_currentFPS;
+	fpsHistory[historyOffset++] = elapsedSeconds;
 
 	// determine average frame rate over our past history.
-	const Real sum = std::accumulate(fpsHistory, fpsHistory + FPS_HISTORY_SIZE, 0.0f);
-	m_averageFPS = sum / FPS_HISTORY_SIZE;
+	// Rallypoint: frames over time, not the mean of the single rates. A slow loop followed by a fast one (55 ms, 15 ms) is
+	// 28 loops a second, and the mean of 18 and 66 said 42: this is the number a network game reports to the other players.
+	Real sum = 0.0f;
+	Int samples = 0;
+	for (Int i = 0; i < FPS_HISTORY_SIZE; ++i)
+	{
+		if (fpsHistory[i] > 0.0f)
+		{
+			sum += fpsHistory[i];
+			++samples;
+		}
+	}
+	m_averageFPS = sum > 0.0f ? samples / sum : 0.0f;
 
 	lastUpdateTime64 = time64;
 }
@@ -1815,6 +1880,34 @@ void W3DDisplay::step()
 /** Draw the entire W3D Display */
 //=============================================================================
 //DECLARE_PERF_TIMER(W3DDisplay_draw)
+// Timed screenshots for comparing renderers: GENERALS_SHOTS="2,4,6" (seconds of game time, 30 logic frames each), GENERALS_SHOTDIR, GENERALS_SHOTTAG
+static Bool timedScreenshotDue( char *path, size_t size )
+{
+	static std::vector<UnsignedInt> frames;
+	static size_t next = 0;
+	static Bool parsed = FALSE;
+	if (!parsed)
+	{
+		parsed = TRUE;
+		if (const char *e = getenv( "GENERALS_SHOTS" ))
+		{
+			for (const char *p = e; *p; )
+			{
+				frames.push_back( (UnsignedInt)(atof( p ) * 30.0 + 0.5) );
+				const char *c = strchr( p, ',' );
+				if (!c) break;
+				p = c + 1;
+			}
+		}
+	}
+	if (next >= frames.size() || !TheGameLogic || TheGameLogic->getFrame() < frames[next])
+		return FALSE;
+	const char *dir = getenv( "GENERALS_SHOTDIR" ), *tag = getenv( "GENERALS_SHOTTAG" );
+	snprintf( path, size, "%s/%s_%04u.bmp", dir ? dir : ".", tag ? tag : "shot", (unsigned)frames[next] );
+	++next;
+	return TRUE;
+}
+
 void W3DDisplay::draw()
 {
 	//USE_PERF_TIMER(W3DDisplay_draw)
@@ -2063,7 +2156,7 @@ AGAIN:
                                            //-LORENZEN
 
 
-			if (TheWaterRenderObj && TheGlobalData->m_waterType == 2)
+			if (TheWaterRenderObj && (TheGlobalData->m_waterType == 2 || TheWaterRenderObj->wantsMirrorUpdate()))
 				TheWaterRenderObj->updateRenderTargetTextures(primaryW3DView->get3DCamera());	//do a render into each texture
 
 			//Can't render into textures while rendering to screen so these textures need to be updated
@@ -2084,8 +2177,22 @@ AGAIN:
 		#else
 	    if ( (TheGameLogic->getFrame() % 30 == 1) || ( ! (!TheGameLogic->isGamePaused() && TheGlobalData->m_TiVOFastMode && TheGameLogic->isInReplayGame())) )
     #endif
+		// Rallypoint: the simulation is late and catching up: this loop has no picture (GameEngine.cpp, planNextFrame).
+		if (!TheFramePacer->isPictureSkipped())
 		{
 			//USE_PERF_TIMER(BigAssRenderLoop)
+			// Rallypoint: GEN_TEST_PICTURE_MS=N (development) makes every picture N ms slower, to try the catching up of
+			// GameEngine.cpp planNextFrame() on a fast machine.
+			{
+				static Int testPictureMs = -1;
+				if (testPictureMs < 0)
+				{
+					const char *e = ::getenv("GEN_TEST_PICTURE_MS");
+					testPictureMs = (e && e[0]) ? atoi(e) : 0;
+				}
+				if (testPictureMs > 0 && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame())
+					Sleep(testPictureMs);
+			}
 			static Bool couldRender = true;
 			if ((TheGlobalData->m_breakTheMovie == FALSE) && (TheGlobalData->m_disableRender == false) && WW3D::Begin_Render( true, true, Vector3( 0.0f, 0.0f, 0.0f ), TheWaterTransparency->m_minWaterOpacity ) == WW3D_ERROR_OK)
 			{
@@ -2103,7 +2210,24 @@ AGAIN:
 				if (numRenderTargetPolygons || numRenderTargetVertices)
 					Debug_Statistics::Record_DX8_Polys_And_Vertices(numRenderTargetPolygons,numRenderTargetVertices,ShaderClass::_PresetOpaqueShader);
 
-				// draw all views of the world
+				if (TheGameLogic)
+					VkGfx_SetGameTime( (Real)TheGameLogic->getFrame() / 30.0f );
+				char shotPath[MAX_PATH];
+				const Bool takeShot = timedScreenshotDue( shotPath, sizeof(shotPath) );
+				if (takeShot && VkGfx_NativeActive())
+					VkGfx_RequestScreenshot( shotPath );
+
+				// draw all views of the world (post processed by the native Vulkan backend, if it is in use)
+				{
+					const Coord3D &sunLight = TheGlobalData->m_terrainLightPos[0];
+					{
+						const GlobalData::TerrainLighting &light = TheGlobalData->m_terrainObjectsLighting[TheGlobalData->m_timeOfDay][0];
+						const float ambient[3] = { light.ambient.red, light.ambient.green, light.ambient.blue };
+						const float diffuse[3] = { light.diffuse.red, light.diffuse.green, light.diffuse.blue };
+						VkGfx_SetSceneLighting(ambient, diffuse);
+					}
+					VkGfx_BeginScene3D(-sunLight.x, -sunLight.y, -sunLight.z);
+				}
 #if defined(__APPLE__)
 				// macOS port bisect (persistent player-color rect):
 				//   GEN_NO_VIEWS=1       skip drawViews() entirely (3D scene + per-drawable
@@ -2122,6 +2246,7 @@ AGAIN:
 				if (!s_skipViews)
 #endif
 				drawViews();
+				VkGfx_EndScene3D();
 
 				// draw the user interface
 #if defined(__APPLE__)
@@ -2188,6 +2313,9 @@ AGAIN:
 					// draw the current debug display
 					drawCurrentDebugDisplay();
 				}
+
+				if (takeShot && !VkGfx_NativeActive())
+					takeScreenShot();		// classic renderer: the game's own screenshot (user data folder, Screenshots)
 
 #if defined(RTS_DEBUG)
 				if (TheGlobalData->m_benchmarkTimer > 0)

@@ -1,1 +1,1 @@
-Release builds copy the Red Alert 2 engine (ra2engine[.exe], ra2game.exe and SDL2.dll on Windows) into this folder before bundling. See ra2/README.md.
+Release builds copy the native Yuri's Revenge engine (yr-native, YRNative.exe or RA2.app) into this folder before bundling. See ra2/README.md.

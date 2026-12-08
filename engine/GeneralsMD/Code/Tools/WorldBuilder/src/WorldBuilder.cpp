@@ -321,7 +321,12 @@ BOOL CWorldBuilderApp::InitInstance()
 	if (char *pEnd = strrchr(buf, '\\')) {
 		*pEnd = 0;
 	}
-	::SetCurrentDirectory(buf);
+	// Rallypoint keeps the editor outside the game folder; GEN_ZH_PATH names the folder with the game's .big files.
+	{
+		const char* gameDir = ::getenv("GEN_ZH_PATH");
+		if (!(gameDir && gameDir[0] && ::SetCurrentDirectory(gameDir)))
+			::SetCurrentDirectory(buf);
+	}
 
 	TheFileSystem = new FileSystem;
 
@@ -341,6 +346,18 @@ BOOL CWorldBuilderApp::InitInstance()
 #if defined(RTS_DEBUG)
 	ini.loadFileDirectory( "Data\\INI\\GameDataDebug", INI_LOAD_MULTIFILE, nullptr );
 #endif
+
+	// The selected mod, as the game loads it (GameEngine.cpp): GEN_MOD_DIR is a folder of .big/.gib archives, GEN_MOD one archive.
+	// Mod files win over the game's, so the editor shows the mod's objects, terrain, water and scripts.
+	if (const char* modBig = ::getenv("GEN_MOD"); modBig && modBig[0])
+		TheWritableGlobalData->m_modBIG = modBig;
+	if (const char* modDir = ::getenv("GEN_MOD_DIR"); modDir && modDir[0]) {
+		AsciiString dir = modDir;
+		if (!dir.endsWith("/") && !dir.endsWith("\\"))
+			dir.concat('\\');
+		TheWritableGlobalData->m_modDir = dir;
+	}
+	TheArchiveFileSystem->loadMods();
 
 #ifdef DEBUG_CRASHING
 	TheWritableGlobalData->m_debugIgnoreAsserts = false;

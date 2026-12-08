@@ -22,7 +22,7 @@
 
 // macOS-only device. Compiles to nothing elsewhere so it can be listed
 // unconditionally in CMake without breaking the Windows/MSVC build.
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 
 #include <windows.h>   // osdep_compat shim (timeGetTime, types)
 

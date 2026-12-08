@@ -36,6 +36,7 @@
 
 
 #include "wwmath.h"
+#include "detmath.h"
 #include "wwhack.h"
 #include "lookuptable.h"
 #include <stdlib.h>
@@ -55,13 +56,13 @@ void		WWMath::Init()
 	int a=0;
 	for (;a<ARC_TABLE_SIZE;++a) {
 		float cv=float(a-ARC_TABLE_SIZE/2)*(1.0f/(ARC_TABLE_SIZE/2));
-		_FastAcosTable[a]=acos(cv);
-		_FastAsinTable[a]=asin(cv);
+		_FastAcosTable[a]=DetMath::acos(cv);
+		_FastAsinTable[a]=DetMath::asin(cv);
 	}
 
 	for (a=0;a<SIN_TABLE_SIZE;++a) {
 		float cv= (float)a * 2.0f * WWMATH_PI / SIN_TABLE_SIZE; //float(a-SIN_TABLE_SIZE/2)*(1.0f/(SIN_TABLE_SIZE/2));
-		_FastSinTable[a]=sin(cv);
+		_FastSinTable[a]=DetMath::sin(cv);
 
 		if (a>0) {
 			_FastInvSinTable[a]=1.0f/_FastSinTable[a];

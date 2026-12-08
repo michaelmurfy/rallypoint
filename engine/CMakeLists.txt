@@ -52,20 +52,24 @@ endif()
 if(APPLE)
     include(cmake/apple.cmake)
 endif()
+if(UNIX AND NOT APPLE)
+    include(cmake/linux.cmake)
+endif()
 
 # Find/Add build dependencies and stubs shared by all projects.
 #
 # Miles (audio) and Bink (video) are Windows-only proprietary middleware; they
-# are only fetched on the legacy 32-bit Windows path. The DX8 stub headers are
+# are only fetched on the 32-bit Windows path; 64-bit Windows builds a miniaudio based
+# Miles replacement and a Bink stub (movies go through FFmpeg). The DX8 stub headers are
 # needed everywhere they are referenced, but the runtime DX8 path is also gated
 # to 32-bit Windows. macOS and 64-bit builds substitute their own backends
 # (OpenAL Soft for audio, FFmpeg for video, d3d8to9 -> dxvk-native -> MoltenVK
 # for graphics).
-if((WIN32 OR "${CMAKE_SYSTEM}" MATCHES "Windows") AND ${CMAKE_SIZEOF_VOID_P} EQUAL 4)
+if(WIN32 OR "${CMAKE_SYSTEM}" MATCHES "Windows")
     include(cmake/miles.cmake)
     include(cmake/bink.cmake)
     include(cmake/dx8.cmake)
-elseif(APPLE)
+elseif(APPLE OR (UNIX AND NOT APPLE))
     # macOS MVP: the engine still references the Miles/Bink/DX8 API surface
     # unconditionally (milesstub / binkstub / d3d8lib are linked by the Core
     # public interface targets). Fetch the stub SDKs so the engine compiles and

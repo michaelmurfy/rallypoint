@@ -54,6 +54,10 @@
 #include "Common/version.h"
 
 #include "GameLogic/AI.h"
+#include "GameLogic/TerrainLogic.h"
+#include "Lib/trig.h"
+#include "GameLogic/FPUControl.h"
+#include "detmath.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Module/BodyModule.h"
 
@@ -61,6 +65,7 @@
 #include "GameClient/TerrainVisual.h"
 
 #include "GameNetwork/FirewallHelper.h"
+#include "GameNetwork/RelayWire.h"
 
 // PUBLIC DATA ////////////////////////////////////////////////////////////////////////////////////
 GlobalData* TheWritableGlobalData = nullptr;				///< The global data singleton
@@ -1201,6 +1206,10 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_drawScrollAnchor = optionPref.getDrawScrollAnchor();
 	TheWritableGlobalData->m_moveScrollAnchor = optionPref.getMoveScrollAnchor();
 	TheWritableGlobalData->m_defaultIP = optionPref.getLANIPAddress();
+	// A relay's virtual address (10.77.0.x) may have been saved into Options.ini while playing online. Offline there is no
+	// such adapter, so binding to it would fail ("Failed trying to communicate with the network"): ignore it.
+	if (!RelayWire::config().on && (TheWritableGlobalData->m_defaultIP >> 8) == 0x0A4D00)
+		TheWritableGlobalData->m_defaultIP = 0;
 	TheWritableGlobalData->m_firewallSendDelay = optionPref.getSendDelay();
 	TheWritableGlobalData->m_firewallBehavior = optionPref.getFirewallBehavior();
 	TheWritableGlobalData->m_firewallPortAllocationDelta = optionPref.getFirewallPortAllocationDelta();
@@ -1239,15 +1248,90 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 
 	TheWritableGlobalData->m_xResolution = xres;
 	TheWritableGlobalData->m_yResolution = yres;
+
+	// The launcher sets GEN_MAX_CAMERA_HEIGHT (retail is 300; the community graphics fix uses 510). Applied
+	// here so it wins over GameData.ini, mods included, without editing any game file.
+	if (const char *cam = getenv("GEN_MAX_CAMERA_HEIGHT"))
+	{
+		const Real height = (Real)atof(cam);
+		if (height >= 300.0f && height <= 1500.0f)
+			TheWritableGlobalData->m_maxCameraHeight = height;
+	}
 }
 
 void GlobalData::parseCustomDefinition()
 {
+	// GenTool's camera (d3d8.cfg pitch, and a higher zoom-out). Off unless the launcher asks.
+	if (const char* height = ::getenv("GEN_MAX_CAMERA_HEIGHT")) {
+		float v = (float)atof(height);
+		if (v >= 300.0f && v <= 1200.0f)
+			m_maxCameraHeight = v;
+	}
+	if (const char* pitch = ::getenv("GEN_CAMERA_PITCH")) {
+		float v = (float)atof(pitch);
+		if (v >= 15.0f && v <= 60.0f)
+			m_cameraPitch = v;
+	}
 	if (addon::HasFullviewportDat())
 	{
 		// TheSuperHackers @tweak xezon 03/08/2025 Force full viewport for 'Control Bar Pro' Addons like GenTool did it.
 		m_viewportHeightScale = 1.0f;
 	}
+}
+
+// Rallypoint: a fingerprint of this build's maths, taken through the calls the simulation makes (our Sin and Cos, the
+// float flavours of the rest, and the matrix the game builds for a rotated object), over fixed inputs. It is part of
+// the simulation id below, so two players whose maths gives different bits are refused at the lobby instead of
+// starting a game that quietly runs two different simulations (which is what a Mac and a Windows PC did on 2026-10-26).
+// Each part is also printed, so a refusal can be traced to the function that differs.
+static UnsignedInt mathFingerprint()
+{
+	struct Hash
+	{
+		UnsignedInt h;
+		Hash() : h(2166136261u) {}
+		void mix(float v) { UnsignedInt b; memcpy(&b, &v, 4); for (int i = 0; i < 4; ++i) { h ^= (b >> (8 * i)) & 0xff; h *= 16777619u; } }
+	};
+	// the simulation runs with the FPU set like this, so the fingerprint does too
+	setFPMode();
+	Hash trig, inverse, expo, matrix, doubles;
+	UnsignedInt lcg = 12345u;
+	const float knownAngles[2] = { 0.78539818525f, -2.6354470253f };
+	for (int i = 0; i < 4098; ++i)
+	{
+		float x;
+		if (i < 2) x = knownAngles[i];
+		else { lcg = lcg * 1664525u + 1013904223u; x = ((Int)(lcg >> 8) - 8388608) / 8388608.0f * (i < 2048 ? 7.0f : i < 4000 ? 600.0f : 0.01f); }
+		trig.mix(Sin(x)); trig.mix(Cos(x));
+		trig.mix(DetMath::tanf(x * 0.2f));
+		const float u = x / 600.0f;
+		const float unit = u < -1.0f ? -1.0f : u > 1.0f ? 1.0f : u;
+		inverse.mix(DetMath::asinf(unit)); inverse.mix(DetMath::acosf(unit));
+		inverse.mix(DetMath::atan2f(x, 3.0f + unit)); inverse.mix(DetMath::atanf(x));
+		const float pos = 0.001f + (x < 0 ? -x : x);
+		expo.mix(DetMath::expf(unit * 8.0f)); expo.mix(DetMath::logf(pos)); expo.mix(DetMath::powf(pos, 0.5f + unit * 0.4f));
+		expo.mix((float)sqrt((double)pos)); expo.mix(sqrtf(pos));
+		{
+			// the double flavours the game logic calls (the 53-bit results, as 32-bit halves)
+			const double xd = (double)x * 0.37, pd = (double)pos;
+			const double ds[7] = { DetMath::sin(xd), DetMath::cos(xd), DetMath::atan2(xd, pd), DetMath::exp(unit * 5.0), DetMath::log(pd), DetMath::pow(pd, 0.3), (xd * pd + 0.1) / (pd + 1.0) };
+			for (int k = 0; k < 7; ++k) { UnsignedInt w[2]; memcpy(w, &ds[k], 8); doubles.h ^= w[0]; doubles.h *= 16777619u; doubles.h ^= w[1]; doubles.h *= 16777619u; }
+		}
+		if (i < 512)
+		{
+			Coord3D pos3 = { 100.0f, 200.0f, 0.0f }, up = { 0.0f, 0.0f, 1.0f }, slope = { 0.2f, -0.1f, 0.9746794f };
+			Matrix3D m, m2;
+			makeAlignToNormalMatrix(x, pos3, up, m);
+			makeAlignToNormalMatrix(x, pos3, slope, m2);
+			for (int r = 0; r < 3; ++r) for (int c = 0; c < 4; ++c) { matrix.mix(m[r][c]); matrix.mix(m2[r][c]); }
+		}
+	}
+	const UnsignedInt parts[5] = { trig.h, inverse.h, expo.h, matrix.h, doubles.h };
+	fprintf(stderr, "[env] math fingerprint: sin/cos/tan %08X, inverse trig %08X, exp/log/pow/sqrt %08X, object matrices %08X, double precision %08X\n", parts[0], parts[1], parts[2], parts[3], parts[4]);
+	fflush(stderr);
+	UnsignedInt all = 2166136261u;
+	for (int i = 0; i < 5; ++i) { all ^= parts[i]; all *= 16777619u; }
+	return all;
 }
 
 UnsignedInt GlobalData::generateExeCRC()
@@ -1271,23 +1355,16 @@ UnsignedInt GlobalData::generateExeCRC()
 
 #else
 	{
-		Char buffer[ _MAX_PATH ];
-		GetModuleFileName( nullptr, buffer, sizeof( buffer ) );
-		fp = TheFileSystem->openFile(buffer, File::READ | File::BINARY);
-		if (fp != nullptr) {
-			unsigned char crcBlock[blockSize];
-			Int amtRead = 0;
-			while ( (amtRead=fp->read(crcBlock, blockSize)) > 0 )
-			{
-				exeCRC.computeCRC(crcBlock, amtRead);
-			}
-			DEBUG_LOG(("EXE CRC is 0x%8.8X", exeCRC.get()));
-			fp->close();
-			fp = nullptr;
-		}
-		else {
-			DEBUG_CRASH(("Executable file has failed to open"));
-		}
+		// Rallypoint: the executable differs between macOS and Windows (and between builds) even when the simulation is
+		// identical, so CRCing the binary would refuse every cross-platform game. Players are compatible when they run
+		// the same simulation, which is what this number says. Raise it whenever a change alters how the game plays out
+		// (math, logic, data handling); builds with different numbers then refuse to join each other instead of
+		// starting a game that goes out of sync.
+		static const UnsignedInt kRallypointSimulationId = 17;
+		// The "Stronger AI" level changes how computer players play, so players who start with different levels are refused at the lobby.
+		const UnsignedInt idBlock[4] = { 0x53545052u /* "RPTS" */, kRallypointSimulationId, mathFingerprint(), (UnsignedInt)AI::boostLevel() };
+		exeCRC.computeCRC(idBlock, sizeof(idBlock));
+		DEBUG_LOG(("Simulation CRC (platform independent) is 0x%8.8X", exeCRC.get()));
 	}
 #endif
 
@@ -1328,7 +1405,7 @@ UnsignedInt GlobalData::generateExeCRC()
 
 AsciiString GlobalData::BuildUserDataPathFromRegistry()
 {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 	// TheSuperHackers @port macOS — launcher-controllable user-data directory.
 	// GEN_USER_DATA overrides the computed ~/Documents/<leaf>/ path so the macOS
 	// launcher can relocate maps, saves and Options.ini (all resolved through
@@ -1386,7 +1463,7 @@ AsciiString GlobalData::BuildUserDataPathFromRegistry()
 
 	if (!myDocumentsDirectory.isEmpty()) {
 		// Now build the full path string
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 		// TheSuperHackers @port macOS 2026-05-25
 		// SHGetSpecialFolderPath shim returns POSIX-style paths
 		// ("/Users/.../Documents"). Use `/` so the whole path stays

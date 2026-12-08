@@ -2,14 +2,14 @@
 //! start) → `arm_tunnel` → token auth and filtered tunnel traffic.
 //!
 //! Default (CI-safe): fake game sockets prove auth, spoof drop, and packet filter.
-//! `--real`: also write launch inis and start two `ra2engine` processes (Xvfb when available). Needs
-//! game files and an engine built with patch 0006 (`[Tunnel] Token=`).
+//! `--real`: also write launch inis and start two native engine processes (`yr-native`, Xvfb when available). Needs
+//! game files and a build of `ra2/native` (see `ra2/native-patches/README.md`).
 //!
 //! ```text
 //! cargo run -p generals-core --example ra2_mp_harness
 //! cargo run -p generals-core --example ra2_mp_harness -- --real --secs 25
 //! ```
-//! Env: `RA2_DATA` (default `~/rp-steam/game/RA2`), `RA2ENGINE` (default `~/rp-build/ra2engine`),
+//! Env: `RA2_DATA` (default `~/rp-steam/game/RA2`), `RA2ENGINE` (default `~/rp-build/yr-native`),
 //! `RA2_MP_LOG` (default `/tmp/ra2-mp-harness`).
 use generals_core::agent::{Agent, Status};
 use generals_core::ra2launch::{self, Ra2Setup, Tunnel};
@@ -88,14 +88,6 @@ fn spawner(agent: &Agent) -> UdpSocket {
     s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     s.connect(("127.0.0.1", agent.tunnel_port())).unwrap();
     s
-}
-
-fn engine_has_token_auth(exe: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(exe) else {
-        return false;
-    };
-    let pat = [0xFFu8, 0xFF, 0xFF, 0xFF, b'R', b'P', b'A', b'U'];
-    bytes.windows(pat.len()).any(|w| w == pat)
 }
 
 fn home_join(rel: &str) -> PathBuf {
@@ -313,16 +305,11 @@ fn main() {
 
     if args.real {
         let data = PathBuf::from(std::env::var_os("RA2_DATA").unwrap_or_else(|| home_join("rp-steam/game/RA2").into()));
-        let engine = PathBuf::from(std::env::var_os("RA2ENGINE").unwrap_or_else(|| home_join("rp-build/ra2engine").into()));
+        let engine = PathBuf::from(std::env::var_os("RA2ENGINE").unwrap_or_else(|| home_join("rp-build/yr-native").into()));
         if !data.join("ra2md.mix").is_file() {
             eprintln!("(B) skip real: no RA2 data at {}", data.display());
         } else if !engine.is_file() {
             eprintln!("(B) skip real: no engine at {}", engine.display());
-        } else if !engine_has_token_auth(&engine) {
-            eprintln!(
-                "(B) skip real: {} lacks patch 0006 token auth. Rebuild:\n  sh ra2/patches/apply.sh && cmake -S ra2/engine -B ra2/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build ra2/build && cp -f ra2/build/ra2engine \"$HOME/rp-build/ra2engine\"",
-                engine.display()
-            );
         } else {
             let map_path = data.join(&args.map);
             let map_for_ini = if map_path.is_file() {

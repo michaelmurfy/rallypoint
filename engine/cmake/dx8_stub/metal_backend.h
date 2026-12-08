@@ -42,6 +42,12 @@ void MetalContext_Present(MetalContext* ctx);
 // Resize the drawable / layer.
 void MetalContext_Resize(MetalContext* ctx, int width, int height);
 
+// Enter (windowed == 0) or leave macOS fullscreen. Idempotent: repeated calls with the same value do nothing.
+void MetalContext_SetWindowed(MetalContext* ctx, int windowed);
+
+// Pixel size of the main display (points x backing scale), 0 if unknown.
+void MetalShim_NativeScreenSize(int* width, int* height);
+
 // Pump pending NSEvents without presenting (used outside the draw loop).
 void MetalContext_PumpEvents(MetalContext* ctx);
 
@@ -236,6 +242,8 @@ typedef struct MetalDrawCall {
     float    globalAmbient[4]; // D3DRS_AMBIENT unpacked
     float    world[16];        // column-major world matrix (normal/pos lighting)
     MetalLight lights[8];
+    // Stage-1 texture (MTLTexture*, null when none). Only read by the Enhanced renderer: the height map of the scorch marks.
+    void*    texture1;
 } MetalDrawCall;
 
 void MetalContext_Draw(MetalContext* ctx, const MetalDrawCall* dc);
@@ -331,6 +339,21 @@ int  MetalCursor_Show(int show);  // show!=0 => increment; show==0 => decrement
 // Convert client (content-view, top-left origin, pixels) coords to global
 // screen coords and warp the system cursor there. Returns 1 on success.
 int  MetalCursor_WarpClient(int clientX, int clientY);
+
+// ---------------------------------------------------------------------------
+// Enhanced renderer (GENERALS_GFX=metal): post processing and effects, see metal_fx.inl. The engine reaches these through
+// the VkGfx_* hooks of gfx_vulkan.cpp.
+// ---------------------------------------------------------------------------
+int  MetalFx_Active(void);
+void MetalFx_Configure(int post, int bloom, int ao, int aoHalf, int fxaa, int lights, float lightStrength);
+void MetalFx_BeginScene3D(float sunX, float sunY, float sunZ);
+void MetalFx_EndScene3D(void);
+void MetalFx_SoftDraws(int soft);
+int  MetalFx_SoftDrawsActive(void);
+void MetalFx_ScorchRelief(float strength);
+void MetalFx_ClearDynamicLights(void);
+void MetalFx_AddDynamicLight(const float pos[3], const float color[3], float range);
+void MetalFx_AddShockwave(float cx, float cy, float e1x, float e1y, float e2x, float e2y, float amplitude, float relWidth, float life);
 
 #ifdef __cplusplus
 }

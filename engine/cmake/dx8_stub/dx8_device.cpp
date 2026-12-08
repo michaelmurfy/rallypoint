@@ -15,8 +15,11 @@
 #include <windows.h>   // osdep_compat shim
 #include <d3d8.h>
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "metal_backend.h"
@@ -72,8 +75,8 @@ inline UINT FormatBpp(D3DFORMAT fmt)
     switch (fmt) {
         case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: return 4;
         case D3DFMT_R5G6B5:   case D3DFMT_A1R5G5B5:
-        case D3DFMT_A4R4G4B4: return 2;
-        case D3DFMT_A8:       case D3DFMT_L8:       return 1;
+        case D3DFMT_A4R4G4B4: case D3DFMT_A8L8: return 2;
+        case D3DFMT_A8:       case D3DFMT_A4L4:       case D3DFMT_L8:       return 1;
         case D3DFMT_R8G8B8:                          return 3;
         default:                                     return 4;
     }
@@ -133,6 +136,17 @@ inline void ConvertRowToBGRA8(D3DFORMAT fmt, const unsigned char* src, unsigned 
                 dst[x*4+0] = 255; dst[x*4+1] = 255; dst[x*4+2] = 255; dst[x*4+3] = src[x];
             }
             break;
+        case D3DFMT_A8L8: // luminance + alpha: low byte L, high byte A
+            for (UINT x = 0; x < width; ++x) {
+                dst[x*4+0] = src[x*2]; dst[x*4+1] = src[x*2]; dst[x*4+2] = src[x*2]; dst[x*4+3] = src[x*2+1];
+            }
+            break;
+        case D3DFMT_A4L4: // low nibble L, high nibble A
+            for (UINT x = 0; x < width; ++x) {
+                unsigned l = (src[x] & 0xF) * 17, a = (src[x] >> 4) * 17;
+                dst[x*4+0] = (unsigned char)l; dst[x*4+1] = (unsigned char)l; dst[x*4+2] = (unsigned char)l; dst[x*4+3] = (unsigned char)a;
+            }
+            break;
         case D3DFMT_L8: // luminance: grey, opaque
             for (UINT x = 0; x < width; ++x) {
                 dst[x*4+0] = src[x]; dst[x*4+1] = src[x]; dst[x*4+2] = src[x]; dst[x*4+3] = 255;
@@ -171,6 +185,13 @@ public:
     ~MetalTexture8();  // out-of-line below: unbinds the cached level-0 surface first
 
     void* dxTexture() const { return m_texture; } // opaque MTLTexture*
+
+    // The texture's own staging and its cached level-0 surface used to be two separate buffers: the loader fills the
+    // texture's through LockRect, while Get_Surface_Level() returned a surface whose buffer was still zeros. Anything
+    // that copies from the surface (the team-colour recolour of ZHCA_/ZHCD_ textures: units, flags, base emblems)
+    // then got a black copy. Both directions are kept in step now.
+    std::vector<unsigned char>& stagingBuf() { return m_staging; }
+    bool m_surfaceStale = false;   // texture staging written since the surface last copied it
 
     // Returns the MTLTexture the next upload must write into. The FIRST upload
     // fills the texture before any draw referenced it, so in-place replaceRegion
@@ -219,6 +240,7 @@ public:
     STDMETHOD(GetSurfaceLevel)(UINT Level, IDirect3DSurface8** ppSurfaceLevel) override;
     STDMETHOD(LockRect)(UINT, D3DLOCKED_RECT* pLockedRect, CONST RECT*, DWORD) override
     {
+        m_surfaceStale = true;
         if (pLockedRect) {
             pLockedRect->Pitch = (INT)m_pitch;
             pLockedRect->pBits = m_staging.data();
@@ -338,12 +360,14 @@ public:
     // surface get nullptr-equivalent and must check (CopyRects src checks).
     const unsigned char* surfBits() const { return m_staging.data(); }
     void*     uploadTexture() const { return m_uploadTexture; }
+    void      setStaging(const std::vector<unsigned char>& s) { if (s.size() == m_staging_size) m_staging = s; }
 
     // Convert this surface's bytes to BGRA8 and push to the bound MTLTexture
     // (no-op if this surface isn't a texture level).
     void flushToTexture()
     {
         if (!m_uploadTexture || m_staging.empty()) return;
+        if (m_ownerTex) { m_ownerTex->stagingBuf() = m_staging; m_ownerTex->m_surfaceStale = false; }
         // Re-uploads must not replaceRegion in-place while in-flight GPU frames
         // still sample the texture — swap to a fresh pooled backing first.
         if (m_ownerTex) m_uploadTexture = m_ownerTex->prepareUploadBacking();
@@ -476,6 +500,11 @@ HRESULT STDMETHODCALLTYPE MetalTexture8::GetSurfaceLevel(UINT Level, IDirect3DSu
             surf->bindUploadTexture(m_texture);
             surf->bindOwnerTexture(this);    // route re-uploads through the rename path
             m_level0Surface = surf;          // texture keeps one reference
+            m_surfaceStale = true;
+        }
+        if (m_surfaceStale) {
+            static_cast<MetalSurface8*>(m_level0Surface)->setStaging(m_staging);
+            m_surfaceStale = false;
         }
         m_level0Surface->AddRef();           // reference for the returned pointer
         *ppSurfaceLevel = m_level0Surface;
@@ -994,6 +1023,7 @@ public:
             m_height = pp->BackBufferHeight;
             if (m_ctx) MetalContext_Resize(m_ctx, (int)m_width, (int)m_height);
         }
+        if (pp && m_ctx) MetalContext_SetWindowed(m_ctx, pp->Windowed ? 1 : 0); // Options > Display can switch at runtime
         return D3D_OK;
     }
     STDMETHOD(Present)(CONST RECT*, CONST RECT*, HWND, CONST RGNDATA*) override
@@ -1462,6 +1492,8 @@ private:
 
         dc.texture = nullptr;
         if (m_textures[0]) dc.texture = static_cast<MetalTexture8*>(m_textures[0])->dxTexture();
+        // Stage 1 is only read by the Enhanced renderer (scorch height map, see metal_fx.inl).
+        dc.texture1 = m_textures[1] ? static_cast<MetalTexture8*>(m_textures[1])->dxTexture() : nullptr;
 
         dc.blendEnable     = (int)m_renderStates[D3DRS_ALPHABLENDENABLE];
         dc.srcBlend        = (int)m_renderStates[D3DRS_SRCBLEND];
@@ -1715,7 +1747,7 @@ public:
         return D3D_OK;
     }
     STDMETHOD(CheckDeviceType)(UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, BOOL) override { return D3D_OK; }
-    STDMETHOD(CheckDeviceFormat)(UINT, D3DDEVTYPE, D3DFORMAT, DWORD, D3DRESOURCETYPE, D3DFORMAT CheckFormat) override
+    STDMETHOD(CheckDeviceFormat)(UINT, D3DDEVTYPE, D3DFORMAT, DWORD usage, D3DRESOURCETYPE rtype, D3DFORMAT CheckFormat) override
     {
         // Apple Silicon Metal supports BC/DXT (S3TC) compression natively
         // (device.supportsBCTextureCompression == YES on M1+). Report DXT as
@@ -1724,7 +1756,18 @@ public:
         // handing us compressed blocks we upload to BC textures. Reporting these
         // unsupported made every DDS-only texture (516 of them: unit/building
         // skins, terrain blends) fall back to the missing-texture placeholder.
-        (void)CheckFormat;
+        // Rallypoint: only say yes to texture formats the converters above can read. Reporting everything as available let
+        // the engine pick formats such as P8 or V8U8 that were then copied as if they were 32-bit (black or garbled textures).
+        if (rtype == D3DRTYPE_TEXTURE && !(usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL))) {
+            switch (CheckFormat) {
+                case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: case D3DFMT_R8G8B8: case D3DFMT_R5G6B5: case D3DFMT_A1R5G5B5:
+                case D3DFMT_A4R4G4B4: case D3DFMT_A8: case D3DFMT_L8: case D3DFMT_A8L8: case D3DFMT_A4L4:
+                case D3DFMT_DXT1: case D3DFMT_DXT2: case D3DFMT_DXT3: case D3DFMT_DXT4: case D3DFMT_DXT5:
+                    break;
+                default:
+                    return D3DERR_NOTAVAILABLE;
+            }
+        }
         return D3D_OK;
     }
     STDMETHOD(CheckDeviceMultiSampleType)(UINT, D3DDEVTYPE, D3DFORMAT, BOOL, D3DMULTISAMPLE_TYPE) override { return D3D_OK; }
@@ -1761,40 +1804,54 @@ public:
     }
 
 private:
-    // Advertised display modes. The engine (DX8Wrapper::Find_Color_Mode) scans
-    // these for an exact width/height/format match, so we expose the common
-    // resolutions in both a 32-bit (X8R8G8B8) and a 16-bit (R5G6B5) format.
-    static const D3DDISPLAYMODE* ModeTable()
+    // Advertised display modes. The engine (DX8Wrapper::Find_Color_Mode) scans these for an exact
+    // width/height/format match, so a resolution that is not listed silently falls back to the default.
+    // We list the common resolutions that fit this screen, the screen's own native pixel size, and any
+    // sizes named in GEN_EXTRA_RES ("3440x1440,2560x1080"; the launcher sets it to the chosen size),
+    // each in a 32-bit (X8R8G8B8) and a 16-bit (R5G6B5) format.
+    static std::vector<D3DDISPLAYMODE>& Modes()
     {
-        static const struct { UINT w, h; } kRes[] = {
-            { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1152, 864 },
-            { 1280, 720 }, { 1280, 960 }, { 1280, 1024 }, { 1366, 768 },
-            { 1440, 900 }, { 1600, 900 }, { 1600, 1200 }, { 1680, 1050 },
-            { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 },
-        };
-        static const D3DFORMAT kFmt[] = { D3DFMT_X8R8G8B8, D3DFMT_R5G6B5 };
-        static const UINT kResCount = sizeof(kRes) / sizeof(kRes[0]);
-        static const UINT kFmtCount = sizeof(kFmt) / sizeof(kFmt[0]);
-        static D3DDISPLAYMODE table[kResCount * kFmtCount];
+        static std::vector<D3DDISPLAYMODE> modes;
         static bool built = false;
-        if (!built) {
-            UINT idx = 0;
-            for (UINT f = 0; f < kFmtCount; ++f)
-                for (UINT r = 0; r < kResCount; ++r) {
-                    table[idx].Width = kRes[r].w;
-                    table[idx].Height = kRes[r].h;
-                    table[idx].RefreshRate = 60;
-                    table[idx].Format = kFmt[f];
-                    ++idx;
-                }
-            built = true;
+        if (built) return modes;
+        built = true;
+        std::vector<std::pair<UINT, UINT>> res = {
+            { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1152, 864 }, { 1280, 720 }, { 1280, 960 }, { 1280, 1024 },
+            { 1366, 768 }, { 1440, 900 }, { 1600, 900 }, { 1600, 1200 }, { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 },
+            { 2560, 1440 },
+        };
+        int nw = 0, nh = 0;
+        MetalShim_NativeScreenSize(&nw, &nh);
+        static const UINT kBig[][2] = {
+            { 2560, 1080 }, { 2560, 1600 }, { 2880, 1800 }, { 3024, 1964 }, { 3440, 1440 }, { 3456, 2234 },
+            { 3840, 1600 }, { 3840, 2160 }, { 5120, 1440 }, { 5120, 2160 }, { 5120, 2880 },
+        };
+        for (const auto& r : kBig)
+            if (nw <= 0 || ((int)r[0] <= nw && (int)r[1] <= nh)) res.push_back({ r[0], r[1] });
+        if (nw > 0 && nh > 0) res.push_back({ (UINT)nw, (UINT)nh });
+        if (const char* extra = std::getenv("GEN_EXTRA_RES")) {
+            const char* p = extra;
+            unsigned w = 0, h = 0;
+            int used = 0;
+            while (std::sscanf(p, "%ux%u%n", &w, &h, &used) == 2) {
+                if (w >= 640 && w <= 16384 && h >= 480 && h <= 16384) res.push_back({ w, h });
+                p += used;
+                while (*p == ',' || *p == ' ') ++p;
+            }
         }
-        return table;
+        std::sort(res.begin(), res.end());
+        res.erase(std::unique(res.begin(), res.end()), res.end());
+        static const D3DFORMAT kFmt[] = { D3DFMT_X8R8G8B8, D3DFMT_R5G6B5 };
+        for (D3DFORMAT f : kFmt)
+            for (const auto& r : res) {
+                D3DDISPLAYMODE m{};
+                m.Width = r.first; m.Height = r.second; m.RefreshRate = 60; m.Format = f;
+                modes.push_back(m);
+            }
+        return modes;
     }
-    static UINT ModeCount()
-    {
-        return 15u /*resolutions*/ * 2u /*formats*/;
-    }
+    static const D3DDISPLAYMODE* ModeTable() { return Modes().data(); }
+    static UINT ModeCount() { return (UINT)Modes().size(); }
     static void FillMode(D3DDISPLAYMODE* pMode)
     {
         pMode->Width = 1024; pMode->Height = 768; pMode->RefreshRate = 60; pMode->Format = D3DFMT_X8R8G8B8;

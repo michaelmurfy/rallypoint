@@ -38,7 +38,7 @@ pub fn apps(title: Title, root: &Path) -> Vec<App> {
             (GENERALS_APP, generals_dir(root), "Generals", |d| d.join("INI.big").is_file()),
             (ZERO_HOUR_APP, zero_hour_dir(root), "Zero Hour", |d| d.join("INIZH.big").is_file()),
         ],
-        Title::Ra2 => vec![(RA2_APP, ra2_dir(root), "Red Alert 2", |d| crate::ra2::find_under(d).is_some())],
+        Title::Ra2 => vec![(RA2_APP, ra2_dir(root), "Red Alert 2", |d| crate::ra2::find_data_under(d).is_some())],
     }
 }
 

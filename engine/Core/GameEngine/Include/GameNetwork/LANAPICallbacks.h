@@ -72,6 +72,9 @@ extern const Color acceptFalseColor;
 
 void lanUpdateSlotList();
 void updateGameOptions();
+// Rallypoint: the room's LAN game from the launcher (GEN_AUTO_LAN), see LanGameOptionsMenu.cpp.
+void AutoLanUpdate();
+void AutoLanStop();
 void setLANPlayerTooltip(LANPlayer* player);
 
 //Enum is used for the utility function so other windows do not need

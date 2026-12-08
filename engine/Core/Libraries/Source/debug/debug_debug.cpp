@@ -33,6 +33,9 @@
 #include "internal_io.h"
 #include <stdlib.h>
 #include <windows.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 #include <WWCommon.h>
 #include <new>      // needed for placement new prototype
 
@@ -315,7 +318,9 @@ bool Debug::SkipNext()
   // do not implement this function inline, we do need
   // a valid frame pointer here!
   unsigned help;
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && defined(_WIN64)
+  help = (unsigned)(uintptr_t)_ReturnAddress();
+#elif defined(_MSC_VER)
   _asm
   {
     mov eax,[ebp+4]   // return address
@@ -450,7 +455,7 @@ bool Debug::AssertDone()
           break;
         case IDRETRY:
 #if defined(_MSC_VER)
-          _asm int 0x03
+          __debugbreak();
 #elif defined(__GNUC__)
           __builtin_trap();
 #else
@@ -724,7 +729,7 @@ bool Debug::CrashDone(bool die)
             break;
           case IDRETRY:
 #if defined(_MSC_VER)
-            _asm int 0x03
+            __debugbreak();
 #elif defined(__GNUC__)
             __builtin_trap();
 #else
@@ -899,20 +904,20 @@ Debug& Debug::operator<<(__int64 val)
   return (*this) << _i64toa(val,help,m_radix);
 }
 
-#ifdef _WIN32
+#if defined(_WIN32)
 Debug& Debug::operator<<(unsigned __int64 val)
-#else
-// See debug_debug.h: "unsigned __int64" is invalid where __int64 is a typedef.
+#elif !defined(__linux__)
+// __int64 is a typedef off MSVC, so "unsigned __int64" is not valid. On Linux
+// uint64_t is unsigned long and the overload above already covers it.
 Debug& Debug::operator<<(UNSIGNED_INT64_COMPAT val)
 #endif
+#if defined(_WIN32) || !defined(__linux__)
 {
-  // usually having a fixed size buffer and a function
-  // that doesn't check for buffer overflow isn't a good idea
-  // but in this case we know how long it can be at max...
-  char help[64+1]; // sign, 64 digits, NUL
+  char help[64+1];
   AddOutput(m_prefix,strlen(m_prefix));
   return (*this) << _ui64toa(val,help,m_radix);
 }
+#endif
 
 Debug& Debug::operator<<(const void *ptr)
 {

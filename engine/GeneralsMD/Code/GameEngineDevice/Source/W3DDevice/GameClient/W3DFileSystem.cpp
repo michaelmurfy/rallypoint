@@ -168,6 +168,24 @@ char const * GameFileClass::Set_Name( char const *filename )
 
 	GameFileType fileType = getFileType(filename);
 
+	// Rallypoint: textures the launcher's engine bundle generates (GEN_ASSETS, set only for the Enhanced renderer: the scorch atlas
+	// and its height map) win over the game's own. Nothing from the game is in that folder.
+	if( isImageFileType(fileType) )
+	{
+		if (const char *assets = getenv("GEN_ASSETS"))
+		{
+			char lowered[_MAX_PATH];
+			strlcpy(lowered, filename, ARRAY_SIZE(lowered));
+			for (char *c = lowered; *c; ++c) *c = (char)tolower((unsigned char)*c);
+			snprintf(m_filePath, ARRAY_SIZE(m_filePath), "%s/Art/Textures/%s", assets, lowered);
+			if (TheFileSystem->doesFileExist( m_filePath ))
+			{
+				m_fileExists = TRUE;
+				return m_filename;
+			}
+		}
+	}
+
 	// We need to be able to grab w3d's from a localization dir, since Germany hates exploding people units.
 	if( fileType == FILE_TYPE_W3D )
 	{

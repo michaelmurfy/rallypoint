@@ -37,6 +37,7 @@
 #pragma once
 
 #include "always.h"
+#include "detmath.h"
 #include <math.h>
 #include <float.h>
 #include <assert.h>
@@ -133,8 +134,8 @@ static WWINLINE float Fast_Asin(float val);
 static WWINLINE float Asin(float val);
 
 
-static WWINLINE float		Atan(float x) { return static_cast<float>(atan(x)); }
-static WWINLINE float		Atan2(float y,float x) { return static_cast<float>(atan2(y,x)); }
+static WWINLINE float		Atan(float x) { return static_cast<float>(DetMath::atan(x)); }
+static WWINLINE float		Atan2(float y,float x) { return static_cast<float>(DetMath::atan2(y,x)); }
 static WWINLINE float		Sign(float val);
 static WWINLINE float		Ceil(float val) { return ceilf(val); }
 static WWINLINE float		Floor(float val) { return floorf(val); }
@@ -348,7 +349,7 @@ WWINLINE long WWMath::Float_To_Long(double f)
 // Cos
 // ----------------------------------------------------------------------------
 
-#if defined(_MSC_VER) && defined(_M_IX86)
+#if 0 // Rallypoint: the x87 version gives different results from the portable one, which broke multiplayer between Windows and macOS
 WWINLINE float WWMath::Cos(float val)
 {
 	float retval;
@@ -362,7 +363,7 @@ WWINLINE float WWMath::Cos(float val)
 #else
 WWINLINE float WWMath::Cos(float val)
 {
-	return cosf(val);
+	return DetMath::cosf(val);
 }
 #endif
 
@@ -370,7 +371,7 @@ WWINLINE float WWMath::Cos(float val)
 // Sin
 // ----------------------------------------------------------------------------
 
-#if defined(_MSC_VER) && defined(_M_IX86)
+#if 0 // Rallypoint: the x87 version gives different results from the portable one, which broke multiplayer between Windows and macOS
 WWINLINE float WWMath::Sin(float val)
 {
 	float retval;
@@ -384,7 +385,7 @@ WWINLINE float WWMath::Sin(float val)
 #else
 WWINLINE float WWMath::Sin(float val)
 {
-	return sinf(val);
+	return DetMath::sinf(val);
 }
 #endif
 
@@ -516,7 +517,7 @@ WWINLINE float WWMath::Fast_Acos(float val)
 
 WWINLINE float WWMath::Acos(float val)
 {
-	return (float)acos(val);
+	return (float)DetMath::acos(val);
 }
 
 // ----------------------------------------------------------------------------
@@ -553,7 +554,7 @@ WWINLINE float WWMath::Fast_Asin(float val)
 
 WWINLINE float WWMath::Asin(float val)
 {
-	return (float)asin(val);
+	return (float)DetMath::asin(val);
 }
 
 // ----------------------------------------------------------------------------
@@ -608,7 +609,7 @@ WWINLINE int WWMath::Float_To_Int_Floor (const float& f)
 // Inverse square root
 // ----------------------------------------------------------------------------
 
-#if defined(_MSC_VER) && defined(_M_IX86)
+#if 0 // Rallypoint: the x87 version gives different results from the portable one, which broke multiplayer between Windows and macOS
 WWINLINE float WWMath::Inv_Sqrt(float a)
 {
 	float retval;
