@@ -146,5 +146,5 @@ player's own installation.
 
 - The launcher contract (`--launch`, `--extract-maps`, the tunnel) compiles and its parts are tested, but a whole game
   started by the launcher on the native engine has not been played.
-- `AIBoost`, `AutoRepair`, `CrateMinimum` and `AITakeover` of the launch file are not implemented by the port yet.
+- `AIBoost`, `AutoRepair`, `CrateMinimum` and `AITakeover` are Rallypoint additions (patch 0101, Yuri's Revenge only); `ra2/native-patches/README.md` says what each does.
 - macOS is built only by CI and has not been run.

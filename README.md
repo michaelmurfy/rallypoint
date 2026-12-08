@@ -108,7 +108,7 @@ Rallypoint plays Red Alert 2 and Yuri's Revenge on a native port of the original
 2. Point Rallypoint at your game folder, or let it find the Steam install. It needs Yuri's Revenge: `ra2.mix`, `ra2md.mix`, `language.mix`, `multimd.mix` and a supported `gamemd.exe` (Steam, the EA app, or a CD patched to 1.001).
 3. Press **Play**. Choose Allied, Soviet, Yuri or a country, the map, your opponents and their difficulty, then start.
 
-- **Skirmish:** every start position, team and computer level, played by the original game's own AI.
+- **Skirmish:** every start position, team and computer level, played by the original game's own AI. **Stronger AI** (three levels) makes the computer build faster and cheaper and play at least at Normal or Brutal, using the game's own settings.
 - **Maps:** your game's maps and your own, with a preview, player count and start positions.
 - **Online:** Red Alert 2 rooms use the same encrypted relay server as Zero Hour (see [Play online](#play-online)). Players meet in the launcher's own lobby, pick sides and colours, and the host starts the game. Everyone needs the same Rallypoint version.
 - **Send a map:** see [Maps](#maps). It works for both games.
