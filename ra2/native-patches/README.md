@@ -21,15 +21,19 @@ changed for `wchar_t` (`tools/libcxx_overlay.py` does it at configure time, noth
 
 **Configure and build:**
 
-    RA2_LLVM_MINGW=<llvm-mingw folder> \
+    mkdir -p build/mingw-headers build/sdl
+    tar -xJf ra2/third-party/mingw-w64-headers-llvm-mingw-20261020.tar.xz -C build/mingw-headers
+    tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C build/sdl
+    export RA2_LLVM_MINGW=$PWD/build/mingw-headers
     cmake -S ra2/native -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_ASM_COMPILER=clang \
-      -DRA2_SDL_SOURCE=<SDL3-3.4.2 source folder> [-DRA2_LIBCXX_ROOT=<libc++ folder>] \
+      -DRA2_SDL_SOURCE=$PWD/build/sdl/SDL3-3.4.2 [-DRA2_LIBCXX_ROOT=<libc++ folder>] \
       -DRA2_NATIVE_YR=ON -DRB_DATA_DIR=<RA2 install folder>
     ninja -C build/linux -j6 yr-native ra2-native
 
-`RA2_LLVM_MINGW` is only for the Windows headers the sources are compiled against (they are rewritten for
-x86_64 Linux at configure time). The configure step and the data/layout steps take about 15 minutes on the first run.
+`RA2_LLVM_MINGW` is only for the Windows headers the sources are compiled against (vendored in `ra2/third-party`,
+rewritten for x86_64 Linux at configure time). `nm` and `c++filt` must be LLVM's (package `llvm`; patch 0021 finds
+`llvm-nm` or `llvm-nm-NN` and refuses GNU's, which silently gives wrong data). The configure step and the data/layout steps take about 15 minutes on the first run.
 
 **Run:** `xvfb-run -a build/linux/yr-native --data-dir <game folder>` (`SDL_VIDEODRIVER=x11` or `wayland` on a desktop).
 

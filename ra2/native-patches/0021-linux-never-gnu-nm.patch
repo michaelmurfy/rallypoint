@@ -1,0 +1,19 @@
+diff --git a/tools/host_tools.py b/tools/host_tools.py
+--- a/tools/host_tools.py
++++ b/tools/host_tools.py
+@@ -59,6 +59,15 @@
+         found = shutil.which(alt, path=os.path.join(mingw, 'bin'))
+         if found:
+             return found
++    if sys.platform.startswith('linux'):
++        # Never GNU nm/c++filt on Linux (they silently give wrong data): the distribution's LLVM, versioned or not.
++        import glob
++        for cand in [alt] + sorted(glob.glob('/usr/bin/%s-[0-9]*' % alt), reverse=True) + \
++                sorted(glob.glob('/usr/lib/llvm-*/bin/' + alt), reverse=True):
++            found = shutil.which(cand)
++            if found:
++                return found
++        raise SystemExit('host_tools: no %s (install LLVM, or set %s)' % (alt, env))
+     if shutil.which(name):
+         return name
+     found = shutil.which(alt)
