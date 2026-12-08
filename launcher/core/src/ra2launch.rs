@@ -292,6 +292,20 @@ pub fn launch_ini(setup: &Ra2Setup, map: &str, local: usize) -> Result<String, S
 pub fn command(engine: &Path, game_dir: &Path, launch_file: &Path, display: &crate::ra2::Ra2Config) -> std::process::Command {
     let mut c = std::process::Command::new(engine);
     c.arg("--data").arg(game_dir).arg("--launch").arg(launch_file);
+    display_args(&mut c, display);
+    c
+}
+
+/// The engine's command line for a plain start: the game files and the window, no launch file, so the
+/// engine opens its own main menu instead of a match. The window options work as in a match.
+pub fn command_plain(engine: &Path, game_dir: &Path, display: &crate::ra2::Ra2Config) -> std::process::Command {
+    let mut c = std::process::Command::new(engine);
+    c.arg("--data").arg(game_dir);
+    display_args(&mut c, display);
+    c
+}
+
+fn display_args(c: &mut std::process::Command, display: &crate::ra2::Ra2Config) {
     if display.width > 0 && display.height > 0 {
         c.arg("--width").arg(display.width.to_string()).arg("--height").arg(display.height.to_string());
     }
@@ -305,7 +319,6 @@ pub fn command(engine: &Path, game_dir: &Path, launch_file: &Path, display: &cra
     if let Some(g) = display.gfx.env_value() {
         c.env(crate::ra2::GFX_ENV, g);
     }
-    c
 }
 
 /// Send the engine's output (its `[net]`, `[mp]` and `[sync]` lines) to `path`, the game before this one going to `path.1`.
@@ -469,6 +482,20 @@ mod tests {
         let fx = command(Path::new("e"), Path::new("."), Path::new("x.ini"), &Ra2Config { gfx: crate::ra2::Ra2Gfx { bloom: 1, ..Default::default() }, ..Default::default() });
         assert_eq!(fx.get_envs().find(|(k, _)| *k == OsStr::new(crate::ra2::GFX_ENV)).map(|(_, v)| v), Some(OsStr::new("Bloom=1").into()));
         assert!(native.get_envs().all(|(k, _)| k != OsStr::new(crate::ra2::ENHANCEMENTS_ENV)), "defaults send nothing");
+    }
+
+    #[test]
+    fn a_plain_start_has_no_launch_file() {
+        use crate::ra2::Ra2Config;
+        let display = Ra2Config { width: 1024, height: 768, windowed: false, ..Default::default() };
+        let c = command_plain(Path::new("ra2engine"), Path::new("/game"), &display);
+        let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|w| w[0] == "--data" && w[1] == "/game"));
+        assert!(!args.iter().any(|a| a == "--launch"), "a plain start opens the game's own menu");
+        assert!(args.windows(2).any(|w| w[0] == "--width" && w[1] == "1024"));
+        assert!(args.contains(&"--fullscreen".into()));
+        assert!(args.windows(2).any(|w| w[0] == "--title" && w[1] == "Red Alert 2"));
+        assert!(!args.iter().any(|a| a == "--no-audio"), "sound is on by default");
     }
 
     #[test]

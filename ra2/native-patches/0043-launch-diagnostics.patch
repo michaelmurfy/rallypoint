@@ -1,0 +1,54 @@
+diff --git a/yr/glue/launch_native.inc b/yr/glue/launch_native.inc
+--- a/yr/glue/launch_native.inc
++++ b/yr/glue/launch_native.inc
+@@ -235,6 +235,11 @@
+ 		if (slots[i4].color == -2) slots[i4].color = Launch_Random_Color(colors);
+ 	}
+ 
++	for (int il = 0; il < 8; il++) {
++		if (!slots[il].type) continue;
++		fprintf(stderr, "launch: slot %d %s %s country %d (%s) colour %d start %d team %d\n", il, slots[il].type == 1 ? "human" : "ai", slots[il].name,
++			slots[il].country, (char const *)HouseTypes[slots[il].country]->IniName, slots[il].color, slots[il].start + 1, slots[il].team);
++	}
+ 	// Options, as the OK of the dialog (skirmish) or the host's options (network) leave them.
+ 	Session.Options.Credits = credits;
+ 	Session.Options.GameSpeed = speed;
+diff --git a/yr/glue/yr_harness.cpp b/yr/glue/yr_harness.cpp
+--- a/yr/glue/yr_harness.cpp
++++ b/yr/glue/yr_harness.cpp
+@@ -416,6 +416,8 @@
+ 	return(!strstr(name, "MCV") && !strstr(name, "HARV") && !strstr(name, "CMIN") && !strstr(name, "SMIN") && !strstr(name, "PCV"));
+ }
+ 
++extern int Seed;
++
+ // The house the stand-ins' tests fight: not the player's, not allied, not defeated, the most buildings.
+ HouseClass * Enemy_House(void)
+ {
+@@ -1087,6 +1089,26 @@
+ 		fprintf(stderr, "harness-cmd: no command %s\n", word[1]);
+ 		return(-1);
+ 	}
++	if (!strcmp(word[0], "houses")) {
++		// NATIVE (Rallypoint 0042, launch file checks): every house as the game holds it after a launch: name, country
++		// (HousesType index), colour scheme, start cell, credits, human, difficulty, allies mask (bit i: house i)
++		fprintf(stderr, "harness-options mode %d map %d credits %d units %d tech %d speed %d short %d sw %d crates %d offally %d mcv %d allies %d ai %d seed %d\n",
++			Session.Options.MPModeIndex, Session.Options.ScenarioIndex, Session.Options.Credits, Session.Options.UnitCount, BuildLevel,
++			Session.Options.GameSpeed, Session.Options.ShortGame ? 1 : 0, Session.Options.SWAllowed ? 1 : 0, Session.Options.Goodies ? 1 : 0,
++			Session.Options.BuildOffAlly ? 1 : 0, Session.Options.MCVRedeploy ? 1 : 0, Session.Options.AlliesAllowed ? 1 : 0, Session.Options.AIPlayers, Seed);
++		for (int i = 0; i < Houses.Count(); ++i) {
++			HouseClass * house = Houses[i];
++			if (!house) continue;
++			char ally[Houses.Count() + 1];
++			for (int j = 0; j < Houses.Count(); ++j) ally[j] = Houses[j] && house->Is_Ally(Houses[j]) ? '1' : '0';
++			ally[Houses.Count()] = 0;
++			fprintf(stderr, "harness-house %d %s%s country %d %s scheme %d start %d,%d credits %d human %d diff %d allies %s defeated %d\n", i,
++				(char const *)house->IniName, house == PlayerPtr ? " (player)" : "", (int)house->ActLike, house->Class ? (char const *)house->Class->IniName : "-", house->Scheme,
++				(int)house->BaseSpawnCell.X, (int)house->BaseSpawnCell.Y, house->Credits, house->IsHuman ? 1 : 0, (int)house->Difficulty,
++				ally, house->IsDefeated ? 1 : 0);
++		}
++		return(1);
++	}
+ 	if (!strcmp(word[0], "money")) {
+ 		fprintf(stderr, "harness-money %d\n", PlayerPtr ? PlayerPtr->Available_Money() : -1);
+ 		return(1);

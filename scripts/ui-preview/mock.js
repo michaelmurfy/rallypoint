@@ -110,6 +110,7 @@ const handlers = {
   ra2_install_community_packs: async () => (await new Promise((r) => setTimeout(r, 400)), [13, 46]),
   ra2_open_maps_folder: () => {},
   ra2_launch: ({ setup }) => { window.__lastRa2 = setup; if (!state.cfg.ra2_engine) throw new Error("The RA2 engine is not in this build yet"); },
+  ra2_campaign: () => { window.__lastRa2Campaign = true; if (!state.cfg.ra2_engine) throw new Error("The RA2 engine is not in this build yet"); },
   ra2_lobby_seat: ({ seat }) => {
     const changed = ["side", "color", "start", "team"].some((k) => seat[k] !== lobby.seat[k]);
     lobby.seat = { ...seat };

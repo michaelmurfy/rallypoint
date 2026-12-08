@@ -1,0 +1,241 @@
+diff --git a/yr/glue/launch_native.inc b/yr/glue/launch_native.inc
+--- a/yr/glue/launch_native.inc
++++ b/yr/glue/launch_native.inc
+@@ -5,6 +5,7 @@
+ // Skirmish mirrors Skirmish_On_WM_COMMAND's OK, network mirrors the LAN host's start (Net2Remote_Connect, the NET_GO
+ // wait and the scenario send are left out: every machine reads the same file, see README "Network play").
+ #include "wsproto.h"
++#include "mixfile.h"
+ #include <ctype.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -12,6 +13,7 @@
+ #include <wchar.h>
+ 
+ extern "C" {
++void _exit(int status);   // libc (<unistd.h> clashes with the Windows socket headers here)
+ const char * ra2_launch_file(void);
+ const char * ra2_launch_extract_dir(void);
+ const char * ra2_launch_get(const char * section, const char * key, const char * fallback);
+@@ -27,7 +29,10 @@
+ __attribute__((weak)) void rp_tunnel_add_peer(unsigned short) {}
+ }
+ 
++extern "C" int ra2_launch_stage_map(char const * source, char * alias, size_t alias_size);
+ extern int Seed;
++// session.cpp (a global function; declared here, outside the unnamed namespace below)
++void __fastcall Read_Map_Header(char const * filename, wchar_t * description, char * digest, char * game_modes, bool * official, int * min_players, int * max_players);
+ 
+ namespace {
+ 
+@@ -38,6 +43,9 @@
+ {
+ 	snprintf(launch_error, sizeof(launch_error), "%s%s%s", what, detail ? ": " : "", detail ? detail : "");
+ 	fprintf(stderr, "launch: %s\n", launch_error);
++	// A launch file the game cannot play ends the process with the code a bad command line gets (2), instead of
++	// leaving the player in the main menu behind the launcher.
++	_exit(2);
+ 	return(false);
+ }
+ 
+@@ -136,12 +144,46 @@
+ 	return(true);
+ }
+ 
+-// The map by its file name in the scenario list (the game's own lists: multimd.mix, .pkt, .yro, loose .mpr/.yrm).
+-// Any path is reduced to its last component.
++// A map file of the player's own (.map, .mpr, .yrm: a path, as the launcher passes it) joins the game's scenario list the
++// way the game adds a loose .yrm of its folder (Read_Scenario_Descriptions): read for its name, players and modes.
++// The file is staged first (ra2_launch_stage_map): the game opens it by a plain name of its own folders.
++int Launch_Add_Map_File(char const * source)
++{
++	char path[64];
++	if (ra2_launch_stage_map(source, path, sizeof(path)) != 0) return(-1);
++	CCFileClass file(path);
++	if (!file.Is_Available()) return(-1);
++	wchar_t description[64];
++	char digest[32], modes[256];
++	bool official = false;
++	int min_players = 2, max_players = 8;
++	description[0] = 0;
++	snprintf(digest, sizeof(digest), "No Digest");
++	modes[0] = 0;
++	Read_Map_Header(path, description, digest, modes, &official, &min_players, &max_players);
++	if (!description[0]) {
++		// No [Basic] or no [Digest] section (a map made by hand): the file's name stands in.
++		char const * base = source;
++		for (char const * p = source; *p; ++p) if (*p == '/' || *p == '\\') base = p + 1;
++		int n = 0;
++		for (; base[n] && base[n] != '.' && n < 40; n++) description[n] = (unsigned char)base[n];
++		description[n] = 0;
++	}
++	Session.Scenarios.Add(new MultiMission(path, description, digest, false, modes, min_players, max_players));
++	return(Session.Scenarios.Count() - 1);
++}
++
++// The map in the scenario list: by its name in the game's own lists (multimd.mix, .pkt, .yro, loose .yrm), or, when the
++// value has a '/' or a '\\' (a path), the player's file. A path that is no file falls back to its last component.
+ int Launch_Find_Map(char const * map)
+ {
+ 	char const * base = map;
+-	for (char const * p = map; *p; ++p) if (*p == '/' || *p == '\\') base = p + 1;
++	bool is_path = false;
++	for (char const * p = map; *p; ++p) if (*p == '/' || *p == '\\') { base = p + 1; is_path = true; }
++	if (is_path) {
++		int added = Launch_Add_Map_File(map);
++		if (added >= 0) return(added);
++	}
+ 	for (int i = 0; i < Session.Scenarios.Count(); i++) {
+ 		char const * f = Session.Scenarios[i]->Get_Filename();
+ 		if (!stricmp(f, base) || !stricmp(f, map)) return(i);
+@@ -416,17 +458,30 @@
+ 	return(true);
+ }
+ 
+-// Main_Game: --extract-maps. Writes every map the game lists as plain INI plus index.json; true when it did (the
+-// process then ends without a window ever showing a menu).
++// Main_Game: --extract-maps. Writes every map the game lists as plain INI plus index.json (file, name, source (the archive
++// that holds it and the file, "multimd.mix/xmp01t4.map", else "loose"), map (the Map= value for a launch file), players);
++// true when it did (the process then ends without a window ever showing a menu). Real host files (ra2_launch_write_file).
++extern "C" int ra2_launch_write_file(const char * dir, const char * name, const void * data, size_t size);
++
++static void Extract_Json(char * out, int size, char const * text)
++{
++	int n = 0;
++	for (; *text && n < size - 8; ++text) {
++		unsigned c = (unsigned char)*text;
++		if (c == '"' || c == '\\') { out[n++] = '\\'; out[n++] = (char)c; }
++		else out[n++] = (c >= 32 && c < 127) ? (char)c : '?';
++	}
++	out[n] = 0;
++}
++
+ bool Yr_Launch_Extract(void)
+ {
+ 	char const * dir = ra2_launch_extract_dir();
+ 	if (!dir) return(false);
+-	char path[1024];
+-	snprintf(path, sizeof(path), "%s/index.json", dir);
+-	FILE * index = fopen(path, "wb");
+-	if (!index) { fprintf(stderr, "extract-maps: cannot write %s\n", path); return(true); }
+-	fputs("[\n", index);
++	size_t index_size = 1 << 16, index_len = 0;
++	char * index = (char *)malloc(index_size);
++	if (!index) return(true);
++	index_len += snprintf(index, index_size, "[\n");
+ 	int written = 0;
+ 	for (int i = 0; i < Session.Scenarios.Count(); i++) {
+ 		char const * name = Session.Scenarios[i]->Get_Filename();
+@@ -440,25 +495,40 @@
+ 		int got = in.Read(data, size);
+ 		in.Close();
+ 		if (got != size) { free(data); continue; }
+-		snprintf(path, sizeof(path), "%s/%s", dir, name);
+-		FILE * out = fopen(path, "wb");
+-		if (!out) { free(data); continue; }
+-		fwrite(data, 1, size, out);
+-		fclose(out);
++		bool wrote = ra2_launch_write_file(dir, name, data, (size_t)size) == 0;
+ 		free(data);
+-		char title[128] = "";
++		if (!wrote) { fprintf(stderr, "extract-maps: cannot write %s in %s\n", name, dir); continue; }
++		char title[256] = "";
+ 		wchar_t const * d = Session.Scenarios[i]->Description();
+ 		int n = 0;
+ 		for (; d && d[n] && n < 100; n++) {
+ 			unsigned c = (unsigned)d[n];
+-			title[n] = (c >= 32 && c < 127 && c != '"' && c != '\\') ? (char)c : '?';
++			title[n] = (c >= 32 && c < 127) ? (char)c : '?';
+ 		}
+ 		title[n] = 0;
+-		fprintf(index, "%s  {\"file\": \"%s\", \"name\": \"%s\", \"source\": \"game\", \"map\": \"%s\", \"players\": %d}\n", written ? "," : " ", name, title, name, players);
++		char source[512], jfile[512], jname[512], jtitle[512], jsource[1024];
++		MixFileClass * mix = NULL;
++		if (MixFileClass::Offset(name, NULL, &mix, NULL, NULL) && mix && mix->Filename) snprintf(source, sizeof(source), "%s/%s", mix->Filename, name);
++		else snprintf(source, sizeof(source), "loose");
++		char const * base = name;
++		for (char const * p = name; *p; ++p) if (*p == '/' || *p == '\\') base = p + 1;
++		Extract_Json(jfile, sizeof(jfile), base);
++		Extract_Json(jtitle, sizeof(jtitle), title);
++		Extract_Json(jsource, sizeof(jsource), source);
++		char row[2048];
++		int len = snprintf(row, sizeof(row), "%s  {\"file\": \"%s\", \"name\": \"%s\", \"source\": \"%s\", \"map\": \"%s\", \"players\": %d}\n", written ? "," : " ", jfile, jtitle, jsource, jfile, players);
++		if (index_len + len + 8 > index_size) {
++			index_size *= 2;
++			index = (char *)realloc(index, index_size);
++			if (!index) return(true);
++		}
++		memcpy(index + index_len, row, len);
++		index_len += len;
+ 		written++;
+ 	}
+-	fputs("]\n", index);
+-	fclose(index);
++	index_len += snprintf(index + index_len, index_size - index_len, "]\n");
++	if (ra2_launch_write_file(dir, "index.json", index, index_len) != 0) fprintf(stderr, "extract-maps: cannot write index.json in %s\n", dir);
++	free(index);
+ 	fprintf(stderr, "extract-maps: %d maps written to %s\n", written, dir);
+ 	return(true);
+ }
+diff --git a/platform/sdl/launch.cpp b/platform/sdl/launch.cpp
+--- a/platform/sdl/launch.cpp
++++ b/platform/sdl/launch.cpp
+@@ -8,8 +8,10 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <filesystem>
+ #include <map>
+ #include <string>
++#include "ra2port/win32_port.hpp"
+ 
+ namespace {
+ struct State {
+@@ -80,6 +82,47 @@
+     s.no_audio = no_audio != 0;
+ }
+ 
++// --extract-maps writes real host files: the game's own fopen is the port's, which sends a write to the overlay folder.
++// `name` is reduced to its last component. 0 when the file is written.
++int ra2_launch_write_file(const char *dir, const char *name, const void *data, size_t size)
++{
++    const char *base = name;
++    for (const char *p = name; *p; ++p) if (*p == '/' || *p == '\\') base = p + 1;
++    if (!*base || !strcmp(base, ".") || !strcmp(base, "..")) return 1;
++    std::error_code ec;
++    std::filesystem::create_directories(dir, ec);
++    std::string path = std::string(dir) + "/" + base;
++    FILE *f = fopen(path.c_str(), "wb");
++    if (!f) return 1;
++    size_t written = size ? fwrite(data, 1, size, f) : 0;
++    return (fclose(f) == 0 && written == size) ? 0 : 1;
++}
++
++// A map file of the player's own (Map= is a path): the game upper-cases the names it opens and on Windows reads a drive
++// path as a folder of the game, so the file is copied into the game's write folder under a plain name
++// (RPC_<name>.<ext>, letters, digits and '_' only), which the port's file system finds first. 0 when staged, `alias` is
++// the game's name for it.
++int ra2_launch_stage_map(const char *source, char *alias, size_t alias_size)
++{
++    namespace fs = std::filesystem;
++    std::error_code ec;
++    fs::path src(source);
++    if (!fs::is_regular_file(src, ec) || fs::file_size(src, ec) > (32u << 20)) return 1;
++    std::string stem = src.stem().string(), ext = src.extension().string(), name = "RPC_";
++    for (char c : stem) if (name.size() < 28) name += (isalnum((unsigned char)c) ? (char)toupper((unsigned char)c) : '_');
++    std::string e;
++    for (char c : ext) if (isalnum((unsigned char)c) && e.size() < 4) e += (char)toupper((unsigned char)c);
++    name += "." + (e.empty() ? std::string("MAP") : e);
++    if (name.size() + 1 > alias_size) return 1;
++    char host[1024];
++    ra2port::host_path_write(name.c_str(), host, sizeof host);
++    fs::create_directories(fs::path(host).parent_path(), ec);
++    fs::copy_file(src, host, fs::copy_options::overwrite_existing, ec);
++    if (ec) return 1;
++    snprintf(alias, alias_size, "%s", name.c_str());
++    return 0;
++}
++
+ const char *ra2_launch_file(void) { return state().file.empty() ? nullptr : state().file.c_str(); }
+ const char *ra2_launch_extract_dir(void) { return state().extract_dir.empty() ? nullptr : state().extract_dir.c_str(); }
+ const char *ra2_launch_title(void) { return state().title.empty() ? nullptr : state().title.c_str(); }
