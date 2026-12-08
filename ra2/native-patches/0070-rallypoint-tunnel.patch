@@ -1,0 +1,533 @@
+diff --git a/port/include/ra2port/rp_tunnel.h b/port/include/ra2port/rp_tunnel.h
+new file mode 100644
+index 0000000..5995f9e
+--- /dev/null
++++ b/port/include/ra2port/rp_tunnel.h
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Rallypoint tunnel mode for the game's network layer (port/src/rp_tunnel.cpp).
++//
++// The original game talks IPX; the port carries IPX as UDP (wsock32.cpp). When the launcher starts the game
++// through the Rallypoint agent there is no LAN: every datagram goes, wrapped in a CnCNet tunnel v2 header, to
++// the agent's local tunnel endpoint, which forwards it through the relay to the other player's agent.
++// Players are known by their tunnel ids (1..255 through Rallypoint: the last octet of the room address).
++// Inside the game a player's IPX node is a fake IPv4 address, 10.200.<id high>.<id low>, so the game's own
++// address bookkeeping (lobby list, connections) works unchanged.
++//
++// Configure before the game opens its IPX socket, from the launch file code (L3) or the RA2_TUNNEL_* variables:
++//   RA2_TUNNEL_ADDR=127.0.0.1:PORT   the agent's tunnel endpoint (required to switch tunnel mode on)
++//   RA2_TUNNEL_ID=N                  this player's tunnel id
++//   RA2_TUNNEL_TOKEN=32 hex digits   the agent's token (omit for a plain CnCNet tunnel)
++//   RA2_TUNNEL_PEERS=2,3             the other players' ids (a broadcast goes to each)
++//   RA2_TUNNEL_VERSION=2             only 2 exists
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// Tunnel mode is on (configured by the functions below or by RA2_TUNNEL_ADDR and RA2_TUNNEL_ID).
++bool rp_tunnel_active(void);
++// The fake IPv4 address (host byte order) of a player: 10.200.(id >> 8).(id & 255).
++uint32_t rp_tunnel_fake_ipv4(uint16_t tunnel_id);
++// Switches tunnel mode on. `addr` is the agent's address ("127.0.0.1"), `port` its tunnel port, `version` the
++// tunnel protocol (2), `token_hex` the agent's token as 32 hex digits (null or "" for none), `local_id` this
++// player's tunnel id. Returns false (and stays off) when an argument is unusable.
++bool rp_tunnel_configure(const char *addr, int port, int version, const char *token_hex, uint16_t local_id);
++// Registers another player: a broadcast goes to every registered peer. Peers heard from are added by themselves.
++void rp_tunnel_add_peer(uint16_t tunnel_id);
++// This player's tunnel id (0 when tunnel mode is off).
++uint16_t rp_tunnel_local_id(void);
++
++// ---- used by wsock32.cpp ----
++// Takes over the game's IPX socket `fd`: connects it to the agent, sends the token, starts the keep-alive.
++bool rp_tunnel_attach(int fd);
++bool rp_tunnel_owns(int fd);
++void rp_tunnel_detach(int fd);
++// Sends a game datagram to the node `ipv4` (host order), or to every peer when `broadcast`. Returns `length`.
++int rp_tunnel_send(int fd, const char *data, int length, uint32_t ipv4, bool broadcast);
++// Reads one game datagram: its length and the sender's fake address, or -1 with errno EWOULDBLOCK when only
++// tunnel housekeeping (token answer, ping) was waiting.
++int rp_tunnel_recv(int fd, char *buffer, int length, uint32_t *from_ipv4);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/port/src/rp_tunnel.cpp b/port/src/rp_tunnel.cpp
+new file mode 100644
+index 0000000..f44b3b9
+--- /dev/null
++++ b/port/src/rp_tunnel.cpp
+@@ -0,0 +1,221 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Rallypoint tunnel mode: see ra2port/rp_tunnel.h. The wire is the one the launcher's agent speaks
++// (launcher/core/src/agent.rs, ra2/README.md "Network play over the Rallypoint agent"):
++//   token   [FF FF][FF FF] "RPAU" token(16)          -> the agent answers with the 8-byte prefix alone
++//   game    [u16 BE sender][u16 BE receiver][payload] payload = the game's own [u32 CRC][packet]
++//   keep    [own id][FF FE][00]                        every 5 s, dropped by the agent
++//   ping    50 bytes, sender = receiver = 0            answered with its first 12 bytes
++#include "ra2port/rp_tunnel.h"
++
++#include <algorithm>
++#include <arpa/inet.h>
++#include <atomic>
++#include <chrono>
++#include <errno.h>
++#include <mutex>
++#include <netinet/in.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string>
++#include <string.h>
++#include <sys/socket.h>
++#include <thread>
++#include <unistd.h>
++#include <vector>
++
++namespace {
++const size_t kMaxPayload = 1020;   // the agent's limit
++
++struct Tunnel {
++    bool on = false;
++    struct sockaddr_in agent {};
++    uint8_t token[16] {};
++    bool has_token = false;
++    uint16_t id = 0;
++    std::vector<uint16_t> peers;
++    std::mutex lock;
++    int fd = -1;
++    std::atomic<bool> authed{false};
++    std::atomic<bool> stop{false};
++    std::thread keeper;
++};
++Tunnel &T() { static Tunnel *t = new Tunnel; return *t; }   // never destroyed: the exit handlers may still send
++
++bool log_on() { static int on = -1; if (on < 0) on = getenv("RA2_NATIVE_NET_LOG") ? 1 : 0; return on != 0; }
++
++bool hex16(const char *s, uint8_t out[16])
++{
++    if (!s || strlen(s) != 32) return false;
++    for (int i = 0; i < 16; ++i) {
++        unsigned v;
++        if (sscanf(s + 2 * i, "%2x", &v) != 1) return false;
++        out[i] = (uint8_t)v;
++    }
++    return true;
++}
++
++void raw_send(const uint8_t *d, size_t n)
++{
++    Tunnel &t = T();
++    if (t.fd >= 0) (void)send(t.fd, d, n, 0);
++}
++void send_auth()
++{
++    Tunnel &t = T();
++    uint8_t d[24] = {0xFF, 0xFF, 0xFF, 0xFF, 'R', 'P', 'A', 'U'};
++    memcpy(d + 8, t.token, 16);
++    raw_send(d, sizeof d);
++}
++void keep_alive_loop()
++{
++    Tunnel &t = T();
++    int tick = 0;
++    while (!t.stop) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(250));
++        ++tick;
++        if (t.has_token && !t.authed) {   // the token again until the agent has answered
++            if (tick % 4 == 0) send_auth();
++            continue;
++        }
++        if (tick % 20 == 0) {
++            uint8_t d[5] = {(uint8_t)(t.id >> 8), (uint8_t)t.id, 0xFF, 0xFE, 0};
++            raw_send(d, sizeof d);
++        }
++    }
++}
++void configure_from_env()
++{
++    static std::once_flag once;
++    std::call_once(once, [] {
++        const char *addr = getenv("RA2_TUNNEL_ADDR"), *id = getenv("RA2_TUNNEL_ID");
++        if (!addr || !*addr || !id || !*id) return;
++        std::string host(addr);
++        int port = 0;
++        size_t colon = host.rfind(':');
++        if (colon != std::string::npos) { port = atoi(host.c_str() + colon + 1); host.resize(colon); }
++        const char *version = getenv("RA2_TUNNEL_VERSION");
++        if (!rp_tunnel_configure(host.c_str(), port, version ? atoi(version) : 2, getenv("RA2_TUNNEL_TOKEN"), (uint16_t)atoi(id))) return;
++        if (const char *peers = getenv("RA2_TUNNEL_PEERS"))
++            for (const char *p = peers; *p;) {
++                rp_tunnel_add_peer((uint16_t)atoi(p));
++                while (*p && *p != ',') ++p;
++                if (*p == ',') ++p;
++            }
++    });
++}
++}  // namespace
++
++extern "C" {
++
++bool rp_tunnel_active(void) { configure_from_env(); return T().on; }
++
++uint32_t rp_tunnel_fake_ipv4(uint16_t id) { return (10u << 24) | (200u << 16) | id; }
++
++bool rp_tunnel_configure(const char *addr, int port, int version, const char *token_hex, uint16_t local_id)
++{
++    Tunnel &t = T();
++    if (version != 2 || port < 1 || port > 65535 || local_id == 0 || local_id >= 0xFFFE || !addr) {
++        fprintf(stderr, "[tunnel] not configured: version %d port %d id %u\n", version, port, (unsigned)local_id);
++        return false;
++    }
++    struct sockaddr_in a;
++    memset(&a, 0, sizeof a);
++    a.sin_family = AF_INET;
++    a.sin_port = htons((uint16_t)port);
++    if (inet_pton(AF_INET, addr, &a.sin_addr) != 1) { fprintf(stderr, "[tunnel] bad address '%s'\n", addr); return false; }
++    uint8_t tok[16];
++    bool has = token_hex && *token_hex;
++    if (has && !hex16(token_hex, tok)) { fprintf(stderr, "[tunnel] the token is not 32 hex digits\n"); return false; }
++    std::lock_guard<std::mutex> g(t.lock);
++    t.agent = a;
++    t.has_token = has;
++    if (has) memcpy(t.token, tok, 16);
++    t.id = local_id;
++    t.on = true;
++    fprintf(stderr, "[tunnel] on: agent %s:%d, id %u, %s\n", addr, port, (unsigned)local_id, has ? "token" : "no token");
++    return true;
++}
++
++void rp_tunnel_add_peer(uint16_t id)
++{
++    Tunnel &t = T();
++    std::lock_guard<std::mutex> g(t.lock);
++    if (id != 0 && id < 0xFFFE && id != t.id && std::find(t.peers.begin(), t.peers.end(), id) == t.peers.end()) t.peers.push_back(id);
++}
++
++uint16_t rp_tunnel_local_id(void) { return T().on ? T().id : 0; }
++
++bool rp_tunnel_attach(int fd)
++{
++    Tunnel &t = T();
++    std::lock_guard<std::mutex> g(t.lock);
++    if (!t.on || t.fd >= 0) return false;
++    if (connect(fd, (struct sockaddr *)&t.agent, sizeof t.agent) != 0) { perror("[tunnel] connect"); return false; }
++    t.fd = fd;
++    t.authed = !t.has_token;
++    if (t.has_token) send_auth();
++    t.stop = false;
++    t.keeper = std::thread(keep_alive_loop);
++    return true;
++}
++bool rp_tunnel_owns(int fd) { Tunnel &t = T(); std::lock_guard<std::mutex> g(t.lock); return t.on && t.fd == fd; }
++void rp_tunnel_detach(int fd)
++{
++    Tunnel &t = T();
++    {
++        std::lock_guard<std::mutex> g(t.lock);
++        if (t.fd != fd) return;
++        t.stop = true;
++    }
++    if (t.keeper.joinable()) t.keeper.join();
++    std::lock_guard<std::mutex> g(t.lock);
++    t.fd = -1;
++}
++
++int rp_tunnel_send(int fd, const char *data, int length, uint32_t ipv4, bool broadcast)
++{
++    Tunnel &t = T();
++    std::vector<uint16_t> to;
++    {
++        std::lock_guard<std::mutex> g(t.lock);
++        if (t.fd != fd) return length;
++        if (broadcast) to = t.peers;
++        else if ((ipv4 >> 16) == ((10u << 8) | 200u) && (ipv4 & 0xFFFF) != 0 && (ipv4 & 0xFFFF) != t.id) to.push_back((uint16_t)(ipv4 & 0xFFFF));
++    }
++    if (length < 0 || (size_t)length > kMaxPayload) return length;   // never sent by the game (640 at most)
++    for (uint16_t id : to) {
++        uint8_t d[4 + kMaxPayload];
++        d[0] = (uint8_t)(t.id >> 8); d[1] = (uint8_t)t.id; d[2] = (uint8_t)(id >> 8); d[3] = (uint8_t)id;
++        memcpy(d + 4, data, (size_t)length);
++        if (log_on()) fprintf(stderr, "tunnel: send %u -> %u %d bytes\n", (unsigned)t.id, (unsigned)id, length);
++        raw_send(d, 4 + (size_t)length);
++    }
++    return length;
++}
++
++int rp_tunnel_recv(int fd, char *buffer, int length, uint32_t *from_ipv4)
++{
++    Tunnel &t = T();
++    uint8_t d[4 + kMaxPayload + 8];
++    for (;;) {
++        ssize_t n = recv(fd, d, sizeof d, 0);
++        if (n < 0) return -1;   // errno from recv: EWOULDBLOCK when nothing is waiting
++        if (n == 8 && !memcmp(d, "\xFF\xFF\xFF\xFFRPAU", 8)) { t.authed = true; continue; }
++        if (n < 4) continue;
++        uint16_t sender = (uint16_t)(d[0] << 8 | d[1]), receiver = (uint16_t)(d[2] << 8 | d[3]);
++        if (sender == 0 && receiver == 0) {
++            if (n == 50) raw_send(d, 12);   // the ping: its first 12 bytes back
++            continue;
++        }
++        if (receiver != t.id || n < 5 || sender == 0 || sender >= 0xFFFE || sender == t.id) continue;
++        int payload = (int)n - 4;
++        if (payload > length) continue;     // larger than the game's buffer: not a game packet
++        rp_tunnel_add_peer(sender);
++        memcpy(buffer, d + 4, (size_t)payload);
++        if (from_ipv4) *from_ipv4 = rp_tunnel_fake_ipv4(sender);
++        if (log_on()) fprintf(stderr, "tunnel: recv %u -> %u %d bytes\n", (unsigned)sender, (unsigned)t.id, payload);
++        return payload;
++    }
++}
++
++}  // extern "C"
+diff --git a/port/src/wsock32.cpp b/port/src/wsock32.cpp
+index f5efd7e..99d008f 100644
+--- a/port/src/wsock32.cpp
++++ b/port/src/wsock32.cpp
+@@ -16,6 +16,7 @@
+ // reported as from node ip:port. Only standard sockets calls (and getifaddrs for
+ // the local address), so other ports can reuse it.
+ #include "ra2port/win32_port.hpp"
++#include "ra2port/rp_tunnel.h"
+ 
+ #include <algorithm>
+ #include <arpa/inet.h>
+@@ -202,8 +203,10 @@ uint16_t ipx_claim_port()
+ }
+ void ipx_node(uint8_t node[6])
+ {
+-    uint32_t address = ipx_local_address();
+-    uint16_t port = htons(ipx_claim_port());
++    // Rallypoint tunnel mode: this player's fake address (ra2port/rp_tunnel.h), the range's first port.
++    bool tunnel = rp_tunnel_active();
++    uint32_t address = tunnel ? htonl(rp_tunnel_fake_ipv4(rp_tunnel_local_id())) : ipx_local_address();
++    uint16_t port = htons(tunnel ? ipx_base_port : ipx_claim_port());
+     memcpy(node, &address, 4);
+     memcpy(node + 4, &port, 2);
+ }
+@@ -371,6 +374,7 @@ SOCKET ra2_socket(int family, int type, int protocol)
+ }
+ int closesocket(SOCKET s)
+ {
++    rp_tunnel_detach((int)s);
+     {
+         std::lock_guard<std::mutex> g(async_lock);
+         async_sockets.erase(s);
+@@ -389,6 +393,15 @@ int ra2_bind(SOCKET s, const void *address, int length)
+         const WinSockAddrIpx *w = (const WinSockAddrIpx *)address;
+         uint16_t number = ntohs(w->socket);
+         uint16_t port = 0;
++        if (number != 0 && rp_tunnel_active()) {
++            // The game's socket becomes the tunnel's: an ephemeral port, connected to the agent.
++            struct sockaddr_in any = udp_address(htonl(INADDR_ANY), 0);
++            if (bind((int)s, (struct sockaddr *)&any, sizeof any) != 0) return set_error();
++            if (!rp_tunnel_attach((int)s)) { wsa_error = 10049; return -1; }   // WSAEADDRNOTAVAIL
++            std::lock_guard<std::mutex> g(ipx_lock);
++            ipx_sockets[s].number = number;
++            return 0;
++        }
+         if (number != 0) {
+             port = ipx_claim_port();
+             if (port == 0) { wsa_error = 10048; return -1; }   // WSAEADDRINUSE: the range is full
+@@ -411,6 +424,11 @@ int ra2_sendto(SOCKET s, const char *buffer, int length, int flags, const void *
+     if (is_ipx(s)) {
+         const WinSockAddrIpx *w = (const WinSockAddrIpx *)to;
+         static const uint8_t broadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
++        if (rp_tunnel_owns((int)s)) {
++            uint32_t node;
++            memcpy(&node, w->nodenum, 4);
++            return rp_tunnel_send((int)s, buffer, length, ntohl(node), memcmp(w->nodenum, broadcast, 6) == 0);
++        }
+         if (memcmp(w->nodenum, broadcast, 6) == 0) {
+             // The limited broadcast on every port of the range; where it is refused, each
+             // interface's directed broadcast; then a unicast to each game heard from (see
+@@ -484,6 +502,27 @@ int ra2_recvfrom(SOCKET s, char *buffer, int length, int flags, void *from, int
+ {
+     struct sockaddr_in a;
+     socklen_t al = sizeof a;
++    if (rp_tunnel_owns((int)s)) {
++        uint32_t from_ip = 0;
++        int got = rp_tunnel_recv((int)s, buffer, length, &from_ip);
++        if (got < 0) return set_error();
++        if (from) {
++            WinSockAddrIpx w;
++            memset(&w, 0, sizeof w);
++            w.family = AF_IPX_WIN;
++            uint32_t node = htonl(from_ip);
++            uint16_t port = htons(ipx_base_port);
++            memcpy(w.nodenum, &node, 4);
++            memcpy(w.nodenum + 4, &port, 2);
++            {
++                std::lock_guard<std::mutex> g(ipx_lock);
++                w.socket = htons(ipx_sockets[s].number);
++            }
++            memcpy(from, &w, sizeof w);
++        }
++        if (fromlength) *fromlength = (int)sizeof(WinSockAddrIpx);
++        return got;
++    }
+     ssize_t n = recvfrom((int)s, buffer, (size_t)length, flags, (struct sockaddr *)&a, &al);
+     if (n < 0) return set_error();
+     if (is_ipx(s)) {
+diff --git a/tests/tunnel_driver.cpp b/tests/tunnel_driver.cpp
+new file mode 100644
+index 0000000..d87d044
+--- /dev/null
++++ b/tests/tunnel_driver.cpp
+@@ -0,0 +1,137 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// A stand-in for the game's network layer, driving port/src/wsock32.cpp and rp_tunnel.cpp the way
++// IPXInterfaceClass does (AF_IPX socket, IPX_ADDRESS query, bind, WSAAsyncSelect, broadcast, unicast).
++// Two copies talk through Rallypoint agents and a relay (launcher/core/examples/ra2n_tunnel_run.rs).
++// Each copy broadcasts a numbered lobby packet (magic 0xCDEF) 20 times a second, and answers every
++// packet it hears from another copy with a numbered private packet (magic 0xAA04, up to 546 bytes,
++// the game's largest). Exit 0 when the other copy's packets all arrived in order with a good checksum
++// and the sender's node was its fake address.
++// Build: see tests/tunnel_test.sh. Env: RA2_TUNNEL_* (ra2port/rp_tunnel.h), DRIVER_SECS.
++#include "ra2port/rp_tunnel.h"
++#include "ra2port/win32_port.hpp"
++#include <arpa/inet.h>
++#include <atomic>
++#include <chrono>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <thread>
++#include <vector>
++
++typedef unsigned int SOCKET;
++namespace ra2port {
++void unimplemented(const char *) {}
++static std::atomic<int> notifications{0};
++BOOL post_message(HWND, UINT, WPARAM, LPARAM) { notifications++; return 1; }
++}
++extern "C" {
++SOCKET ra2_socket(int, int, int);
++int ra2_bind(SOCKET, const void *, int);
++int ra2_sendto(SOCKET, const char *, int, int, const void *, int);
++int ra2_recvfrom(SOCKET, char *, int, int, void *, int *);
++int ra2_getsockopt(SOCKET, int, int, char *, int *);
++int WSAAsyncSelect(SOCKET, HWND, UINT, LONG);
++int WSAGetLastError(void);
++}
++#pragma pack(push, 1)
++struct Ipx { int16_t family; uint8_t net[4]; uint8_t node[6]; uint16_t socket; };
++#pragma pack(pop)
++
++static uint32_t crc_of(const uint8_t *p, size_t n)
++{
++    uint32_t c = 0;
++    for (size_t i = 0; i < n; i += 4) {
++        uint32_t w = 0;
++        memcpy(&w, p + i, n - i < 4 ? n - i : 4);
++        c = (c << 1 | c >> 31) + w;   // Add_CRC
++    }
++    return c;
++}
++// [u32 crc][CommHeader: magic, code, mask, id(4), forward(6)][product id if global][seq u32][fill]
++static std::vector<uint8_t> make(uint16_t magic, uint32_t seq, size_t total)
++{
++    size_t header = magic == 0xCDEF ? 16 : 14;
++    std::vector<uint8_t> p(total, 0);
++    memcpy(&p[4], &magic, 2);
++    p[6] = 1;                                   // data, no ack
++    memcpy(&p[8], &seq, 4);
++    if (header == 16) { uint16_t pid = 0xAA04; memcpy(&p[18], &pid, 2); }
++    memcpy(&p[4 + header], &seq, 4);
++    for (size_t i = 4 + header + 4; i < total; ++i) p[i] = (uint8_t)(seq * 31 + i);
++    uint32_t c = crc_of(&p[4], total - 4);
++    memcpy(&p[0], &c, 4);
++    return p;
++}
++int main()
++{
++    if (!rp_tunnel_active()) { fprintf(stderr, "driver: tunnel mode is off\n"); return 2; }
++    int secs = getenv("DRIVER_SECS") ? atoi(getenv("DRIVER_SECS")) : 10;
++    SOCKET query = ra2_socket(6, 2, 1000);
++    Ipx q;
++    memset(&q, 0, sizeof q);
++    q.family = 6;
++    ra2_bind(query, &q, sizeof q);
++    char opt[24] = {0};
++    int len = sizeof opt;
++    if (ra2_getsockopt(query, 1000, 0x4007, opt, &len) != 0) return 3;
++    uint32_t me;
++    memcpy(&me, opt + 8, 4);                    // IPX_ADDRESS_DATA.nodenum
++    uint32_t expect = htonl(rp_tunnel_fake_ipv4(rp_tunnel_local_id()));
++    if (me != expect) { fprintf(stderr, "driver: node address %08x, wanted %08x\n", me, expect); return 4; }
++
++    SOCKET s = ra2_socket(6, 2, 1000);
++    Ipx b;
++    memset(&b, 0, sizeof b);
++    b.family = 6;
++    b.socket = htons(0x1234);
++    if (ra2_bind(s, &b, sizeof b) != 0) { fprintf(stderr, "driver: bind failed %d\n", WSAGetLastError()); return 5; }
++    WSAAsyncSelect(s, (HWND)1, 0x400, 1);
++
++    uint32_t sent_lobby = 0, sent_private = 0, got_lobby = 0, got_private = 0, bad = 0, gaps = 0;
++    uint32_t next_lobby = 0, next_private = 0;
++    auto end = std::chrono::steady_clock::now() + std::chrono::seconds(secs);
++    auto next = std::chrono::steady_clock::now();
++    while (std::chrono::steady_clock::now() < end) {
++        if (std::chrono::steady_clock::now() >= next) {
++            next += std::chrono::milliseconds(50);
++            auto p = make(0xCDEF, sent_lobby++, 180);
++            Ipx to;
++            memset(&to, 0, sizeof to);
++            to.family = 6;
++            memset(to.node, 0xFF, 6);
++            ra2_sendto(s, (const char *)p.data(), (int)p.size(), 0, &to, sizeof to);
++        }
++        char buf[700];
++        Ipx from;
++        int fl = sizeof from;
++        int n = ra2_recvfrom(s, buf, sizeof buf, 0, &from, &fl);
++        if (n < 0) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); continue; }
++        if (n < 20 || crc_of((uint8_t *)buf + 4, n - 4) != *(uint32_t *)buf) { bad++; continue; }
++        uint16_t magic = *(uint16_t *)(buf + 4);
++        uint32_t seq;
++        uint32_t ip;
++        memcpy(&ip, from.node, 4);
++        if ((ntohl(ip) >> 16) != 0x0AC8 || from.family != 6) { bad++; continue; }
++        if (magic == 0xCDEF) {
++            memcpy(&seq, buf + 20, 4);
++            if (seq != next_lobby) gaps += seq > next_lobby ? seq - next_lobby : 0;
++            next_lobby = seq + 1;
++            got_lobby++;
++            auto p = make(0xAA04, sent_private++, 100 + (sent_private * 37) % 447);   // unicast to the sender's node
++            Ipx to;
++            memset(&to, 0, sizeof to);
++            to.family = 6;
++            memcpy(to.node, from.node, 6);
++            ra2_sendto(s, (const char *)p.data(), (int)p.size(), 0, &to, sizeof to);
++        } else if (magic == 0xAA04) {
++            memcpy(&seq, buf + 18, 4);
++            if (seq != next_private) gaps += seq > next_private ? seq - next_private : 0;
++            next_private = seq + 1;
++            got_private++;
++        } else bad++;
++    }
++    fprintf(stderr, "driver %u: sent lobby %u private %u, got lobby %u private %u, bad %u, gaps %u, notifications %d\n",
++            (unsigned)rp_tunnel_local_id(), sent_lobby, sent_private, got_lobby, got_private, bad, gaps, ra2port::notifications.load());
++    // the other copy started or stopped a little before or after this one: a few lost at the edges are fine
++    return bad == 0 && got_lobby > 20 && got_private > 20 && gaps <= 2 ? 0 : 1;
++}
+diff --git a/tests/tunnel_test.sh b/tests/tunnel_test.sh
+new file mode 100755
+index 0000000..5d3459f
+--- /dev/null
++++ b/tests/tunnel_test.sh
+@@ -0,0 +1,11 @@
++#!/bin/sh
++# Builds tests/tunnel_driver.cpp (the real port/src/wsock32.cpp and rp_tunnel.cpp under a stand-in game) for Linux.
++# Prints the path of the program. Run two of them with RA2_TUNNEL_* set (ra2n_tunnel_run example).
++set -e
++here=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
++out=${1:-/tmp/ra2-tunnel-driver}
++mkdir -p "$out"
++# wsock32.cpp sets sin_len, which Linux sockaddr_in does not have
++sed 's/bsd->sin_len = sizeof \*bsd;//' "$here/port/src/wsock32.cpp" > "$out/wsock32_linux.cpp"
++c++ -std=c++17 -O1 -I"$here/port/include" -pthread "$out/wsock32_linux.cpp" "$here/port/src/rp_tunnel.cpp" "$here/tests/tunnel_driver.cpp" -o "$out/tunnel_driver"
++echo "$out/tunnel_driver"

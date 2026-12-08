@@ -503,8 +503,10 @@ pub const MAX_RA2_DATAGRAM: usize = 640;
 /// made? Its layout (`ra2/engine/engine/net/wire.hpp`, `channel.hpp`, byte-exact with gamemd's UDPInterfaceClass and
 /// ConnectionClass) is `[u32 LE checksum][channel packet]`; the checksum is `crc = rotl1(crc) + word` over the packet's
 /// little-endian 32-bit words, a 1..3 byte tail read as a zero-padded word. The packet is a private channel packet (magic
-/// 0xAA04, Yuri's Revenge's product id, 14-byte header) or a global one (magic 0x1236, 16-byte header), both with code 0
-/// to 2 (data with ack, data without, ack) and a zero router byte. Like `is_game_packet` for Generals, the relay carries
+/// = the product id: 0xAA03 Red Alert 2, 0xAA04 Yuri's Revenge, 14-byte header) or a global one (magic 0x1236, or the lobby
+/// channel's 0xCDEF, 16-byte header: the 14 plus the product id), both with code 0 to 2 (data with ack, data without,
+/// ack) and a zero router byte. Those are the four magics the original's `IPXManagerClass` creates (`ipxmgr.cpp`:
+/// `GlobalChannel` 0x1236, `LobbyChannel` 0xCDEF, the private and multicast channels `ProductID`). Like `is_game_packet` for Generals, the relay carries
 /// nothing else.
 pub fn is_ra2_game_packet(p: &[u8]) -> bool {
     if p.len() < 6 || p.len() > MAX_RA2_DATAGRAM {
@@ -512,8 +514,8 @@ pub fn is_ra2_game_packet(p: &[u8]) -> bool {
     }
     let (sum, pkt) = (u32::from_le_bytes([p[0], p[1], p[2], p[3]]), &p[4..]);
     let header = match u16::from_le_bytes([pkt[0], pkt[1]]) {
-        0xAA04 => 14,
-        0x1236 => 16,
+        0xAA03 | 0xAA04 => 14,
+        0x1236 | 0xCDEF => 16,
         _ => return false,
     };
     pkt.len() >= header && pkt[2] <= 2 && pkt[3] == 0 && ra2_checksum(pkt) == sum
@@ -792,6 +794,22 @@ mod tests {
             hex("0212eb80361200000000000000000000000004aa68656c6c6f"),   // global (lobby), ack wanted
             hex("b09114aa361202000000000000000000000004aa"),             // global ack
         ];
+        // The original game's own channels (layout from the decompilation's `CommHeaderType`/`GlobalHeaderType`, checksum
+        // from `Build_Packet_CRC`): Red Alert 2's private channel (0xAA03), and the lobby channel (0xCDEF) of both games.
+        for (magic, header) in [(0xAA03u16, 14usize), (0xAA04, 14), (0xCDEF, 16), (0x1236, 16)] {
+            let mut pkt = vec![0u8; header + 3];
+            pkt[..2].copy_from_slice(&magic.to_le_bytes());
+            pkt[2] = 1;
+            pkt[4] = 9;
+            if header == 16 {
+                pkt[14..16].copy_from_slice(&0xAA03u16.to_le_bytes());
+            }
+            let p = [&ra2_checksum(&pkt).to_le_bytes()[..], &pkt].concat();
+            assert!(is_ra2_game_packet(&p), "magic {magic:04x}");
+        }
+        let mut other = vec![0u8; 14];
+        other[..2].copy_from_slice(&0xAA02u16.to_le_bytes());
+        assert!(!is_ra2_game_packet(&[&ra2_checksum(&other).to_le_bytes()[..], &other].concat()), "Tiberian Sun's id");
         for (n, a) in real.iter().enumerate() {
             assert!(is_ra2_game_packet(a), "packet {n}");
             for i in 0..a.len() {
