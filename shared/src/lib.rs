@@ -504,21 +504,23 @@ pub const MAX_RA2_DATAGRAM: usize = 640;
 /// ConnectionClass) is `[u32 LE checksum][channel packet]`; the checksum is `crc = rotl1(crc) + word` over the packet's
 /// little-endian 32-bit words, a 1..3 byte tail read as a zero-padded word. The packet is a private channel packet (magic
 /// = the product id: 0xAA03 Red Alert 2, 0xAA04 Yuri's Revenge, 14-byte header) or a global one (magic 0x1236, or the lobby
-/// channel's 0xCDEF, 16-byte header: the 14 plus the product id), both with code 0 to 2 (data with ack, data without,
-/// ack) and a zero router byte. Those are the four magics the original's `IPXManagerClass` creates (`ipxmgr.cpp`:
-/// `GlobalChannel` 0x1236, `LobbyChannel` 0xCDEF, the private and multicast channels `ProductID`). Like `is_game_packet` for Generals, the relay carries
-/// nothing else.
+/// channel's 0xCDEF, 16-byte header: the 14 plus the product id), all with code 0 to 2 (data with ack, data without,
+/// ack). The global and lobby channels also need a zero router byte; the private channel's third byte is connection
+/// state the game leaves alone on IPX (`ConnectionClass::Send_Packet` only fills it for the internet packet router,
+/// and `Receive_Packet` never checks it), so the real engine sends it nonzero. Those are the four magics the
+/// original's `IPXManagerClass` creates (`ipxmgr.cpp`: `GlobalChannel` 0x1236, `LobbyChannel` 0xCDEF, the private and
+/// multicast channels `ProductID`). Like `is_game_packet` for Generals, the relay carries nothing else.
 pub fn is_ra2_game_packet(p: &[u8]) -> bool {
     if p.len() < 6 || p.len() > MAX_RA2_DATAGRAM {
         return false;
     }
     let (sum, pkt) = (u32::from_le_bytes([p[0], p[1], p[2], p[3]]), &p[4..]);
-    let header = match u16::from_le_bytes([pkt[0], pkt[1]]) {
-        0xAA03 | 0xAA04 => 14,
-        0x1236 | 0xCDEF => 16,
+    let (private, header) = match u16::from_le_bytes([pkt[0], pkt[1]]) {
+        0xAA03 | 0xAA04 => (true, 14),
+        0x1236 | 0xCDEF => (false, 16),
         _ => return false,
     };
-    pkt.len() >= header && pkt[2] <= 2 && pkt[3] == 0 && ra2_checksum(pkt) == sum
+    pkt.len() >= header && pkt[2] <= 2 && (private || pkt[3] == 0) && ra2_checksum(pkt) == sum
 }
 
 /// The Red Alert 2 engine's datagram checksum (`packet_crc` in `ra2/engine/engine/net/wire.cpp`).
@@ -782,8 +784,9 @@ mod tests {
         assert!(!is_game_packet(&[0u8; 64]));
     }
 
-    /// Datagrams the Red Alert 2 engine's own NetManager sent through a V2 tunnel socket (captured with a small C++
-    /// program linking `engine/net` and `engine/mp/mp_net.cpp`), tunnel header removed.
+    /// Datagrams the Red Alert 2 engine's own NetManager sent through a V2 tunnel socket (the first five captured with
+    /// a small C++ program linking `engine/net` and `engine/mp/mp_net.cpp`; the last three are the real engine's,
+    /// captured from its tunnel socket in a network match), tunnel header removed.
     #[test]
     fn recognises_real_ra2_game_packets_and_nothing_else() {
         let hex = |s: &str| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
@@ -793,6 +796,9 @@ mod tests {
             hex("2050150004aa020000000000000000000000"),                 // private ack
             hex("0212eb80361200000000000000000000000004aa68656c6c6f"),   // global (lobby), ack wanted
             hex("b09114aa361202000000000000000000000004aa"),             // global ack
+            hex("0ca932cb04aa0133000000000000000000001900000a0000000000000000000a"), // private frame, nonzero Field3
+            hex("649214aa361202002d00000000000000000004aa"),             // global 20-byte reply
+            hex("e540b131361201000000000000000000000004aa0f000000486f737400000000000000000000000000000000000000000000000000000000000000000000000000000002000000"), // global 71-byte progress report
         ];
         // The original game's own channels (layout from the decompilation's `CommHeaderType`/`GlobalHeaderType`, checksum
         // from `Build_Packet_CRC`): Red Alert 2's private channel (0xAA03), and the lobby channel (0xCDEF) of both games.

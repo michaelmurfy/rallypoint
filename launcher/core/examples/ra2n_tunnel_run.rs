@@ -18,12 +18,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn spawn_relay() -> (String, Arc<AtomicBool>) {
+fn spawn_relay(serials: &str) -> (String, Arc<AtomicBool>) {
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
     sock.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
     let addr = sock.local_addr().unwrap().to_string();
     let stop = Arc::new(AtomicBool::new(false));
-    let mut server = Server::new(Serials::parse("AAA\nBBB\n"));
+    let mut server = Server::new(Serials::parse(serials));
     server.set_open(true);
     let mut n = 0u64;
     server.set_rng(Box::new(move || {
@@ -66,18 +66,25 @@ fn main() {
         assert!(!cmd.is_empty(), "usage: ra2n_tunnel_run <program> [args...] | --env-dir <dir>");
     }
     let secs: u64 = std::env::var("RA2N_RUN_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
-    let (server, stop) = spawn_relay();
-    let a = Agent::start(&server, "AAA", "ra2:tunnel", "pw", None).expect("agent a");
-    let b = Agent::start(&server, "BBB", "ra2:tunnel", "pw", None).expect("agent b");
-    let (ia, ib) = (wait_connected(&a), wait_connected(&b));
-    eprintln!("relay {server}: ids {ia} and {ib}");
+    // RA2N_AGENTS=3: three agents in the room (a three-player match), else two.
+    let serials: &[&str] = if std::env::var("RA2N_AGENTS").as_deref() == Ok("3") {
+        &["AAA", "BBB", "CCC"]
+    } else {
+        &["AAA", "BBB"]
+    };
+    let (server, stop) = spawn_relay(&serials.join("\n"));
+    let agents: Vec<Agent> = serials.iter().map(|s| Agent::start(&server, s, "ra2:tunnel", "pw", None).expect("agent")).collect();
+    let ids: Vec<u8> = agents.iter().map(wait_connected).collect();
+    eprintln!("relay {server}: ids {}", ids.iter().map(u8::to_string).collect::<Vec<_>>().join(" "));
     let hex = |t: [u8; 16]| t.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut children = Vec::new();
-    for (n, (agent, id, other)) in [(&a, ia, ib), (&b, ib, ia)].into_iter().enumerate() {
+    let names = ["a", "b", "c"];
+    for (n, (agent, id)) in agents.iter().zip(ids.iter()).enumerate() {
+        let peers: Vec<String> = ids.iter().filter(|i| *i != id).map(u8::to_string).collect();
         let token = agent.arm_tunnel();
         if let Some(dir) = &env_dir {
-            let body = format!("RA2_TUNNEL_ADDR=127.0.0.1:{}\nRA2_TUNNEL_ID={id}\nRA2_TUNNEL_TOKEN={}\nRA2_TUNNEL_PEERS={other}\n", agent.tunnel_port(), hex(token));
-            std::fs::write(dir.join(if n == 0 { "a.env" } else { "b.env" }), body).expect("write env");
+            let body = format!("RA2_TUNNEL_ADDR=127.0.0.1:{}\nRA2_TUNNEL_ID={id}\nRA2_TUNNEL_TOKEN={}\nRA2_TUNNEL_PEERS={}\n", agent.tunnel_port(), hex(token), peers.join(","));
+            std::fs::write(dir.join(format!("{}.env", names[n])), body).expect("write env");
             continue;
         }
         let child = Command::new(&cmd[0])
@@ -85,11 +92,11 @@ fn main() {
             .env("RA2_TUNNEL_ADDR", format!("127.0.0.1:{}", agent.tunnel_port()))
             .env("RA2_TUNNEL_ID", id.to_string())
             .env("RA2_TUNNEL_TOKEN", hex(token))
-            .env("RA2_TUNNEL_PEERS", other.to_string())
+            .env("RA2_TUNNEL_PEERS", peers.join(","))
             .env("RA2_NATIVE_NET_LOG", "")
             .spawn()
             .expect("spawn");
-        children.push((id, child));
+        children.push((*id, child));
     }
     if let Some(dir) = &env_dir {
         eprintln!("environments in {}; waiting up to {secs} s (or until {}/stop exists)", dir.display(), dir.display());
@@ -97,14 +104,16 @@ fn main() {
         while Instant::now() < end && !dir.join("stop").exists() {
             std::thread::sleep(Duration::from_millis(200));
         }
-        if let (Some(da), Some(db)) = (a.diagnostics(), b.diagnostics()) {
-            eprintln!("agents: {ia} up {} down {} kbps, {ib} up {} down {} kbps (last second)", da.up_kbps, da.down_kbps, db.up_kbps, db.down_kbps);
-        }
+        let diag: Vec<String> = agents.iter().zip(ids.iter()).map(|(a, i)| match a.diagnostics() {
+            Some(d) => format!("{i} up {} down {} kbps", d.up_kbps, d.down_kbps),
+            None => format!("{i} no stats"),
+        }).collect();
+        eprintln!("agents: {} (last second)", diag.join(", "));
         stop.store(true, Ordering::Relaxed);
         return;
     }
     let end = Instant::now() + Duration::from_secs(secs);
-    let mut codes: Vec<Option<i32>> = vec![None; 2];
+    let mut codes: Vec<Option<i32>> = vec![None; agents.len()];
     while Instant::now() < end && codes.iter().any(|c| c.is_none()) {
         for (i, (_, c)) in children.iter_mut().enumerate() {
             if codes[i].is_none() {
@@ -124,8 +133,10 @@ fn main() {
             eprintln!("player {id}: exit {:?}", codes[i]);
         }
     }
-    if let Some(d) = a.diagnostics() {
-        eprintln!("agent {ia}: up {} down {} kbps (last second)", d.up_kbps, d.down_kbps);
+    for (agent, id) in agents.iter().zip(ids.iter()) {
+        if let Some(d) = agent.diagnostics() {
+            eprintln!("agent {id}: up {} down {} kbps (last second)", d.up_kbps, d.down_kbps);
+        }
     }
     stop.store(true, Ordering::Relaxed);
     std::process::exit(if codes.iter().all(|c| matches!(c, Some(0) | None)) { 0 } else { 1 });

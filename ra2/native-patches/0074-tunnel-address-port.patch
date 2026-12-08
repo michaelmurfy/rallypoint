@@ -1,0 +1,58 @@
+diff --git a/port/include/ra2port/rp_tunnel.h b/port/include/ra2port/rp_tunnel.h
+index 252e33f..6898845 100644
+--- a/port/include/ra2port/rp_tunnel.h
++++ b/port/include/ra2port/rp_tunnel.h
+@@ -26,6 +26,9 @@ extern "C" {
+ bool rp_tunnel_active(void);
+ // The fake IPv4 address (host byte order) of a player: 10.200.(id >> 8).(id & 255).
+ uint32_t rp_tunnel_fake_ipv4(uint16_t tunnel_id);
++// The game port every tunnel address carries (the port layer's base port, so the launch file code can
++// fill player addresses the game recognises its senders by).
++uint16_t rp_tunnel_fake_port(void);
+ // Switches tunnel mode on. `addr` is the agent's address ("127.0.0.1"), `port` its tunnel port, `version` the
+ // tunnel protocol (2), `token_hex` the agent's token as 32 hex digits (null or "" for none), `local_id` this
+ // player's tunnel id. Returns false (and stays off) when an argument is unusable.
+diff --git a/port/src/wsock32.cpp b/port/src/wsock32.cpp
+index 235ce33..a0979e9 100644
+--- a/port/src/wsock32.cpp
++++ b/port/src/wsock32.cpp
+@@ -98,6 +98,9 @@ uint16_t ipx_first_port()
+     return port >= 1024 && port <= 65535 - ipx_port_count ? (uint16_t)port : (uint16_t)26300;
+ }
+ const uint16_t ipx_base_port = ipx_first_port();
++// Rallypoint tunnel mode (ra2port/rp_tunnel.h): the game port every tunnel address carries, so the
++// launch file code fills player addresses the game recognises its senders by.
++extern "C" uint16_t rp_tunnel_fake_port(void) { return ipx_base_port; }
+ struct IpxSocket { uint16_t number = 0; };
+ std::mutex ipx_lock;
+ std::map<SOCKET, IpxSocket> ipx_sockets;
+diff --git a/yr/glue/launch_native.inc b/yr/glue/launch_native.inc
+index 7442826..c3a2e19 100644
+--- a/yr/glue/launch_native.inc
++++ b/yr/glue/launch_native.inc
+@@ -19,10 +19,12 @@ int ra2_launch_has_section(const char * section);
+ // L4's tunnel (port/src/rp_tunnel.cpp). Weak stand-ins so this builds without it; the real ones win at link time.
+ bool rp_tunnel_active(void);
+ unsigned int rp_tunnel_fake_ipv4(unsigned short tunnel_id);
++unsigned short rp_tunnel_fake_port(void);
+ bool rp_tunnel_configure(const char * addr, int port, int version, const char * token_hex, unsigned short local_id);
+ void rp_tunnel_add_peer(unsigned short tunnel_id);
+ __attribute__((weak)) bool rp_tunnel_active(void) { return(false); }
+ __attribute__((weak)) unsigned int rp_tunnel_fake_ipv4(unsigned short id) { return(0x0AC80000u | id); }
++__attribute__((weak)) unsigned short rp_tunnel_fake_port(void) { return(0); }
+ __attribute__((weak)) bool rp_tunnel_configure(const char *, int, int, const char *, unsigned short) { return(false); }
+ __attribute__((weak)) void rp_tunnel_add_peer(unsigned short) {}
+ }
+@@ -296,8 +298,11 @@ bool Launch_Fill(bool network)
+ 		who->Slot.Time = -1;
+ 		if (network) {
+ 			unsigned int ip = rp_tunnel_fake_ipv4((unsigned short)s.tunnel);
++			// The tunnel's game port (Rallypoint 0074): the port layer reports every player under it, and the
++			// game matches senders by the whole node (Is_Same_Node), so the filled address must carry it too.
++			unsigned short port = rp_tunnel_fake_port();
+ 			NetNumType net = { 0, 0, 0, 0 };
+-			NetNodeType node = { (unsigned char)(ip >> 24), (unsigned char)(ip >> 16), (unsigned char)(ip >> 8), (unsigned char)ip, 0, 0 };
++			NetNodeType node = { (unsigned char)(ip >> 24), (unsigned char)(ip >> 16), (unsigned char)(ip >> 8), (unsigned char)ip, (unsigned char)(port >> 8), (unsigned char)port };
+ 			who->Address.Set_Address(net, node, 0);
+ 		}
+ 		Session.Players.Add(who);

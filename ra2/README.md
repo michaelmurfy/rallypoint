@@ -122,15 +122,18 @@ The game's IPX socket becomes the tunnel socket
 - The socket is connected to the agent, so only the agent can talk to it. It sends the token (`FFFFFFFF RPAU` + 16
   bytes) until the agent answers, then a keep-alive every 5 s, and answers pings. Every game datagram is
   `[u16 BE own id][u16 BE receiver id][the game's [u32 CRC][packet]]`.
-- A player is the fake IPX node `10.200.<id high>.<id low>`, port 26300: that is the address the game sees as the sender
-  of every datagram and is what it unicasts to. A broadcast (the lobby, `FF:FF:FF:FF:FF:FF`) goes to every peer; ids heard
-  from are added to the peers.
+- A player is the fake IPX node `10.200.<id high>.<id low>`, port 26300 (or `RA2_NATIVE_IPX_PORT`): that is the address
+  the game sees as the sender of every datagram and is what it unicasts to. A broadcast (the lobby,
+  `FF:FF:FF:FF:FF:FF`) goes to every peer; ids heard from are added to the peers. The launch file code fills the same
+  port into the player addresses (patch 0074), so the game recognises the senders.
 - What the game sends: `[u32 CRC][CommHeader: magic u16, code u8, router mask u8, packet id u32, 6 bytes of forwarding]`.
   Global channel (magic 0x1236) and lobby channel (0xCDEF) carry the 2-byte product id after the header (16 bytes); the
   private channels use the product id as their magic (0xAA03 Red Alert 2, 0xAA04 Yuri's Revenge) with the 14-byte header.
   The CRC is `crc = rotl1(crc) + word` over the packet. The datagram is at most 4 + 639 bytes (the engine sends at most
-  550). `is_ra2_game_packet` (shared) accepts exactly those four magics. **A relay and agents from before this change drop
-  0xAA03 and 0xCDEF packets: the relay must be redeployed with the launcher.**
+  550). `is_ra2_game_packet` (shared) accepts exactly those four magics; on the private channels the third byte is
+  connection state the game leaves alone (not a router mask), so the filter ignores it. **A relay and agents from before
+  this change drop 0xAA03 and 0xCDEF packets, and every private packet with that byte set: the relay must be redeployed
+  with the launcher.**
 - Test without the game: `sh ra2/native/tests/tunnel_test.sh <dir>` builds a stand-in game that drives the real
   `wsock32.cpp` and `rp_tunnel.cpp`; `cargo run -p generals-core --example ra2n_tunnel_run -- <dir>/tunnel_driver` runs two of
   them through two agents and a relay. With `--env-dir <dir>` it writes the environments for
