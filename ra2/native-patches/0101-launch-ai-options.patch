@@ -1,0 +1,189 @@
+diff --git a/yr/fixups.json b/yr/fixups.json
+--- a/yr/fixups.json
++++ b/yr/fixups.json
+@@ -1918,6 +1918,48 @@
+    "old": "\twhile (Select_Game(fade)) {",
+    "new": "\t{\n\t\textern bool Yr_Launch_Extract(void);   // NATIVE (L3): --extract-maps writes the maps and ends\n\t\tif (Yr_Launch_Extract()) {\n\t\t\treturn;\n\t\t}\n\t}\n\twhile (Select_Game(fade)) {",
+    "why": "NATIVE (L3): --extract-maps runs once the game data and the scenario list are loaded, with no menu."
++  },
++  {
++   "file": "src/scenario.cpp",
++   "old": "\tRule->Addition(ini);\n\tSession.Update_Progress(45);\n",
++   "new": "\tRule->Addition(ini);\n\t{\n\t\textern void Yr_Launch_Apply_Rules(void);   // NATIVE (Rallypoint 0101): the launch file's rules overrides, after every rules file is read\n\t\tYr_Launch_Apply_Rules();\n\t}\n\tSession.Update_Progress(45);\n",
++   "why": "NATIVE (Rallypoint 0101): AutoRepair, CrateMinimum and the AIBoost team delays are applied once all rules (rulesmd.ini, the map's own) are read, the way CnCNet's spawner overrides them. No effect without those launch keys."
++  },
++  {
++   "file": "src/scenario.cpp",
++   "old": "\t\t\tHouses[i]->PickEnemyTimer = Rule->AIHateDelays[Houses[i]->Difficulty];\n",
++   "new": "\t\t\t{\n\t\t\t\textern void Yr_Launch_Boost_House(HouseClass * house);   // NATIVE (Rallypoint 0101): AIBoost, computer houses only\n\t\t\t\tYr_Launch_Boost_House(Houses[i]);\n\t\t\t}\n\t\t\tHouses[i]->PickEnemyTimer = Rule->AIHateDelays[Houses[i]->Difficulty];\n",
++   "why": "NATIVE (Rallypoint 0101): the computer houses' difficulty floor, build and repair delays, build time, cost and starting credits for the launch file's AIBoost. Nothing changes without it."
++  },
++  {
++   "file": "src/event.cpp",
++   "old": "\t\t\tif ((Session.Type == GAME_INTERNET && Game::Network::Tournament) || house->FUN_0050B730()) {\n\t\t\t\thouse->Flag_To_Die();\n",
++   "new": "\t\t\tif ((Session.Type == GAME_INTERNET && Game::Network::Tournament) || house->FUN_0050B730()) {\n\t\t\t\t{\n\t\t\t\t\textern bool Yr_Launch_Takeover(void);   // NATIVE (Rallypoint 0101)\n\t\t\t\t\textern void Yr_Launch_Take_Over(HouseClass * house);\n\t\t\t\t\tif (Yr_Launch_Takeover() && house->FUN_0050B730()) {\n\t\t\t\t\t\tYr_Launch_Take_Over(house);   // the launch file's AITakeover: the computer plays on, the house is not defeated\n\t\t\t\t\t\tbreak;\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\thouse->Flag_To_Die();\n",
++   "why": "NATIVE (Rallypoint 0101): AITakeover. A player whose connection is lost is handed to the computer (the original's own takeover, the one a recording replays) instead of being defeated. The event runs on every machine at the same frame, so the games stay equal."
++  },
++  {
++   "file": "src/queue.cpp",
++   "old": "if (Session.Play && DoList[j].Type == EventClass::EXIT) {",
++   "new": "if ((Session.Play || Yr_Launch_Takeover()) && DoList[j].Type == EventClass::EXIT) {   // NATIVE (Rallypoint 0101): AITakeover, the replay's takeover also for a live player who leaves",
++   "why": "NATIVE (Rallypoint 0101): AITakeover for a player who leaves (EXIT event). The original already hands the house to the computer when a recording plays; the launch file switches the same code on for a live game."
++  },
++  {
++   "file": "src/queue.cpp",
++   "old": "// FUNCTION: GAMEMD 0x0064C380\nint __fastcall Execute_DoList(",
++   "new": "extern bool Yr_Launch_Takeover(void);   // NATIVE (Rallypoint 0101, glue/launch_native.inc)\n// FUNCTION: GAMEMD 0x0064C380\nint __fastcall Execute_DoList(",
++   "why": "NATIVE (Rallypoint 0101): declaration for the AITakeover test."
++  },
++  {
++   "file": "src/scenario.cpp",
++   "old": "\t\tcount = MIN(count, Rule->CrateMaximum);\n",
++   "new": "\t\tcount = MIN(count, Rule->CrateMaximum);\n\t\t{ extern void Yr_Launch_Log_Crates(int count); Yr_Launch_Log_Crates(count); }   // NATIVE (Rallypoint 0101): the launch log says how many crates start\n",
++   "why": "NATIVE (Rallypoint 0101): log line for the launch file's CrateMinimum; no effect on the game."
++  },
++  {
++   "file": "src/mainloop.cpp",
++   "old": "\t\tFrame++;\n\t\tif (DAT_00B07784 != 0 && DAT_00B07784 < Frame) {",
++   "new": "\t\tFrame++;\n\t\t{\n\t\t\textern void Yr_Launch_Log_Frame(void);   // NATIVE (Rallypoint 0101): a status line every 250 frames of a launched game\n\t\t\tYr_Launch_Log_Frame();\n\t\t}\n\t\tif (DAT_00B07784 != 0 && DAT_00B07784 < Frame) {",
++   "why": "NATIVE (Rallypoint 0101): the launch log's per-house status (credits, buildings, units) every 250 frames, to see what the options did. Reads state only."
+   }
+  ]
+ }
+diff --git a/yr/glue/launch_native.inc b/yr/glue/launch_native.inc
+--- a/yr/glue/launch_native.inc
++++ b/yr/glue/launch_native.inc
+@@ -31,6 +31,12 @@
+ 
+ namespace {
+ 
++// The launch file's own options (Rallypoint 0101). Every machine reads the same file, so every machine applies the same
++// values at the same point of the scenario start; nothing here reads a clock or a local random number.
++int launch_ai_boost = 0;          // 0 off, 1..3
++int launch_crate_minimum = 0;     // 0 off
++bool launch_auto_repair = false;
++bool launch_takeover = false;     // network only
+ bool launch_started = false;      // a match was set up: when Select_Game comes round again the process ends
+ char launch_error[256];
+ 
+@@ -204,8 +210,8 @@
+ 	if (waypoints < humans + ais) return(Launch_Fail("the map has too few start positions", map));
+ 
+ 	// The game mode (MPModesMD.ini index, 1-based in the file, 0-based in the game).
+-	if (gmode - 1 >= 64) return(Launch_Fail("GameMode out of range", NULL));
+-	Session.Options.MPModeIndex = gmode - 1;
++	// The number is the game's own MPModeIndex, the key in MPModesMD.ini [MultiplayerModes] (1 is Battle), not a list position.
++	Session.Options.MPModeIndex = gmode;
+ 	Session.MPGameMode = MultiplayerGameMode::Get(Session.Options.MPModeIndex);
+ 	if (!Session.MPGameMode) return(Launch_Fail("there is no such GameMode in MPModesMD.ini", NULL));
+ 	WideWstring message;
+@@ -317,6 +323,14 @@
+ 		Session.MasterPlayerID = -1;
+ 		for (int k2 = 0; k2 < count; k2++) if (order[k2] == 0) Session.HostAddress = Session.Players[k2]->Address;
+ 	}
++	// Options with no original lobby equivalent (README "The launch file"); absent or off = the original game.
++	int boost, crate_min;
++	if (!Launch_Int("Game", "AIBoost", 0, 3, 0, &boost)) return(false);
++	if (!Launch_Int("Game", "CrateMinimum", 0, 255, 0, &crate_min)) return(false);
++	launch_ai_boost = boost;
++	launch_crate_minimum = crate_min;
++	launch_auto_repair = Launch_Yes(ra2_launch_get("Game", "AutoRepair", NULL), false);
++	launch_takeover = network && Launch_Yes(ra2_launch_get("Game", "AITakeover", NULL), false);
+ 	launch_started = true;
+ 	return(true);
+ }
+@@ -449,3 +463,94 @@
+ 	fprintf(stderr, "extract-maps: %d maps written to %s\n", written, dir);
+ 	return(true);
+ }
++
++// ---------------------------------------------------------------------------------------------------------------
++// Rallypoint 0101: AutoRepair, CrateMinimum, AIBoost and AITakeover. Off or absent changes nothing.
++// ---------------------------------------------------------------------------------------------------------------
++
++// Scenario start (fixups.json, after rulesmd.ini and the map's own rules are read, as CnCNet's spawner does).
++// AutoRepair: [IQ] RepairSell=0, so every house repairs its buildings (humans too: Repair_AI asks `House->IQ >= RepairSell`).
++// CrateMinimum: [CrateRules] CrateMinimum (the crate count at start is max(it, players) capped by CrateMaximum), and the
++// cap is raised with it. AIBoost: the computer's team delays, which the rules keep per difficulty; they are cut from the
++// values the rules just read (Rule->Initialize reloads them for every scenario start), so they are never cut twice.
++void Yr_Launch_Apply_Rules(void)
++{
++	if (!launch_started) return;
++	if (launch_auto_repair) Rule->IQRepairSell = 0;
++	fprintf(stderr, "launch: rules AIBoost=%d AutoRepair=%d (RepairSell %d) CrateMinimum=%d (rules %d..%d)\n", launch_ai_boost, launch_auto_repair, Rule->IQRepairSell, launch_crate_minimum, Rule->CrateMinimum, Rule->CrateMaximum);
++	if (launch_crate_minimum > 0) {
++		if (Rule->CrateMinimum < launch_crate_minimum) Rule->CrateMinimum = launch_crate_minimum;
++		if (Rule->CrateMaximum < Rule->CrateMinimum) Rule->CrateMaximum = Rule->CrateMinimum;
++	}
++	if (launch_ai_boost > 0) {
++		static int const percent[4] = { 100, 74, 59, 50 };   // 1/1.35, 1/1.7, 1/2.0, the speed-up of the Generals "Stronger AI"
++		for (int d = 0; d < DIFF_COUNT && d < Rule->TeamDelays.Count(); d++) {
++			Rule->TeamDelays[d] = Rule->TeamDelays[d] * percent[launch_ai_boost] / 100;
++		}
++	}
++}
++
++// Scenario start, once per computer house (not the passive ones) before its first frame. Only the original's own knobs:
++//  - the difficulty the AI plays at (it picks TeamDelays, hate delays, the bonus tables): at least Normal on level 1 and
++//    at least Hard on levels 2 and 3 (Easy is 0 and Hard is the lowest number in the game's own slot values: the
++//    lobby's brutal is DIFF_EASY here, the section [Easy] being the player's view) -- so a lower number is stronger;
++//  - BuildDelay and RepairDelay (minutes between its build and repair decisions) divided as the team delays are;
++//  - the build time and the price of what it builds, times 0.9/0.8/0.7 and 1.0/0.9/0.8;
++//  - starting credits, +0/+20/+40 per cent through the rules' own MultiplayerAICreditMultipliers.
++void Yr_Launch_Boost_House(HouseClass * house)
++{
++	if (!launch_started || launch_ai_boost <= 0 || !house) return;
++	int level = launch_ai_boost;
++	int floor_diff = level == 1 ? 1 : 0;
++	if ((int)house->Difficulty > floor_diff) house->Assign_Handicap((DiffType)floor_diff);   // also redoes TeamTime from the boosted delays
++	else house->Assign_Handicap(house->Difficulty);
++	static int const percent[4] = { 100, 74, 59, 50 };
++	static int const time_pct[4] = { 100, 90, 80, 70 };
++	static int const cost_pct[4] = { 100, 100, 90, 80 };
++	static int const credit_pct[4] = { 0, 0, 20, 40 };
++	house->BuildDelay = house->BuildDelay * percent[level] / 100.0;
++	house->RepairDelay = house->RepairDelay * percent[level] / 100.0;
++	house->BuildSpeedBias = house->BuildSpeedBias * time_pct[level] / 100.0;
++	house->CostBias = house->CostBias * cost_pct[level] / 100.0;
++	if (credit_pct[level]) house->Refund_Money(house->Available_Money() * credit_pct[level] / 100);
++	fprintf(stderr, "launch: boost level %d house %d difficulty %d buildDelay %.4f repairDelay %.4f buildSpeed %.3f cost %.3f credits %d\n", level, (int)house->HeapID, (int)house->Difficulty, house->BuildDelay, house->RepairDelay, house->BuildSpeedBias, house->CostBias, (int)house->Available_Money());
++}
++
++bool Yr_Launch_Takeover(void)
++{
++	return(launch_started && launch_takeover);
++}
++
++// AITakeover: the original's own takeover of a leaving player (queue.cpp, the branch a recording plays): the house stops
++// being human, plays at maximum IQ, is named Computer and the computer players turn paranoid. Skipped when it is not a
++// human house any more (several machines may report the same player), so it is safe to ask twice.
++void Yr_Launch_Take_Over(HouseClass * house)
++{
++	if (!house || !house->IsHuman) return;
++	fprintf(stderr, "launch: AI takes over house %d at frame %d\n", (int)house->HeapID, (int)Frame);
++	house->IsHuman = false;
++	house->IQ = Rule->MaxIQ;
++	HouseClass::Computer_Paranoid();
++	house->IniName = TStringID<HOUSE_NAME_MAX>("Computer");
++	wcsncpy(house->UIName, StringTable::LoadString("TXT_COMPUTER", NULL, "D:\\ra2mdpost\\Queue.CPP", 0), 21);
++	house->UIName[20] = 0;
++	Session.NumPlayers--;
++}
++
++// Log lines for the launch file's options (stderr, so in the launcher's engine log). They read state, never change it.
++void Yr_Launch_Log_Crates(int count)
++{
++	if (launch_started) fprintf(stderr, "launch: %d crates placed at the start\n", count);
++}
++
++void Yr_Launch_Log_Frame(void)
++{
++	if (!launch_started || Frame % 250 != 0) return;
++	fprintf(stderr, "launch: frame %d", (int)Frame);
++	for (int i = 0; i < Houses.Count(); i++) {
++		HouseClass * h = Houses[i];
++		if (!h || h->Class->IsMultiplayPassive) continue;
++		fprintf(stderr, " | house %d %s credits %d buildings %d units %d infantry %d%s", (int)h->HeapID, h->IsHuman ? "human" : "computer", (int)h->Available_Money(), h->CurBuildings, h->CurUnits, h->CurInfantry, h->IsDefeated ? " DEFEATED" : "");
++	}
++	fprintf(stderr, "\n");
++}

@@ -62,3 +62,23 @@ GPU machine under software Vulkan; `SDL_VIDEODRIVER=dummy` (no `xvfb-run`) is fa
 - `atexit` is in `libc_nonshared.a`, not libc.so: the closure is told it is defined.
 
 **Not ported:** `yr-native-member-aliases` (it reads Mach-O `nm` output; it fails on Linux and is left alone).
+
+## Launch-file options with no original lobby equivalent (patch 0101)
+
+`AutoRepair`, `CrateMinimum`, `AIBoost` and `AITakeover` of the launch file (`ra2/README.md`). Yuri's Revenge only: the native RA2
+build has no launch file yet. Off or absent is the original game. Every machine reads the same file and applies the same values at the
+same point of the scenario start, with no clock and no local random number. Each one logs a `launch:` line to stderr (so to `engine.log`).
+
+- **`AutoRepair=yes`**: `[IQ] RepairSell=0` after all rules are read (CnCNet's spawner does the same). The game repairs a building when
+  `House->IQ >= RepairSell`, so computer and human buildings repair on their own.
+- **`CrateMinimum=N`**: `[CrateRules] CrateMinimum` is raised to N (CrateMaximum with it); the game places `max(CrateMinimum, players)`
+  crates at the start, `launch: N crates placed at the start`. Needs `Crates=yes`.
+- **`AIBoost=1..3`**, computer houses only, using the rules' own knobs: the difficulty it plays at (level 1: at least Normal, 2 and 3: at
+  least Brutal), `TeamDelays`, build and repair delay x 0.74 / 0.59 / 0.50, build time x 0.9 / 0.8 / 0.7, price x 1.0 / 0.9 / 0.8, starting
+  credits +0 / +20 / +40 per cent. No free income (that would be new behaviour).
+- **`AITakeover=yes`** (network): a player who leaves (the EXIT event) or whose connection is lost (REMOVEPLAYER) is handed to the
+  computer instead of being defeated. The original already does this when a recording plays (`queue.cpp`: not human, maximum IQ,
+  named Computer, computer players paranoid); the option switches the same code on for a live game. Events run on every machine at
+  the same frame.
+- `GameMode=` in the launch file is the game's own `MPModeIndex` (the key in `MPModesMD.ini`, 1 is Battle), not a list position: 0040
+  subtracted one and every launch failed with "there is no such GameMode".
