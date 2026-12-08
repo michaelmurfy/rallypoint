@@ -1,0 +1,64 @@
+# Native RA2 / Yuri's Revenge: patches
+
+`sh ra2/native-patches/apply.sh` applies every `NNNN-*.patch` to `ra2/native/` (a pristine copy of
+redalert2-modern). Never edit `ra2/native/` and commit it: make a patch.
+
+## Linux x86_64 (patches 0001 build system and tools, 0002 host, port and header compatibility)
+
+Builds `yr-native` (Yuri's Revenge) and `ra2-native` (Red Alert 2) with clang, SDL3 built from source.
+
+**Packages (Debian 13 / Ubuntu 24.04):**
+
+    sudo apt install clang cmake ninja-build python3 zlib1g-dev xvfb \
+      libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev libwayland-dev \
+      libasound2-dev libpulse-dev libudev-dev libdrm-dev libdbus-1-dev
+
+**libc++ is required, not libstdc++.** The recovered sources use a VC6 dialect (`-fshort-wchar`, a 16-bit
+`wchar_t`), which libstdc++ does not accept. Use the distribution's libc++ (`libc++-dev libc++abi-dev`) or
+point `RA2_LIBCXX_ROOT` at a folder with `include/c++/v1` and `lib/libc++.a`, `lib/libc++abi.a` (a Debian
+`.deb` unpacked is enough: no root needed). It is linked statically. Older libc++ than 20 needs one header
+changed for `wchar_t` (`tools/libcxx_overlay.py` does it at configure time, nothing is installed).
+
+**Configure and build:**
+
+    RA2_LLVM_MINGW=<llvm-mingw folder> \
+    cmake -S ra2/native -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_ASM_COMPILER=clang \
+      -DRA2_SDL_SOURCE=<SDL3-3.4.2 source folder> [-DRA2_LIBCXX_ROOT=<libc++ folder>] \
+      -DRA2_NATIVE_YR=ON -DRB_DATA_DIR=<RA2 install folder>
+    ninja -C build/linux -j6 yr-native ra2-native
+
+`RA2_LLVM_MINGW` is only for the Windows headers the sources are compiled against (they are rewritten for
+x86_64 Linux at configure time). The configure step and the data/layout steps take about 15 minutes on the first run.
+
+**Run:** `xvfb-run -a build/linux/yr-native --data-dir <game folder>` (`SDL_VIDEODRIVER=x11` or `wayland` on a desktop).
+
+**Folders:** settings and saves in `$XDG_DATA_HOME/RA2Native` (default `~/.local/share/RA2Native`), logs in
+`$XDG_STATE_HOME/RA2Native/Logs` (default `~/.local/state/RA2Native/Logs`). The game files are read from
+`--data-dir` / `RA2_DATA_DIR` and never written.
+
+**Tests:** `xvfb-run -a -s "-screen 0 3840x2160x24" ctest --test-dir build/linux -L ra2-quick` and `-R '^yr-native'`.
+A test that skips (77) is not a pass. Three things the scripted tests assume:
+
+- **Play size.** Their clicks are placed for 1024x768 (RA2) and 800x600 (Yuri's Revenge). A Steam install says 640x480 in
+  `RA2.INI` / `RA2MD.INI`, so give `RB_DATA_DIR` and `RA2_NATIVE_YR_DATA_DIR` a folder of symlinks to the install with those two
+  files copied and `ScreenWidth` / `ScreenHeight` changed (the install itself is read only).
+- **Screen size.** The layout tests open windows up to 1920x1080: use a 3840x2160 Xvfb screen as above.
+- **Saved games.** `ra2-native-resave` and `ra2-native-original` need the maintainer's own `ALL01T.sav` in the data folder and
+  skip without it.
+
+The intro movies and the 4 s timing calibration at start-up make every test about 20 s slower to reach the menu than on a
+GPU machine under software Vulkan; `SDL_VIDEODRIVER=dummy` (no `xvfb-run`) is faster and works for the input-script tests.
+
+**Linux-only choices, for the next person:**
+
+- `GetWindow` is renamed `Ra2GetWindow` in the game units and the port (`-DGetWindow=Ra2GetWindow`). SDL3's static library
+  exports a global `GetWindow`, and `--allow-multiple-definition` (which replaces the Mac's `weaken_duplicates.py`) keeps
+  the first definition: the game called into SDL and crashed in the first dialog. Any future Win32 stub with the name of a
+  non-static SDL function will do the same: `nm -g libSDL3.a` against the port's names finds them.
+- `link_closure.py` has to know libc++'s archives (`RA2_LIBCXX_ARCHIVES`), or it makes a zero-filled hole for every libc++
+  symbol (and calls it as code). GNU `c++filt` does not strip the extra underscore of the Mach-O spelling (`__Z...`), which a
+  Mac's does: `host_tools.demangle_lines` does it, for every tool that demangles.
+- `atexit` is in `libc_nonshared.a`, not libc.so: the closure is told it is defined.
+
+**Not ported:** `yr-native-member-aliases` (it reads Mach-O `nm` output; it fails on Linux and is left alone).
