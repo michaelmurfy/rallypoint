@@ -43,7 +43,7 @@ Command line (any order):
 | Argument / variable | Meaning |
 |---|---|
 | `--data <dir>` or `RA2_INSTALL_DIR` | Folder with the Yuri's Revenge files (`ra2.mix`, `ra2md.mix`, `language.mix`, `multimd.mix`, `gamemd.exe`, ...). |
-| `--launch <file.ini>` | Start the game described in the file (below): no menu, no lobby. |
+| `--launch <file.ini>` | Start the game described in the file (below): no menu, no lobby. Without it the game opens its own main menu (campaigns, loading); the window options and the write folder work the same. |
 | `--width <w> --height <h>` | Window size (the game's own resolution setting). |
 | `--fullscreen` / `--windowed` | Desktop fullscreen, or a window. |
 | `--title <text>` or `RA2_WINDOW_TITLE` | Window title. |
