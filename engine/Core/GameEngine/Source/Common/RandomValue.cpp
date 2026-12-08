@@ -28,6 +28,8 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include <cstdio>
+#include <cstring>
 #include "Lib/BaseType.h"
 #include "Common/RandomValue.h"
 #include "Common/crc.h"
@@ -63,6 +65,30 @@ static UnsignedInt theGameLogicSeed[6] =
 };
 
 static UnsignedInt theGameLogicBaseSeed = 0;
+
+// Rallypoint: trace logic-RNG draws while the game is at frame 0 (setup), so two players'
+// engine.logs show exactly where their streams part. Log only; the generator is untouched
+// (the *Unchanged variants draw from a copy and never advance the stream, so they stay silent).
+static unsigned long long theGameLogicDrawCount = 0;
+static const unsigned long long theGameLogicDrawBudget = 5000;
+static const char *shortFile(const char *path)
+{
+	const char *s = strrchr(path, '/');
+	const char *b = strrchr(path, '\\');
+	if (b && (!s || b > s))
+		s = b;
+	return s ? s + 1 : path;
+}
+// Draws after frame 0 starts are gameplay, not setup; the menu frames before a game
+// starts would only spend the budget. TheGameLogic is null during very early startup.
+static Bool traceThisDraw()
+{
+	if (theGameLogicDrawCount >= theGameLogicDrawBudget)
+		return FALSE;
+	if (TheGameLogic && TheGameLogic->getFrame() > 0)
+		return FALSE;
+	return TRUE;
+}
 
 UnsignedInt GetGameLogicRandomSeed()
 {
@@ -111,6 +137,8 @@ void InitRandom()
 	seedRandom(seconds, theGameLogicSeed);
 	theGameLogicBaseSeed = seconds;
 #endif
+	theGameLogicDrawCount = 0;
+	fprintf(stderr, "[rng] reseed %u\n", (unsigned)theGameLogicBaseSeed);
 }
 
 void InitRandom( UnsignedInt seed )
@@ -123,6 +151,8 @@ void InitRandom( UnsignedInt seed )
 	seedRandom(seed, theGameClientSeed);
 	seedRandom(seed, theGameLogicSeed);
 	theGameLogicBaseSeed = seed;
+	theGameLogicDrawCount = 0;
+	fprintf(stderr, "[rng] reseed %u\n", (unsigned)seed);
 
 #ifdef DEBUG_RANDOM_LOGIC
 	DEBUG_LOG(("InitRandom %08lx", seed));
@@ -279,6 +309,9 @@ Int GetGameLogicRandomValue( int lo, int hi, const char *file, int line )
 #endif
 
 	const Int rval = ((Int)(randomValue(theGameLogicSeed) % delta)) + lo;
+	++theGameLogicDrawCount;
+	if (traceThisDraw())
+		fprintf(stderr, "[rng] #%llu int %d..%d=%d at %s:%d\n", theGameLogicDrawCount, lo, hi, rval, shortFile(file), line);
 
 #ifdef DEBUG_RANDOM_LOGIC
 	DEBUG_LOG(( "%d: GetGameLogicRandomValue = %d (%d - %d), %s line %d",
@@ -306,6 +339,13 @@ Real GetGameLogicRandomValueReal( Real lo, Real hi, const char *file, int line )
 #endif
 
 	const Real rval = ((Real)(randomValue(theGameLogicSeed)) * theMultFactor) * delta + lo;
+	++theGameLogicDrawCount;
+	if (traceThisDraw())
+	{
+		UnsignedInt bits = 0;
+		memcpy(&bits, &rval, sizeof(bits));
+		fprintf(stderr, "[rng] #%llu real %g..%g=%g (%08X) at %s:%d\n", theGameLogicDrawCount, lo, hi, rval, bits, shortFile(file), line);
+	}
 
 #ifdef DEBUG_RANDOM_LOGIC
 	DEBUG_LOG(( "%d: GetGameLogicRandomValueReal = %f, %s line %d",
@@ -464,4 +504,25 @@ Real GameLogicRandomVariable::getValue() const
 			DEBUG_CRASH(("unsupported DistributionType in GameLogicRandomVariable::getValue"));
 			return 0.0f;
 	}
+}
+
+
+Int LogicRandomValueClass::GetRandomValueInt( Int lo, Int hi, const char *file, Int line ) const
+{
+	return GetGameLogicRandomValue(lo, hi, file, line);
+}
+
+Real LogicRandomValueClass::GetRandomValueReal( Real lo, Real hi, const char *file, Int line ) const
+{
+	return GetGameLogicRandomValueReal(lo, hi, file, line);
+}
+
+Int ClientRandomValueClass::GetRandomValueInt( Int lo, Int hi, const char *file, Int line ) const
+{
+	return GetGameClientRandomValue(lo, hi, file, line);
+}
+
+Real ClientRandomValueClass::GetRandomValueReal( Real lo, Real hi, const char *file, Int line ) const
+{
+	return GetGameClientRandomValueReal(lo, hi, file, line);
 }

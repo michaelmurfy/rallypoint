@@ -47,7 +47,7 @@
 
 typedef unsigned char	uint8;
 typedef unsigned short	uint16;
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 // TheSuperHackers @fix macOS-port: on LP64 (macOS/arm64) `long` is 64-bit, but a
 // type named uint32/sint32 MUST be exactly 32 bits — it backs the on-disk binary
 // layout of W3D structs (W3dMeshHeader3Struct etc.) and the chunk header
@@ -76,7 +76,7 @@ typedef signed int      sint;
 typedef float				float32;
 typedef double				float64;
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 // TheSuperHackers @fix macOS-port-LP64-sweep: Win32 ABI defines DWORD/ULONG
 // as **32-bit** unsigned (MSDN: DWORD is "A 32-bit unsigned integer"). On
 // macOS LP64 `unsigned long` is 64 bits, so the historical typedef silently

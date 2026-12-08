@@ -205,7 +205,7 @@ Bool GameSpyLoginPreferences::write()
 	if (m_filename.isEmpty())
 		return false;
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 	FILE *fp = fopen( ::apple_path::normalize(m_filename.str()), "w");
 #else
 	FILE *fp = fopen(m_filename.str(), "w");

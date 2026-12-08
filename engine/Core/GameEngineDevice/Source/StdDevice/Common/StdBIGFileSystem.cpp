@@ -125,6 +125,15 @@ ArchiveFile * StdBIGFileSystem::openArchiveFile(const Char *filename) {
 //		buffer[(4-i)-1] = t;
 //	}
 
+	// Every directory entry takes at least 9 bytes, so a count that cannot fit in the file is a lie.
+	Int realFileSize = fp->size();
+	if (numLittleFiles < 0 || (Int64)numLittleFiles * 9 > (Int64)realFileSize) {
+		DEBUG_CRASH(("Malformed BIG file %s: bad file count", filename));
+		delete archiveFile;
+		fp->close();
+		return nullptr;
+	}
+
 	// seek to the beginning of the directory listing.
 	fp->seek(0x10, File::START);
 	// read in each directory listing.
@@ -144,11 +153,26 @@ ArchiveFile * StdBIGFileSystem::openArchiveFile(const Char *filename) {
 		fileInfo->m_size = filesize;
 
 		// read in the path name of the file.
+		// Rallypoint: a mod's archive is not trusted. The name must end inside the buffer and the file, and the
+		// entry must lie inside the archive, or the archive is refused (it used to overrun the buffer or loop on a short file).
 		Int pathIndex = -1;
 		do {
 			++pathIndex;
-			fp->read(buffer + pathIndex, 1);
+			if (pathIndex >= (Int)sizeof(buffer) || fp->read(buffer + pathIndex, 1) != 1) {
+				DEBUG_CRASH(("Malformed BIG file %s: bad entry name", filename));
+				delete fileInfo;
+				delete archiveFile;
+				fp->close();
+				return nullptr;
+			}
 		} while (buffer[pathIndex] != 0);
+		if (filesize < 0 || fileOffset < 0 || (Int64)fileOffset + (Int64)filesize > (Int64)realFileSize) {
+			DEBUG_CRASH(("Malformed BIG file %s: entry outside the archive", filename));
+			delete fileInfo;
+			delete archiveFile;
+			fp->close();
+			return nullptr;
+		}
 
 		Int filenameIndex = pathIndex;
 		while ((filenameIndex >= 0) && (buffer[filenameIndex] != '\\') && (buffer[filenameIndex] != '/')) {

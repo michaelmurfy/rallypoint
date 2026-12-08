@@ -29,6 +29,7 @@
 
 
 #include "Common/ActionManager.h"
+#include "detmath.h"
 #include "Common/AudioHandleSpecialValues.h"
 #include "Common/CRCDebug.h"
 #include "Common/GameAudio.h"
@@ -878,8 +879,14 @@ StateReturnType AIStateMachine::updateStateMachine()
 
 			return status;
 		}
-		m_temporaryState->onExit(EXIT_NORMAL);
-		m_temporaryState = nullptr;
+
+		// TheSuperHackers @bugfix Okladnoj 08/10/2026 Check that the temporary state still exists as it can be cleared from the state machine within the states update.
+		// This only happens without RETAIL_COMPATIBLE_CRC, where clear() resets the temporary state.
+		if (m_temporaryState)
+		{
+			m_temporaryState->onExit(EXIT_NORMAL);
+			m_temporaryState = nullptr;
+		}
 	}
 	StateReturnType retType = StateMachine::updateStateMachine();
 
@@ -1020,6 +1027,13 @@ void AIStateMachine::clear()
 	m_goalPath.clear();
 	m_goalWaypoint = nullptr;
 	m_goalSquad = nullptr;
+
+#if !RETAIL_COMPATIBLE_CRC
+	if (m_temporaryState)
+		m_temporaryState->onExit(EXIT_RESET);
+
+	m_temporaryState = nullptr;
+#endif
 
 	AIUpdateInterface* ai = getOwner()->getAI();
 	if (ai)
@@ -3904,16 +3918,16 @@ void AIFollowWaypointPathState::computeGoal(Bool useGroupOffsets)
 	if (m_priorWaypoint) {
 		dx = dest.x - m_priorWaypoint->getLocation()->x;
 		dy = dest.y - m_priorWaypoint->getLocation()->y;
-		angle = atan2(dy, dx);
+		angle = DetMath::atan2(dy, dx);
 		Real deltaAngle = angle - m_angle;
-		Real s = sin(deltaAngle);
-		Real c = cos(deltaAngle);
+		Real s = DetMath::sin(deltaAngle);
+		Real c = DetMath::cos(deltaAngle);
 		Real x = m_groupOffset.x * c - m_groupOffset.y * s;
 		Real y = m_groupOffset.y * c + m_groupOffset.x * s;
 		m_groupOffset.x = x;
 		m_groupOffset.y = y;
 	}	else {
-		angle = atan2(dy, dx);
+		angle = DetMath::atan2(dy, dx);
 	}
 	m_angle = angle;
 #endif
@@ -3927,6 +3941,13 @@ void AIFollowWaypointPathState::computeGoal(Bool useGroupOffsets)
 			m_goalPosition = dest;
 		}
 	} else {
+		// Rallypoint: a skirmish computer player's unit keeps its place in the group, but only where it can stand.
+		// A place in a cliff, in water or inside a building sent it on a long detour (or nowhere); it now takes the waypoint itself.
+		if ((m_groupOffset.x != 0.0f || m_groupOffset.y != 0.0f) && ai->isDoingGroundMovement()
+				&& obj->getControllingPlayer() && obj->getControllingPlayer()->isSkirmishAIPlayer()
+				&& !TheAI->pathfinder()->validMovementPosition(obj->getCrusherLevel() > 0, LAYER_GROUND, ai->getLocomotorSet(), &m_goalPosition)) {
+			m_goalPosition = dest;
+		}
 		m_goalPosition.z = TheTerrainLogic->getGroundHeight(m_goalPosition.x, m_goalPosition.y);
 	}
 	Region3D extent;
@@ -4060,8 +4081,22 @@ StateReturnType AIFollowWaypointPathState::onEnter()
 			group->getCenter( &center );
 			m_groupOffset.x = obj->getPosition()->x - center.x;
 			m_groupOffset.y = obj->getPosition()->y - center.y;
+
+			// Rallypoint: the offset is the unit's place in the group, measured when the order is given. A team that is
+			// still scattered (members just built, or left behind) gave offsets of half a map, and each unit then walked
+			// its own far-off copy of the path. For skirmish computer players the place is kept within 8 cells of the path.
+			if (obj->getControllingPlayer() && obj->getControllingPlayer()->isSkirmishAIPlayer()) {
+				const Real maxOffset = 8.0f * PATHFIND_CELL_SIZE_F;
+				const Real lenSqr = m_groupOffset.x*m_groupOffset.x + m_groupOffset.y*m_groupOffset.y;
+				if (lenSqr > maxOffset*maxOffset) {
+					const Real scale = maxOffset / sqrtf(lenSqr);
+					m_groupOffset.x *= scale;
+					m_groupOffset.y *= scale;
+				}
+			}
 		}
 	}
+	ai->friend_takeStuckSkipWaypoint(); // a leftover from an earlier order must not skip a waypoint of this one.
 	if (m_currentWaypoint==nullptr && m_moveAsGroup) {
 		m_currentWaypoint = obj->getTeam()->getCurrentWaypoint();
 	}
@@ -4196,6 +4231,28 @@ StateReturnType AIFollowWaypointPathState::update()
 				status = STATE_SUCCESS;
 			}
 		}
+	}
+
+	// Rallypoint: waypoints in the middle of a path are places to pass, not to stand on. Every unit of a skirmish
+	// computer player used to need the exact spot, so a column queued up at each waypoint and shoved each other around
+	// it. Within 4 cells (plus its own size) a ground unit now turns for the next waypoint. The last waypoint is
+	// still reached properly.
+	if (status == STATE_CONTINUE && hasNextWaypoint() && ai->isDoingGroundMovement() && !ai->isWaitingForPath()
+			&& obj->getControllingPlayer() && obj->getControllingPlayer()->isSkirmishAIPlayer()) {
+		const Real dx = obj->getPosition()->x - m_goalPosition.x;
+		const Real dy = obj->getPosition()->y - m_goalPosition.y;
+		const Real reach = 4.0f * PATHFIND_CELL_SIZE_F + obj->getGeometryInfo().getMajorRadius();
+		if (dx*dx + dy*dy <= reach*reach) {
+			status = STATE_SUCCESS;
+		}
+	}
+
+	// Rallypoint: the unit stood still on the way to this waypoint and a new path and a nudge did not help
+	// (AIUpdateInterface::watchForStuck): go on to the next waypoint rather than drop the path.
+	if (ai->friend_takeStuckSkipWaypoint() && status == STATE_CONTINUE) {
+		fprintf(stderr, "[stuck] frame %u object %u %s skips waypoint %s\n", TheGameLogic->getFrame(), (unsigned)obj->getID(),
+			obj->getTemplate()->getName().str(), m_currentWaypoint ? m_currentWaypoint->getName().str() : "?");
+		status = STATE_SUCCESS;
 	}
 
 	// if move to has finished, move to next point on waypoint path

@@ -72,6 +72,12 @@ public:
 	/// cap in this mode. Always FALSE off macOS and at the default 30 FPS.
 	Bool isMacHighFpsMode() const { return m_macHighFps; }
 
+	// Rallypoint: see GameEngine.cpp, planNextFrame(). The next update() waits no longer than this (negative: no limit), and
+	// the display leaves out the picture of the coming loop when asked, so a late simulation catches up.
+	void setWaitLimit(Real seconds) { m_waitLimit = seconds; }
+	void setPictureSkipped(Bool skip) { m_pictureSkipped = skip; }
+	Bool isPictureSkipped() const { return m_pictureSkipped; }
+
 protected:
 
 	FrameRateLimit m_frameRateLimit;
@@ -86,6 +92,8 @@ protected:
 	Bool m_isTimeFrozen;
 	Bool m_isGameHalted;
 	Bool m_macHighFps; ///< macOS: render cap raised above 30 → logic-time-scale decoupling active
+	Bool m_pictureSkipped = FALSE;
+	Real m_waitLimit = -1.0f;
 };
 
 extern FramePacer* TheFramePacer;

@@ -30,6 +30,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 
+#include "Common/CRCDebug.h"
 #include "Common/DataChunk.h"
 #include "Common/GameState.h"
 #include "Common/MapObject.h"
@@ -1498,6 +1499,12 @@ void makeAlignToNormalMatrix( Real angle, const Coord3D& pos, const Coord3D& nor
 	mtx.Set(  x.x, y.x, z.x, pos.x,
 							x.y, y.y, z.y, pos.y,
 							x.z, y.z, z.z, pos.z );
+
+	// Rallypoint: sync-log detail, to see which input of an object's transform differs between machines.
+	DUMPREAL(angle);
+	DUMPCOORD3D(&normal);
+	DUMPCOORD3D(&x);
+	DUMPCOORD3D(&y);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1520,6 +1527,31 @@ PathfindLayerEnum TerrainLogic::alignOnTerrain( Real angle, const Coord3D& pos, 
 	makeAlignToNormalMatrix(angle, pos, terrainNormal, mtx);
 	if (stickToGround)
 		mtx.Set_Z_Translation(terrainAtPos);
+	DUMPREAL(terrainAtPos);
+	{
+		// Rallypoint: the first terrain-sticking placements, in engine.log (the sync log's window drops them).
+		static int logged = 0;
+		if (stickToGround && logged < 12 && TheCRCFirstFrameToLog >= 0 && TheGameLogic && TheGameLogic->isInGame())
+		{
+			logged++;
+			UnsignedInt px, py, pz, hz;
+			memcpy(&px, &pos.x, 4); memcpy(&py, &pos.y, 4); memcpy(&pz, &pos.z, 4); memcpy(&hz, &terrainAtPos, 4);
+			fprintf(stderr, "[sync-hm] stick to ground: pos %08X %08X %08X, height %08X, layer %d, frame %d\n", px, py, pz, hz, (int)layer, (int)TheGameLogic->getFrame());
+		}
+	}
+
+	{
+		// Rallypoint: the first 60 placements at a real position (the 12 above are all at 0,0,0, before any terrain is
+		// loaded), with the terrain normal, to see which object and which step differ between machines.
+		static int placed = 0;
+		if (stickToGround && placed < 60 && TheGameLogic && TheGameLogic->isInGame() && (pos.x != 0.0f || pos.y != 0.0f))
+		{
+			placed++;
+			UnsignedInt px, py, hz, nz;
+			memcpy(&px, &pos.x, 4); memcpy(&py, &pos.y, 4); memcpy(&hz, &terrainAtPos, 4); memcpy(&nz, &terrainNormal.z, 4);
+			fprintf(stderr, "[sync-hm] placed %d: pos %08X %08X, height %08X, normal z %08X, layer %d, frame %d\n", placed, px, py, hz, nz, (int)layer, (int)TheGameLogic->getFrame());
+		}
+	}
 
 	return layer;
 }
@@ -2642,6 +2674,13 @@ void TerrainLogic::flattenTerrain(Object *obj)
 	}
 
 	const Coord3D *pos = obj->getPosition();
+	{
+		// Rallypoint: what goes into flattening the ground under this structure.
+		UnsignedInt px, py, pz, ma, mi;
+		Real major = obj->getGeometryInfo().getMajorRadius(), minor = obj->getGeometryInfo().getMinorRadius();
+		memcpy(&px, &pos->x, 4); memcpy(&py, &pos->y, 4); memcpy(&pz, &pos->z, 4); memcpy(&ma, &major, 4); memcpy(&mi, &minor, 4);
+		addCRCDebugLine("Flatten %s id %d: pos %08X %08X %08X, geometry %d, radii %08X %08X", obj->getTemplate()->getName().str(), (int)obj->getID(), px, py, pz, (int)obj->getGeometryInfo().getGeomType(), ma, mi);
+	}
 	switch(obj->getGeometryInfo().getGeomType())
 	{
 		case GEOMETRY_BOX:
@@ -2712,6 +2751,12 @@ void TerrainLogic::flattenTerrain(Object *obj)
 			// not raise.  jba
 			Int centerHeight = REAL_TO_INT_FLOOR(getGroundHeight(pos->x, pos->y)/MAP_HEIGHT_SCALE);
 			if (rawDataHeight>centerHeight) rawDataHeight = centerHeight;
+			{
+				UnsignedInt an, cb, sb, x0, x1, y0, y1, tb;
+				memcpy(&an, &angle, 4); memcpy(&cb, &c, 4); memcpy(&sb, &s, 4);
+				memcpy(&x0, &minX, 4); memcpy(&x1, &maxX, 4); memcpy(&y0, &minY, 4); memcpy(&y1, &maxY, 4); memcpy(&tb, &totalHeight, 4);
+				addCRCDebugLine("Flatten box: angle %08X cos %08X sin %08X, x %08X..%08X, y %08X..%08X, samples %d, total %08X, raw %d, center %d", an, cb, sb, x0, x1, y0, y1, (int)numSamples, tb, (int)rawDataHeight, (int)centerHeight);
+			}
 
 			for (i=iMin.x; i<=iMax.x; i++) {
 				for (j=0; j<=iMax.y; j++) {

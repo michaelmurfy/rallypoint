@@ -43,6 +43,7 @@
 
 #include "always.h"
 #include <d3d8.h>
+#include "gfx_d3d8_map.h"
 #ifdef WWDEBUG
 #include "wwdebug.h"
 #endif

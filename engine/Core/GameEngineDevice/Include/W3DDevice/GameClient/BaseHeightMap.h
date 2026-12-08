@@ -247,6 +247,8 @@ protected:
 	DX8VertexBufferClass	*m_vertexScorch;	///<Scorch vertex buffer.
 	DX8IndexBufferClass			*m_indexScorch;	///<indices defining a triangles for the scorch drawing.
 	TextureClass *m_scorchTexture;	///<Scorch mark texture
+	TextureClass *m_scorchHeightTexture;	///<Height of the marks for the crater lighting of the Enhanced renderer (null: off)
+	Real m_scorchRelief;	///<Strength of that lighting
 	Int			m_curNumScorchVertices;	 ///<number of vertices used in m_vertexScorch.
 	Int			m_curNumScorchIndices;	 ///<number of indices used in m_indexScorch.
 	TScorch	m_scorches[MAX_SCORCH_MARKS];

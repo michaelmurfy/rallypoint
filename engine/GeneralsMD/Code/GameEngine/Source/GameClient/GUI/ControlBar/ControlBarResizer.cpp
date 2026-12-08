@@ -55,6 +55,7 @@
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/Display.h"
+#include "Common/WideScreen.h"
 //-----------------------------------------------------------------------------
 // DEFINES ////////////////////////////////////////////////////////////////////
 //-----------------------------------------------------------------------------
@@ -180,8 +181,10 @@ void ControlBarResizer::sizeWindowsAlt()
 {
 	ResizerWindowList::iterator it = m_resizerWindowsList.begin();
 	GameWindow *win = nullptr;
-	Real x = (Real)TheDisplay->getWidth() / DEFAULT_DISPLAY_WIDTH;
-	Real y = (Real)TheDisplay->getHeight() / DEFAULT_DISPLAY_HEIGHT;
+	// Same centred, uniform region the control bar windows get (see WideScreen::uiScale), not a stretch across the display.
+	const WideScreen::UiScale ui = WideScreen::uiScale(TheDisplay->getWidth(), TheDisplay->getHeight(), DEFAULT_DISPLAY_WIDTH, DEFAULT_DISPLAY_HEIGHT, false);
+	Real x = ui.x;
+	Real y = ui.y;
 	while (it != m_resizerWindowsList.end())
 	{
 		ResizerWindow *rWin = *it;
@@ -198,7 +201,7 @@ void ControlBarResizer::sizeWindowsAlt()
 			continue;
 		}
 
-		win->winSetPosition(rWin->m_altPos.x * x, rWin->m_altPos.y * y);
+		win->winSetPosition(rWin->m_altPos.x * x + (win->winGetParent() ? 0 : ui.xOffset), rWin->m_altPos.y * y);
 		if(rWin->m_altSize.x >0 || rWin->m_altSize.y > 0)
 			win->winSetSize(rWin->m_altSize.x *x, rWin->m_altSize.y *y);
 		DEBUG_LOG(("sizeWindowsAlt:%s pos X:%d pos Y: %d size X:%d sizeY: %d",rWin->m_name.str(), rWin->m_altPos.x*x, rWin->m_altPos.y*y,rWin->m_altSize.x*x, rWin->m_altSize.y *y));

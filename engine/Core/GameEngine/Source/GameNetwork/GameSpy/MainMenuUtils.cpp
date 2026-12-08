@@ -378,7 +378,7 @@ static GHTTPBool configCallback( GHTTPRequest request, GHTTPResult result,
 
 	AsciiString fname;
 	fname.format("%sGeneralsOnline\\Config.txt", TheGlobalData->getPath_UserData().str());
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 	FILE *fp = fopen(::apple_path::normalize(fname.str()), "wb");
 #else
 	FILE *fp = fopen(fname.str(), "wb");
@@ -437,7 +437,7 @@ static GHTTPBool configHeadCallback( GHTTPRequest request, GHTTPResult result,
 				Int fileLen = 0;
 				AsciiString fname;
 				fname.format("%sGeneralsOnline\\Config.txt", TheGlobalData->getPath_UserData().str());
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 				FILE *fp = fopen(::apple_path::normalize(fname.str()), "rb");
 #else
 				FILE *fp = fopen(fname.str(), "rb");
@@ -465,7 +465,7 @@ static GHTTPBool configHeadCallback( GHTTPRequest request, GHTTPResult result,
 
 					AsciiString fname;
 					fname.format("%sGeneralsOnline\\Config.txt", TheGlobalData->getPath_UserData().str());
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 					FILE *fp = fopen(::apple_path::normalize(fname.str()), "rb");
 #else
 					FILE *fp = fopen(fname.str(), "rb");
