@@ -557,6 +557,146 @@ jobs:
           path: out/ra2engine
           if-no-files-found: error
 
+  # ---- Red Alert 2 / Yuri's Revenge, native port (ra2/native + ra2/native-patches, see ra2/native/README.md) -----------
+  # Artifacts only for now: the launcher does not bundle these yet. llvm-mingw is the cross compiler for Windows and, on
+  # a Mac, only supplies the Win32 headers the generated sources are built against; its release is pinned by SHA-256.
+  # Cache key: what the build reads (ra2/native, ra2/native-patches, ra2/third-party) plus this file.
+  ra2-native-windows:
+    name: RA2 native (Windows x64, cross-built)
+    concurrency: ra2-native-windows-${{ github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      LLVM_MINGW: llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64
+      LLVM_MINGW_SHA256: 55064b60b991a1e1e8090b8c2f84e82b22cfe5903d12c159d65064cf5e8ae335
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: key
+        shell: bash
+        run: echo "key=ra2-native-out-windows-$(git rev-parse HEAD:ra2/native HEAD:ra2/native-patches HEAD:ra2/third-party HEAD:.github/workflows/release.yml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ steps.key.outputs.key }}
+      - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
+        shell: bash
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
+      - if: env.BUILD == '1'
+        shell: bash
+        run: |
+          sh scripts/ci-apt.sh cmake ninja-build python3 ccache
+          sh ra2/native-patches/apply.sh
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llvm-mingw.tar.xz" "https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/$LLVM_MINGW.tar.xz"
+          echo "$LLVM_MINGW_SHA256  $RUNNER_TEMP/llvm-mingw.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
+      - name: Build RA2 + Yuri's Revenge (windows-one)
+        if: env.BUILD == '1'
+        shell: bash
+        working-directory: ra2/native
+        env:
+          RA2_LLVM_MINGW: ${{ runner.temp }}/${{ env.LLVM_MINGW }}
+          RA2_SDL_SOURCE: ${{ runner.temp }}/sdl/SDL3-3.4.2
+          RA2_BUILD_DIR: ${{ github.workspace }}/ra2/native/build/windows-one
+          CMAKE_BUILD_PARALLEL_LEVEL: 4
+        run: |
+          bash build.sh windows-one -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Collect
+        if: env.BUILD == '1'
+        run: |
+          mkdir -p out
+          cp -r ra2/native/build/windows-one/RA2 out/ra2native
+          cp ra2/native/LICENSE out/ra2native/
+          ls -laR out/ra2native | head -40
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ steps.key.outputs.key }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ra2-native-windows
+          path: out/ra2native
+          if-no-files-found: error
+
+  # UNVERIFIED: written from ra2/native/build.sh and packaging/make_app.sh without a Mac to run it on. Apple silicon only:
+  # the port is arm64 (CMakeLists.txt forces it, the record layouts and inline assembly are arm64), so there is no x86_64 app.
+  ra2-native-macos:
+    name: RA2 native (macOS arm64)
+    concurrency: ra2-native-macos-${{ github.sha }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      LLVM_MINGW: llvm-mingw-20261020-ucrt-macos-universal
+      LLVM_MINGW_SHA256: e9c13e4ede38e715003ffc674d4d00a1088df8235439d1f0c16188ff0704c17e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: key
+        shell: bash
+        run: echo "key=ra2-native-out-macos-$(git rev-parse HEAD:ra2/native HEAD:ra2/native-patches HEAD:ra2/third-party HEAD:.github/workflows/release.yml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ steps.key.outputs.key }}
+      - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
+        shell: bash
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
+      - if: env.BUILD == '1'
+        shell: bash
+        run: |
+          brew install cmake ninja ccache
+          sh ra2/native-patches/apply.sh
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llvm-mingw.tar.xz" "https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/$LLVM_MINGW.tar.xz"
+          echo "$LLVM_MINGW_SHA256  $RUNNER_TEMP/llvm-mingw.tar.xz" | shasum -a 256 -c -
+          tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
+      - name: Build RA2YR.app (mac-one)
+        if: env.BUILD == '1'
+        shell: bash
+        working-directory: ra2/native
+        env:
+          RA2_LLVM_MINGW: ${{ runner.temp }}/${{ env.LLVM_MINGW }}
+          RA2_SDL_SOURCE: ${{ runner.temp }}/sdl/SDL3-3.4.2
+          RA2_BUILD_DIR: ${{ github.workspace }}/ra2/native/build/mac
+        run: |
+          bash build.sh mac-one -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Collect (ad-hoc signed by make_app.sh)
+        if: env.BUILD == '1'
+        run: |
+          mkdir -p out/ra2native
+          ditto ra2/native/build/mac/RA2YR.app out/ra2native/RA2YR.app
+          cp ra2/native/LICENSE out/ra2native/
+          codesign --verify --deep --strict out/ra2native/RA2YR.app
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ steps.key.outputs.key }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ra2-native-macos
+          path: out/ra2native
+          if-no-files-found: error
+
+  # PLACEHOLDER (lane L1 owns the real job): runs the Linux build's documented commands once ra2/native-patches has
+  # them. Needs: the Linux build commands from ra2/native/README.md (as patched by lane L1) and the same cache key
+  # pattern as above; until then it only checks the patches apply.
+  ra2-native-linux:
+    name: RA2 native (Linux x86_64, placeholder)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh ra2/native-patches/apply.sh
+
   # ---- launcher app (engine bundled in as a resource) ----------------------------------------
   launcher:
     name: Launcher (${{ matrix.os }})
