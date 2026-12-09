@@ -213,21 +213,12 @@ void BitFlags<NUMBITS>::xfer(Xfer* xfer)
 	else if( xfer->getXferMode() == XFER_CRC )
 	{
 
-		// Rallypoint: the retail code checksummed sizeof(this), which is the size of a POINTER (4 bytes on Windows x86, 8 on
-		// macOS arm64), and the other branch checksummed raw std::bitset storage, whose size and word width differ between
-		// standard libraries. A player with battle plans (Strategy Center) therefore had a different PlayerList checksum on
-		// Mac and Windows. Write the bits as 32-bit words instead, the same on every platform.
-		UnsignedInt word = 0;
-		for( size_t i = 0; i < NUMBITS; ++i )
-		{
-			if( m_bits.test( i ) )
-				word |= 1u << (i % 32);
-			if( (i % 32) == 31 || i + 1 == NUMBITS )
-			{
-				xfer->xferUnsignedInt( &word );
-				word = 0;
-			}
-		}
+		// just call the xfer implementation on the data values
+#if RETAIL_COMPATIBLE_CRC
+		xfer->xferUser( this, sizeof( this ) );
+#else
+		xfer->xferUser( this, sizeof( *this ) );
+#endif
 
 	}
 	else

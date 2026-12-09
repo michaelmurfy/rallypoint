@@ -4,14 +4,12 @@ if(APPLE)
     # `milesstub` / `mss32` target so downstream linkage is unchanged.
     add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/miles_apple
                      ${CMAKE_BINARY_DIR}/miles_apple-build)
-elseif((WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8) OR (UNIX AND NOT APPLE))
-    # mss32.dll is a 32-bit library: implement the Miles API the engine uses on top of miniaudio.
-    add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../Dependencies/Miles ${CMAKE_BINARY_DIR}/miles_x64-build)
 else()
-    # In-tree copy (third-party/miles).
-    if(NOT DEFINED RTS_THIRD_PARTY_DIR)
-        set(RTS_THIRD_PARTY_DIR "${CMAKE_SOURCE_DIR}/../third-party")
-    endif()
-    set(miles_SOURCE_DIR ${RTS_THIRD_PARTY_DIR}/miles)
-    add_subdirectory(${miles_SOURCE_DIR} ${CMAKE_BINARY_DIR}/_deps/miles-build)
+    FetchContent_Declare(
+        miles
+        GIT_REPOSITORY https://github.com/TheSuperHackers/miles-sdk-stub.git
+        GIT_TAG        6e32700d7ba4b4713a03bf1f5ffc3b0ac8d17264
+    )
+
+    FetchContent_MakeAvailable(miles)
 endif()

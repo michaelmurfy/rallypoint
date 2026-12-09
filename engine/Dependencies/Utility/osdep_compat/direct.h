@@ -10,7 +10,7 @@
 // path. Guarded so multiple compat headers can define it in one TU.
 #ifndef OSDEP_COMPAT_NP_DEFINED
 #define OSDEP_COMPAT_NP_DEFINED
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 #include "apple_path_shim.h"
 namespace osdep_compat_detail {
   inline const char* np(const char* p)  { return p ? ::apple_path::normalize(p)   : p; }

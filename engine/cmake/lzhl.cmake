@@ -1,8 +1,10 @@
-if(NOT DEFINED RTS_THIRD_PARTY_DIR)
-    set(RTS_THIRD_PARTY_DIR "${CMAKE_SOURCE_DIR}/../third-party")
-endif()
-# In-tree copy (third-party/lzhl); sources are included as "CompLibHeader/lzhl.h".
-set(LZHL_DIR ${RTS_THIRD_PARTY_DIR}/lzhl/CompLibHeader)
+set(LZHL_DIR ${CMAKE_CURRENT_BINARY_DIR}/_deps/lzhl-src/CompLibHeader)
+
+FetchContent_Populate(lzhl DOWNLOAD_EXTRACT_TIMESTAMP
+    GIT_REPOSITORY https://github.com/TheSuperHackers/lzhl-1.0
+    GIT_TAG        dfd96e2ca64adaddb35dd4ebadd6add7d5586783
+    SOURCE_DIR     ${LZHL_DIR}
+)
 
 add_library(liblzhl STATIC)
 

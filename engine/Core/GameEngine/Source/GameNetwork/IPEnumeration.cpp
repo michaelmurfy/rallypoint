@@ -27,10 +27,9 @@
 #include "GameNetwork/IPEnumeration.h"
 #include "GameNetwork/networkutil.h"
 #include "GameClient/ClientInstance.h"
-#include "GameNetwork/RelayWire.h"
 
-#if defined(__APPLE__) || defined(__linux__)
-// TheSuperHackers @port macOS: native IPv4 interface enumeration (see getAddresses). Same on Linux.
+#if defined(__APPLE__)
+// TheSuperHackers @port macOS: native IPv4 interface enumeration (see getAddresses).
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -64,17 +63,7 @@ EnumeratedIP * IPEnumeration::getAddresses()
 	if (m_IPlist)
 		return m_IPlist;
 
-	// Playing through a Rallypoint relay: the only network this game has is the relay's virtual one. Every menu
-	// that lists or picks an address (Options, the LAN lobby, Direct Connect) then sees just that, never the
-	// adapters of the machine's real network.
-	if (RelayWire::config().on)
-	{
-		const uint32_t v = RelayWire::config().vip;
-		addNewIP((UnsignedByte)(v >> 24), (UnsignedByte)(v >> 16), (UnsignedByte)(v >> 8), (UnsignedByte)v);
-		return m_IPlist;
-	}
-
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	// TheSuperHackers @port macOS: enumerate local IPv4 interfaces with getifaddrs()
 	// instead of gethostbyname(hostname). On macOS the machine's ".local" hostname
 	// usually does NOT resolve to its LAN address, so gethostbyname returned null and
@@ -82,8 +71,6 @@ EnumeratedIP * IPEnumeration::getAddresses()
 	// null pointer and hard-crashed (EXC_BAD_ACCESS at 0x10) the moment you opened the
 	// LAN lobby. getifaddrs() is the canonical POSIX enumeration and needs no name
 	// resolution. Networking plumbing only — no game logic, Windows path untouched.
-	// Same on Linux: the hostname often resolves to 127.0.0.1 (CachyOS/Debian map it in
-	// /etc/hosts), so the lobby listed loopback only.
 
 	// Preserve the Windows multi-instance loopback-ID feature (unique 127.x per client).
 	if (rts::ClientInstance::isMultiInstance())
@@ -261,10 +248,6 @@ AsciiString IPEnumeration::getMachineName()
 		return "";
 	}
 
-	// Rallypoint: a host name such as `pc.example.org` is a name of the computer on a network, not a player name; the
-	// first part is what people call the machine.
-	if (char *dot = strchr(hostname, '.'))
-		*dot = 0;
 	return AsciiString(hostname);
 }
 

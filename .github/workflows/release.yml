@@ -514,8 +514,8 @@ jobs:
         shell: bash
         run: |
           sh scripts/ci-apt.sh clang llvm cmake ninja-build python3 ccache zlib1g-dev libc++-dev libc++abi-dev \
-            libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev libwayland-dev \
-            libasound2-dev libpulse-dev libudev-dev libdrm-dev libdbus-1-dev
+            libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxrandr-dev libxkbcommon-dev libwayland-dev \
+            libasound2-dev libpulse-dev libudev-dev libdrm-dev libgbm-dev libgl1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev libdbus-1-dev
           sh ra2/native-patches/apply.sh
           mkdir -p "$RUNNER_TEMP/mingw-headers" && tar -xJf ra2/third-party/mingw-w64-headers-llvm-mingw-20261020.tar.xz -C "$RUNNER_TEMP/mingw-headers"
           mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"

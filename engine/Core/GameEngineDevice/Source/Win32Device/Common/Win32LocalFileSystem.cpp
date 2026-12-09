@@ -34,7 +34,7 @@
 #include "Win32Device/Common/Win32LocalFile.h"
 #include <io.h>
 
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 #include <filesystem>
 #include <algorithm>
 #include <string>
@@ -72,29 +72,7 @@ static std::filesystem::path apple_fixWindowsPath(const char* filename, Int acce
     {
         if (pathCurrent.empty())
         {
-            // First component (e.g. "data" in "data/Scripts/..."): take it literally when it
-            // exists (or for writes, where it may yet be created), else case-match it against
-            // the working directory like every other component. Taking it literally unconditionally
-            // broke every relative lookup with a wrong-case first component on case-sensitive
-            // filesystems: the next iteration then scanned a directory that does not exist.
-            if (std::filesystem::exists(p, ec) || (access & File::WRITE))
-            {
-                pathFixed /= p;
-                pathCurrent /= p;
-                continue;
-            }
-            std::filesystem::path firstHit;
-            for (auto& entry : std::filesystem::directory_iterator(std::filesystem::path("."), ec))
-            {
-                if (::strcasecmp(entry.path().filename().string().c_str(), p.string().c_str()) == 0)
-                {
-                    firstHit = entry.path().filename();
-                    break;
-                }
-            }
-            if (firstHit.empty())
-                return std::filesystem::path();
-            pathFixed /= firstHit;
+            pathFixed /= p;
             pathCurrent /= p;
             continue;
         }
@@ -120,9 +98,7 @@ static std::filesystem::path apple_fixWindowsPath(const char* filename, Int acce
         {
             if (!(access & File::WRITE))
                 return std::filesystem::path();
-            // Rallypoint: a folder or file that is not there yet (a map being received) keeps its name and its place.
-            // This used to throw away everything before it ("pathFixed = p"), leaving a path relative to the game folder.
-            pathFixedPart = p;
+            pathFixed = p;
         }
 
         pathFixed /= pathFixedPart;
@@ -149,16 +125,7 @@ File * Win32LocalFileSystem::openFile(const Char *filename, Int access, size_t b
 		return nullptr;
 	}
 
-#if defined(__APPLE__)
-	// Rallypoint: the Windows loop below splits the name at every slash and builds the folders up again with
-	// backslashes and no leading slash, so for "/Users/me/Documents/.../Maps/<map>/<map>.map" it made
-	// "Users/me/Documents/..." inside the game folder and never the real one. A map sent by the host then could not
-	// be saved ("Cannot open file!" in the log, "Unable to transfer the map" in the lobby). On macOS the folders are
-	// made from the fixed path, further down.
-	if (false) {
-#else
 	if (access & File::WRITE) {
-#endif
 		// if opening the file for writing, we need to make sure the directory is there
 		// before we try to create the file.
 		AsciiString string;
@@ -178,17 +145,11 @@ File * Win32LocalFileSystem::openFile(const Char *filename, Int access, size_t b
 	// TheSuperHackers @fix Mauller 21/04/2025 Create new file handle when necessary to prevent memory leak
 	Win32LocalFile *file = newInstance( Win32LocalFile );
 
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	std::filesystem::path normalized = apple_fixWindowsPath(filename, access);
 	if (normalized.empty()) {
 		deleteInstance(file);
 		return nullptr;
-	}
-	if (access & File::WRITE) {
-		std::error_code ec;
-		std::filesystem::create_directories(normalized.parent_path(), ec);
-		if (ec)
-			fprintf(stderr, "[files] could not make the folder for %s: %s\n", normalized.c_str(), ec.message().c_str());
 	}
 	const char* openName = normalized.c_str();
 #else
@@ -240,7 +201,7 @@ void Win32LocalFileSystem::reset()
 Bool Win32LocalFileSystem::doesFileExist(const Char *filename) const
 {
 	//USE_PERF_TIMER(Win32LocalFileSystem_doesFileExist)
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	// Same Windows-path normalisation as openFile, so callers that probe
 	// existence with backslash paths (e.g. via TheFileSystem) get a truthful
 	// answer instead of false-negative.

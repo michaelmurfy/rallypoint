@@ -25,9 +25,6 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
-#include <cerrno>
-#include <cstdio>
-#include <cstring>
 #include "Common/crc.h"
 #include "GameNetwork/Transport.h"
 #include "GameNetwork/NetworkInterface.h"
@@ -120,7 +117,6 @@ Bool Transport::init( UnsignedInt ip, UnsignedShort port )
 	}
 
 	if (retval != 0) {
-		fprintf(stderr, "[net] Transport::init could not bind 0x%08X:%d (status %d, errno %d: %s)\n", ip, (int)port, retval, errno, strerror(errno));
 		DEBUG_CRASH(("Could not bind to 0x%8.8X:%d", ip, port));
 		DEBUG_LOG(("Transport::init - Failure to bind socket with error code %x", retval));
 		delete m_udpsock;
@@ -187,8 +183,6 @@ Bool Transport::update()
 	{
 		retval = FALSE;
 	}
-	if (!retval)
-		fprintf(stderr, "[net] Transport::update failed (errno %d: %s)\n", errno, strerror(errno));
 	DEBUG_ASSERTLOG(retval, ("WSA error is %s", GetWSAErrorString(WSAGetLastError()).str()));
 	return retval;
 }

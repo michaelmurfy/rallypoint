@@ -58,9 +58,7 @@ endif()
 # crashes at the END OF EVERY MATCH (the victory/defeat screen never shows). Disable it through the
 # header's own intended NO_DEBUG_CRC escape hatch while KEEPING debug logging. Toggle OFF to restore the
 # network-sync CRC checking. This changes no game logic — it only removes a debug self-check.
-# Rallypoint: OFF, because the per-frame sync log (-SaveDebugCRCPerFrame) needs DEBUG_CRC. The sanity check
-# itself stays out: GameEngine.cpp and Network.cpp only build it with RTS_DEBUG.
-option(RTS_DISABLE_DEBUG_CRC "Disable the DEBUG_CRC map-teardown sanity check (it crashes at match end under external control)" OFF)
+option(RTS_DISABLE_DEBUG_CRC "Disable the DEBUG_CRC map-teardown sanity check (it crashes at match end under external control)" ON)
 if(RTS_DISABLE_DEBUG_CRC)
     target_compile_definitions(core_config INTERFACE NO_DEBUG_CRC)
 endif()

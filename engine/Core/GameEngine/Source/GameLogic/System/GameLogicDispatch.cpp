@@ -52,8 +52,6 @@
 
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/GameLogic.h"
-#include "GameNetwork/RelayWire.h"
-#include "GameNetwork/GameInfo.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectCreationList.h"
@@ -2144,9 +2142,6 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 				}
 
 				UnsignedInt newCRC = msg->getArgument(0)->integer;
-				// Playing through a Rallypoint relay: give it our checksum so it can compare it with the other players'.
-				if (msgPlayer->isLocalPlayer())
-					RelayWire_ReportCrc(getFrame(), newCRC, TheGameInfo && TheGameInfo->getLocalSlotNum() == 0); // slot 0 is the host
 				//DEBUG_LOG(("Received CRC of %8.8X from %ls on frame %d", newCRC,
 					//msgPlayer->getPlayerDisplayName().str(), m_frame));
 				m_cachedCRCs[msgPlayer->getPlayerIndex()] = newCRC;

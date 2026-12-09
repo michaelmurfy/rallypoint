@@ -517,8 +517,7 @@ void SidesList::prepareForMP_or_Skirmish()
 		}
 	}
 	if (!gotScripts) {
-		// Capital D: the folder on disk is Data/, and this is the same file generateExeCRC covers.
-		AsciiString path = "Data\\Scripts\\SkirmishScripts.scb";
+		AsciiString path = "data\\Scripts\\SkirmishScripts.scb";
 		DEBUG_LOG(("Skirmish map using standard scripts"));
 		m_skirmishTeamrec.clear();
 		CachedFileInputStream theInputStream;

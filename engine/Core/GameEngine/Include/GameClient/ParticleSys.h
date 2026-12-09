@@ -833,10 +833,6 @@ protected:
 private:
 	TemplateMap m_templateMap;		///< a hash map of all particle system templates
 	ParticleSystemIDMap m_systemMap; ///< a hash map of all particle systems
-	// Rallypoint: where each system sits in m_allParticleSystemList, so removing one does not search the list.
-	// Keyed by the system itself: its id can change when a saved game is loaded.
-	typedef std::map<ParticleSystem *, ParticleSystemListIt> ParticleSystemPlaceMap;
-	ParticleSystemPlaceMap m_systemPlace;
 };
 
 // TheSuperHackers @feature bobtista 31/01/2026

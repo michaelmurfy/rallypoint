@@ -190,7 +190,7 @@ Bool LocalFile::open( const Char *filename, Int access, size_t bufferSize )
 		mode = binary ? "rb" : "r";
 	}
 
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	m_file = fopen(::apple_path::normalize(filename), mode);
 #else
 	m_file = fopen(filename, mode);
@@ -374,7 +374,7 @@ Int LocalFile::readChar()
 	Int ret = read( &character, sizeof(character) );
 
 	if (ret == sizeof(character))
-		return (Int)(intptr_t)character;
+		return (Int)character;
 
 	return EOF;
 }
@@ -390,7 +390,7 @@ Int LocalFile::readWideChar()
 	Int ret = read( &character, sizeof(character) );
 
 	if (ret == sizeof(character))
-		return (Int)(intptr_t)character;
+		return (Int)character;
 
 	return WEOF;
 }

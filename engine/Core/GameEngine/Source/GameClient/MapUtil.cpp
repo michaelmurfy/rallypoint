@@ -337,7 +337,7 @@ void MapCache::writeCacheINI( const AsciiString &mapDir )
 	TheFileSystem->createDirectory(mapDir);
 
 	filepath.concat(m_mapCacheName);
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	FILE *fp = fopen(::apple_path::normalize(filepath.str()), "w");
 #else
 	FILE *fp = fopen(filepath.str(), "w");
@@ -848,7 +848,7 @@ static Bool addMapToMapListbox(
 
 		if (lbData.numColumns > 1)
 		{
-			GadgetListBoxSetItemData( lbData.listbox, (void *)(intptr_t)imageItemData, index, 1 );
+			GadgetListBoxSetItemData( lbData.listbox, (void *)imageItemData, index, 1 );
 		}
 
 		// TheSuperHackers @performance Now stops processing when the list is full.

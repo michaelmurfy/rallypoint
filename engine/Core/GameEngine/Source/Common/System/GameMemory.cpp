@@ -3270,7 +3270,7 @@ void STLSpecialAlloc::deallocate(void* __p, size_t)
 }
 
 //-----------------------------------------------------------------------------
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 // On arm64 the C/C++ ABI requires that the standard global `operator new` return
 // memory aligned to at least __STDCPP_DEFAULT_NEW_ALIGNMENT__ (16 bytes). Our
 // pool hands user data back at a fixed offset past the MemoryPoolSingleBlock
@@ -3319,7 +3319,7 @@ static inline void poolDeleteAligned16(void* p)
 void *operator new(size_t size)
 {
 	++theLinkTester;
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	return poolNewAligned16(size, "global operator new");
 #else
 	preMainInitMemoryManager();
@@ -3335,7 +3335,7 @@ void *operator new(size_t size)
 void *operator new[](size_t size)
 {
 	++theLinkTester;
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	return poolNewAligned16(size, "global operator new[]");
 #else
 	preMainInitMemoryManager();
@@ -3351,7 +3351,7 @@ void *operator new[](size_t size)
 void operator delete(void *p)
 {
 	++theLinkTester;
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	poolDeleteAligned16(p);
 #else
 	preMainInitMemoryManager();
@@ -3367,7 +3367,7 @@ void operator delete(void *p)
 void operator delete[](void *p)
 {
 	++theLinkTester;
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	poolDeleteAligned16(p);
 #else
 	preMainInitMemoryManager();
@@ -3383,7 +3383,7 @@ void operator delete[](void *p)
 void* operator new(size_t size, const char * fname, int)
 {
 	++theLinkTester;
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	// Must use the same 16-aligned wrapping as the plain operator new: a pointer
 	// produced here is normally released through the *plain* operator delete
 	// (the MFC-debug delete only runs if a ctor throws), which unwraps p[-1].
@@ -3406,7 +3406,7 @@ void* operator new(size_t size, const char * fname, int)
 void operator delete(void * p, const char *, int)
 {
 	++theLinkTester;
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	poolDeleteAligned16(p);
 #else
 	preMainInitMemoryManager();
@@ -3422,7 +3422,7 @@ void operator delete(void * p, const char *, int)
 void* operator new[](size_t size, const char * fname, int)
 {
 	++theLinkTester;
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	return poolNewAligned16(size, fname ? fname : "global operator new[](dbg)");
 #else
 	preMainInitMemoryManager();
@@ -3442,7 +3442,7 @@ void* operator new[](size_t size, const char * fname, int)
 void operator delete[](void * p, const char *, int)
 {
 	++theLinkTester;
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 	poolDeleteAligned16(p);
 #else
 	preMainInitMemoryManager();

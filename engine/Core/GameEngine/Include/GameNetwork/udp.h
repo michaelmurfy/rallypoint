@@ -102,11 +102,6 @@ class UDP
 
 	Int m_lastError;
 
-	// Relay mode (GEN_RELAY): traffic is tunnelled through the launcher's local agent.
-	Bool m_relay = FALSE;
-	UnsignedShort m_logicalPort = 0;
-	Int ReadRelay(unsigned char *msg,UnsignedInt len,sockaddr_in *from);
-
  public:
                    UDP();
                   ~UDP();

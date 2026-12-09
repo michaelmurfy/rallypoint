@@ -42,7 +42,6 @@
 #include "dx8vertexbuffer.h"
 #include "dx8indexbuffer.h"
 #include "dx8wrapper.h"
-#include "gfx_vulkan.h"
 #include "vertmaterial.h"
 #include "texture.h"
 #include "d3d8.h"
@@ -165,7 +164,6 @@ public:
 	unsigned short polygon_count;			// Polygon count to process (3 indices = one polygon)
 	unsigned short min_vertex_index;		// First index used in the vb
 	unsigned short vertex_count;			// Number of vertices used in vb
-	bool soft;						// particle draw: the native Vulkan renderer fades it near geometry
 };
 
 static DLListClass<SortingNodeStruct> sorted_list;
@@ -241,7 +239,6 @@ void SortingRendererClass::Insert_Triangles(
 	state->bounding_sphere=bounding_sphere;
 	state->start_index=start_index;
 	state->polygon_count=polygon_count;
-	state->soft=VkGfx_SoftDrawsActive();
 	state->min_vertex_index=min_vertex_index;
 	state->vertex_count=vertex_count;
 
@@ -367,8 +364,8 @@ static void Apply_Render_State(RenderStateStruct& render_state)
 		DX8Wrapper::Set_Texture(i,render_state.Textures[i]);
 	}
 
-	DX8Wrapper::_Set_DX8_Transform(GFX_TS_WORLD,render_state.world);
-	DX8Wrapper::_Set_DX8_Transform(GFX_TS_VIEW,render_state.view);
+	DX8Wrapper::_Set_DX8_Transform(D3DTS_WORLD,render_state.world);
+	DX8Wrapper::_Set_DX8_Transform(D3DTS_VIEW,render_state.view);
 
 
 	if (!render_state.material->Get_Lighting())
@@ -558,7 +555,6 @@ void SortingRendererClass::Flush_Sorting_Pool()
 		if (node_id!=tis[i].idx) {
 			SortingNodeStruct* state=overlapping_nodes[node_id];
 			Apply_Render_State(state->sorting_state);
-			VkGfx_SoftDraws(state->soft);
 
 			DX8Wrapper::Draw_Triangles(
 				start_index*3,
@@ -577,7 +573,6 @@ void SortingRendererClass::Flush_Sorting_Pool()
 	if (count_to_render) {
 		SortingNodeStruct* state=overlapping_nodes[node_id];
 		Apply_Render_State(state->sorting_state);
-		VkGfx_SoftDraws(state->soft);
 
 		DX8Wrapper::Draw_Triangles(
 			start_index*3,
@@ -585,7 +580,6 @@ void SortingRendererClass::Flush_Sorting_Pool()
 			state->min_vertex_index,
 			state->vertex_count);
 	}
-	VkGfx_SoftDraws(false);
 
 	// Release all references and return nodes back to the clean list for the frame...
 	for (node_id=0;node_id<overlapping_node_count;++node_id) {
@@ -608,8 +602,8 @@ void SortingRendererClass::Flush()
 	WWPROFILE("SortingRenderer::Flush");
 	Matrix4x4 old_view;
 	Matrix4x4 old_world;
-	DX8Wrapper::Get_Transform(GFX_TS_VIEW,old_view);
-	DX8Wrapper::Get_Transform(GFX_TS_WORLD,old_world);
+	DX8Wrapper::Get_Transform(D3DTS_VIEW,old_view);
+	DX8Wrapper::Get_Transform(D3DTS_WORLD,old_world);
 
 	while (SortingNodeStruct* state=sorted_list.Head()) {
 		state->Remove();
@@ -620,9 +614,7 @@ void SortingRendererClass::Flush()
 		}
 		else {
 			DX8Wrapper::Set_Render_State(state->sorting_state);
-			VkGfx_SoftDraws(state->soft);
 			DX8Wrapper::Draw_Triangles(state->start_index,state->polygon_count,state->min_vertex_index,state->vertex_count);
-			VkGfx_SoftDraws(false);
 			DX8Wrapper::Release_Render_State();
 			Release_Refs(state);
 			clean_list.Add_Head(state);
@@ -642,8 +634,8 @@ void SortingRendererClass::Flush()
 	DynamicVBAccessClass::_Reset(false);
 
 
-	DX8Wrapper::Set_Transform(GFX_TS_VIEW,old_view);
-	DX8Wrapper::Set_Transform(GFX_TS_WORLD,old_world);
+	DX8Wrapper::Set_Transform(D3DTS_VIEW,old_view);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,old_world);
 
 }
 

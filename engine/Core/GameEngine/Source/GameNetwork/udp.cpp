@@ -33,10 +33,7 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "Common/GameEngine.h"
 //#include "GameNetwork/NetworkInterface.h"
-#include <cerrno>
-#include <cstring>
 #include "GameNetwork/udp.h"
-#include "GameNetwork/RelayWire.h"
 
 
 //-------------------------------------------------------------------------
@@ -150,16 +147,6 @@ Int UDP::Bind(UnsignedInt IP,UnsignedShort Port)
   int retval;
   int status;
 
-  // Relay mode: bind an ephemeral loopback socket, but keep presenting the requested port and our
-  // virtual IP to the rest of the engine. The agent learns the port from the Bind packet.
-  const RelayWire::Config &relay = RelayWire::config();
-  const UnsignedShort logicalPort = Port;
-  if (relay.on)
-  {
-    IP = 0x7F000001;
-    Port = 0;
-  }
-
   IP=htonl(IP);
   Port=htons(Port);
 
@@ -185,7 +172,6 @@ Int UDP::Bind(UnsignedInt IP,UnsignedShort Port)
   #endif
   if (retval==-1)
   {
-    fprintf(stderr, "[net] bind(%08X:%u) failed: errno %d (%s)\n", (unsigned)ntohl(IP), (unsigned)ntohs(Port), errno, strerror(errno));
     status=GetStatus();
     //CERR("Bind failure (" << status << ") IP " << IP << " PORT " << Port )
     return(status);
@@ -200,26 +186,6 @@ Int UDP::Bind(UnsignedInt IP,UnsignedShort Port)
   retval=SetBlocking(FALSE);
   if (retval==-1)
     fprintf(stderr,"Couldn't set nonblocking mode!\n");
-
-  if (relay.on)
-  {
-    fprintf(stderr, "[net] relay on: agent %08X:%u, virtual IP %08X, logical port %u\n", (unsigned)relay.agentIp, (unsigned)relay.agentPort, (unsigned)relay.vip, (unsigned)logicalPort);
-    m_relay = TRUE;
-    m_logicalPort = logicalPort;
-    myIP = relay.vip;
-    myPort = logicalPort;
-    uint8_t bindPkt[3];
-    const size_t n = RelayWire::encodeBind(bindPkt, logicalPort);
-    sockaddr_in agent = {};
-    agent.sin_family = AF_INET;
-    agent.sin_addr.s_addr = htonl(relay.agentIp);
-    agent.sin_port = htons(relay.agentPort);
-    // The agent only listens to sockets that have proven they belong to the engine it started.
-    uint8_t authPkt[17];
-    const size_t an = RelayWire::encodeAuth(authPkt, relay.token);
-    sendto(fd,(const char *)authPkt,(int)an,0,(struct sockaddr *)&agent,sizeof(agent));
-    sendto(fd,(const char *)bindPkt,(int)n,0,(struct sockaddr *)&agent,sizeof(agent));
-  }
 
   return(OK);
 }
@@ -277,19 +243,6 @@ Int UDP::Write(const unsigned char *msg,UnsignedInt len,UnsignedInt IP,UnsignedS
   to.sin_family=AF_INET;
 
   ClearStatus();
-  if (m_relay)
-  {
-    // Wrap the datagram for the agent instead of sending it to the peer directly.
-    const RelayWire::Config &relay = RelayWire::config();
-    uint8_t wrapped[2048];
-    const size_t n = RelayWire::encode(wrapped, sizeof(wrapped), IP, m_logicalPort, port, msg, len);
-    if (n == 0) return(-1);
-    to.sin_port = htons(relay.agentPort);
-    to.sin_addr.s_addr = htonl(relay.agentIp);
-    retval = sendto(fd,(const char *)wrapped,(int)n,0,(struct sockaddr *)&to,sizeof(to));
-    if (retval == (Int)n) return((Int)len); // callers compare against the payload length
-    return(retval);
-  }
   retval=sendto(fd,(const char *)msg,len,0,(struct sockaddr *)&to,sizeof(to));
   #ifdef _WIN32
   if (retval==SOCKET_ERROR)
@@ -306,123 +259,10 @@ Int UDP::Write(const unsigned char *msg,UnsignedInt len,UnsignedInt IP,UnsignedS
   return(retval);
 }
 
-// The relay's latest sync verdict, kept until the game loop picks it up (GameLogic::update).
-static RelayWire::Desync s_desync;
-static bool s_desyncPending = false;
-
-bool RelayWire_TakeDesync(RelayWire::Desync &out)
-{
-  if (!s_desyncPending)
-    return false;
-  out = s_desync;
-  s_desyncPending = false;
-  return true;
-}
-
-static uint32_t s_crcFrames[64][2];
-static unsigned s_crcFramesNext = 0;
-
-void RelayWire_NoteCrc(uint32_t frame, uint32_t crc)
-{
-  s_crcFrames[s_crcFramesNext % 64][0] = frame;
-  s_crcFrames[s_crcFramesNext % 64][1] = crc;
-  ++s_crcFramesNext;
-}
-
-// Tell the agent our simulation checksum for a frame; it passes it to the relay, which compares all players'.
-void RelayWire_ReportCrc(uint32_t frame, uint32_t crc, bool host)
-{
-  const RelayWire::Config &relay = RelayWire::config();
-  if (!relay.on)
-    return;
-  // `frame` is when the message was executed, which differs between the players (a game with real simulation
-  // differences was not the problem on 2026-10-26: the relay compared the checksum of frame 50 with that of frame 30).
-  // File the checksum under the frame it was taken at, if we remember it.
-  for (unsigned i = 0; i < 64 && i < s_crcFramesNext; ++i)
-  {
-    const unsigned k = (s_crcFramesNext - 1 - i) % 64;
-    if (s_crcFrames[k][1] == crc)
-    {
-      frame = s_crcFrames[k][0];
-      break;
-    }
-  }
-  static int fd = -2;
-  if (fd == -2)
-    fd = (int)socket(AF_INET, SOCK_DGRAM, DEFAULT_PROTOCOL);
-  if (fd < 0)
-    return;
-  uint8_t pkt[16];
-  const size_t n = RelayWire::encodeCrc(pkt, frame, crc, host);
-  sockaddr_in to;
-  memset(&to, 0, sizeof(to));
-  to.sin_family = AF_INET;
-  to.sin_addr.s_addr = htonl(relay.agentIp);
-  to.sin_port = htons(relay.agentPort);
-  static bool authed = false;
-  if (!authed)
-  {
-    uint8_t authPkt[17];
-    const size_t an = RelayWire::encodeAuth(authPkt, relay.token);
-    sendto(fd, (const char *)authPkt, (int)an, 0, (struct sockaddr *)&to, sizeof(to));
-    authed = true;
-  }
-  sendto(fd, (const char *)pkt, (int)n, 0, (struct sockaddr *)&to, sizeof(to));
-}
-
-// Receives from the relay agent: unwraps Bcast/Data and reports the sender as virtual-IP:logical-port.
-// Datagrams from anything other than the agent (another local process) are dropped.
-Int UDP::ReadRelay(unsigned char *msg,UnsignedInt len,sockaddr_in *from)
-{
-  const RelayWire::Config &relay = RelayWire::config();
-  uint8_t buf[2048];
-  for (;;)
-  {
-    sockaddr_in src;
-    int alen = sizeof(src);
-    int n = recvfrom(fd,(char *)buf,(UnsignedInt)sizeof(buf),0,(struct sockaddr *)&src,&alen); // UnsignedInt: size_t is ambiguous with the macOS winsock shim
-    if (n < 0)
-    {
-      #ifdef _WIN32
-      return (WSAGetLastError() == WSAEWOULDBLOCK) ? 0 : -1;
-      #else
-      return -1; // same as the direct path: callers see EAGAIN as "nothing to read"
-      #endif
-    }
-    if (ntohl(src.sin_addr.s_addr) != relay.agentIp || ntohs(src.sin_port) != relay.agentPort)
-      continue;
-    if (n >= 1 && buf[0] == RelayWire::TagDesync)
-    {
-      RelayWire::Desync d;
-      if (RelayWire::decodeDesync(buf, (size_t)n, d))
-      {
-        s_desync = d;
-        s_desyncPending = true;
-      }
-      continue; // not game traffic
-    }
-    uint32_t srcIp; uint16_t srcPort, dstPort; const uint8_t *payload; size_t payloadLen;
-    if (!RelayWire::decode(buf, (size_t)n, srcIp, srcPort, dstPort, payload, payloadLen) || payloadLen > len)
-      continue; // not for us, or too big for the caller's buffer
-    memcpy(msg, payload, payloadLen);
-    if (from)
-    {
-      memset(from, 0, sizeof(*from));
-      from->sin_family = AF_INET;
-      from->sin_addr.s_addr = htonl(srcIp);
-      from->sin_port = htons(srcPort);
-    }
-    return (Int)payloadLen;
-  }
-}
-
 Int UDP::Read(unsigned char *msg,UnsignedInt len,sockaddr_in *from)
 {
   Int retval;
   int    alen=sizeof(sockaddr_in);
-
-  if (m_relay)
-    return ReadRelay(msg,len,from);
 
   if (from!=nullptr)
   {

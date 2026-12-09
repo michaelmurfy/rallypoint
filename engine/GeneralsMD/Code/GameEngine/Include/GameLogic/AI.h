@@ -254,15 +254,6 @@ public:
 	virtual void update() override;					///< do one frame of AI computation
 
 	Pathfinder *pathfinder() { return m_pathfinder; }	///< public access to the pathfind system
-
-	/// Rallypoint "Stronger AI" (GEN_AI_BOOST=1..3): speed factor for the AI's build timers (and rebuilds),
-	/// extra supply gatherers, free supplies per second, and the fraction of a team's cost it must have banked
-	/// before starting it. 1.0, 0, 0 and 1.0 when off.
-	static Int boostLevel();
-	static Real boostSpeed();
-	static Int boostGatherers();
-	static Int boostIncome();
-	static Real boostTeamFunds();
 	enum
 	{
 		CAN_SEE														=	1 << 0,

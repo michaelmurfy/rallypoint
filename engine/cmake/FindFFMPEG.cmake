@@ -15,34 +15,6 @@
 # files (`brew install ffmpeg`) — they cover both header and library
 # search paths and Just Work for `find_package(FFMPEG REQUIRED)`.
 
-if(WIN32)
-    # Windows (vcpkg, `ffmpeg` in vcpkg.json): the libraries are found by name in the vcpkg prefix, no pkg-config.
-    # The DLLs next to them are copied beside the executable by vcpkg's application-local deployment.
-    set(FFMPEG_INCLUDE_DIRS)
-    set(FFMPEG_LIBRARY_DIRS)
-    set(FFMPEG_LIBRARIES)
-    find_path(_ffmpeg_inc libavcodec/avcodec.h)
-    set(_ffmpeg_missing)
-    foreach(_mod avformat avcodec swscale swresample avutil)
-        find_library(_ffmpeg_lib_${_mod} NAMES ${_mod})
-        if(_ffmpeg_lib_${_mod})
-            list(APPEND FFMPEG_LIBRARIES ${_ffmpeg_lib_${_mod}})
-        else()
-            list(APPEND _ffmpeg_missing ${_mod})
-        endif()
-    endforeach()
-    if(NOT _ffmpeg_inc OR _ffmpeg_missing)
-        set(FFMPEG_FOUND FALSE)
-        if(FFMPEG_FIND_REQUIRED)
-            message(FATAL_ERROR "FindFFMPEG: FFmpeg not found (missing: ${_ffmpeg_missing}). Install it with vcpkg.")
-        endif()
-        return()
-    endif()
-    set(FFMPEG_INCLUDE_DIRS ${_ffmpeg_inc})
-    set(FFMPEG_FOUND TRUE)
-    return()
-endif()
-
 find_package(PkgConfig QUIET)
 
 if(NOT PKG_CONFIG_FOUND)

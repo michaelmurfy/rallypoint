@@ -145,14 +145,7 @@ void W3DDependencyModelDraw::adjustTransformMtx(Matrix3D& mtx) const
 			else
 			{
         mtx = *theirDrawable->getTransformMatrix();//TransformMatrix();
-				// Rallypoint: said every frame for every such rider (610,000 lines, most of a 48 MB engine.log, in one
-				// Shockwave game); twenty times is enough to know.
-				static Int said = 0;
-				if (said < 20)
-				{
-					++said;
-					DEBUG_LOG(("m_attachToDrawableBoneInContainer %s not found",getW3DDependencyModelDrawModuleData()->m_attachToDrawableBoneInContainer.str()));
-				}
+				DEBUG_LOG(("m_attachToDrawableBoneInContainer %s not found",getW3DDependencyModelDrawModuleData()->m_attachToDrawableBoneInContainer.str()));
 			}
 		}
 	}

@@ -1,8 +1,10 @@
-if(NOT DEFINED RTS_THIRD_PARTY_DIR)
-    set(RTS_THIRD_PARTY_DIR "${CMAKE_SOURCE_DIR}/../third-party")
-endif()
-# In-tree copy (third-party/zlib).
-set(ZLIB_DIR ${RTS_THIRD_PARTY_DIR}/zlib)
+set(ZLIB_DIR ${CMAKE_CURRENT_BINARY_DIR}/_deps/zlib-1.1.4-src/ZLib)
+
+FetchContent_Populate(zlib DOWNLOAD_EXTRACT_TIMESTAMP
+    GIT_REPOSITORY https://github.com/TheSuperHackers/zlib-1.1.4
+    GIT_TAG        ac753eee3990a2f592bd4807ff0b30ff572c2104
+    SOURCE_DIR     ${ZLIB_DIR}
+)
     
 add_library(libzlib STATIC)
 

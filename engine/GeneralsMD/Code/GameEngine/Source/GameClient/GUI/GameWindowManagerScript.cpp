@@ -51,7 +51,6 @@
 #include "Lib/BaseType.h"
 #include "Common/Debug.h"
 #include "Common/file.h"
-#include "Common/WideScreen.h"
 #include "Common/FileSystem.h"
 #include "Common/GameMemory.h"
 #include "Common/NameKeyGenerator.h"
@@ -526,16 +525,12 @@ static Bool parseScreenRect( const char *token, char *buffer,
 	// shrink or expand the screen region by the ratio of the current
 	// resolution divided by the creation resolution
 	//
-	// TheSuperHackers @tweak Wider than 4:3 keeps the UI proportions and centres it horizontally,
-	// except for regions that cover the whole screen, which still stretch to fill it.
-	const Bool coversWholeScreen = screenRegion.lo.x <= 0 && screenRegion.lo.y <= 0
-		&& screenRegion.hi.x >= createRes.x && screenRegion.hi.y >= createRes.y;
-	const WideScreen::UiScale scale = WideScreen::uiScale(TheDisplay->getWidth(), TheDisplay->getHeight(),
-		createRes.x, createRes.y, coversWholeScreen);
-	screenRegion.lo.x = (Int)((Real)screenRegion.lo.x * scale.x) + scale.xOffset;
-	screenRegion.lo.y = (Int)((Real)screenRegion.lo.y * scale.y);
-	screenRegion.hi.x = (Int)((Real)screenRegion.hi.x * scale.x) + scale.xOffset;
-	screenRegion.hi.y = (Int)((Real)screenRegion.hi.y * scale.y);
+	Real xScale = (Real)TheDisplay->getWidth() / (Real)createRes.x;
+	Real yScale = (Real)TheDisplay->getHeight() / (Real)createRes.y;
+	screenRegion.lo.x = (Int)((Real)screenRegion.lo.x * xScale);
+	screenRegion.lo.y = (Int)((Real)screenRegion.lo.y * yScale);
+	screenRegion.hi.x = (Int)((Real)screenRegion.hi.x * xScale);
+	screenRegion.hi.y = (Int)((Real)screenRegion.hi.y * yScale);
 
 	//
 	// given the screen region upper left compute the upper left that we

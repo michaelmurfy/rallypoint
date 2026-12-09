@@ -97,18 +97,6 @@ UnicodeString LANPreferences::getUserName()
 {
 	UnicodeString ret;
 
-	// Rallypoint: the launcher passes the player's name (Online page; this computer's name unless they set one).
-	if (const char *launcherName = getenv("GEN_PLAYER_NAME"))
-	{
-		AsciiString name(launcherName);
-		name.trim();
-		if (!name.isEmpty())
-		{
-			ret.translate(name);
-			return ret;
-		}
-	}
-
 	LANPreferences::const_iterator it = find("UserName");
 	if (it != end())
 	{
@@ -624,10 +612,6 @@ void LanLobbyMenuUpdate( WindowLayout * layout, void *userData)
 
 	if (TheShell->isAnimFinished() && !LANbuttonPushed && TheLAN)
 		TheLAN->update();
-
-	// Rallypoint: the room's game from the launcher (LanGameOptionsMenu.cpp). This update also runs under the game options screen.
-	if (TheShell->isAnimFinished() && !LANisShuttingDown)
-		AutoLanUpdate();
 
 	if (LANSocketErrorDetected == TRUE) {
 		LANSocketErrorDetected = FALSE;

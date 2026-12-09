@@ -60,7 +60,6 @@
 
 #include "GameClient/Display.h"
 #include "GameClient/GlobalLanguage.h"
-#include "Common/WideScreen.h"
 
 //-----------------------------------------------------------------------------
 // DEFINES ////////////////////////////////////////////////////////////////////
@@ -204,17 +203,6 @@ Real GlobalLanguage::getResolutionFontSizeAdjustment() const
 		return m_resolutionFontSizeAdjustment;
 }
 
-// Fonts follow the 2D UI scale: WideScreen scales the UI by display height (centred, not stretched),
-// so scaling text by width made it huge on wide and high-DPI displays. GEN_STRETCH=1 keeps the retail width scale.
-static Real uiBaseScale()
-{
-	const Real w = TheDisplay->getWidth() / (Real)DEFAULT_DISPLAY_WIDTH;
-	if (!WideScreen::enabled())
-		return w;
-	const Real h = TheDisplay->getHeight() / (Real)DEFAULT_DISPLAY_HEIGHT;
-	return w < h ? w : h;
-}
-
 Real GlobalLanguage::getResolutionFontSizeScale(ResolutionFontSizeMethod method, Real scaler)
 {
 	Real adjustFactor;
@@ -226,7 +214,7 @@ Real GlobalLanguage::getResolutionFontSizeScale(ResolutionFontSizeMethod method,
 	{
 		// TheSuperHackers @info The original font scaling for this game.
 		// Useful for not breaking legacy Addons and Mods. Scales poorly with large resolutions.
-		adjustFactor = uiBaseScale();
+		adjustFactor = TheDisplay->getWidth() / (Real)DEFAULT_DISPLAY_WIDTH;
 		adjustFactor = 1.0f + (adjustFactor - 1.0f) * scaler;
 		if (adjustFactor > 2.0f)
 			adjustFactor = 2.0f;
@@ -236,7 +224,7 @@ Real GlobalLanguage::getResolutionFontSizeScale(ResolutionFontSizeMethod method,
 	{
 		// TheSuperHackers @feature The original font scaling, but without ceiling.
 		// Useful for not changing the original look of the game. Scales alright with large resolutions.
-		adjustFactor = uiBaseScale();
+		adjustFactor = TheDisplay->getWidth() / (Real)DEFAULT_DISPLAY_WIDTH;
 		adjustFactor = 1.0f + (adjustFactor - 1.0f) * scaler;
 		break;
 	}

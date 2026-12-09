@@ -20,20 +20,7 @@
 #include "GameNetwork/NetPacketStructs.h"
 
 #include "GameNetwork/GameMessageParser.h"
-#include "GameNetwork/LANWire.h"
 #include "GameNetwork/NetCommandRef.h"
-
-// In-game chat travels as UTF-16 code units on every platform (what Windows sends natively), not WideChar:
-// WideChar is 4 bytes on macOS/Linux, so the old layout wrote twice the bytes there and every platform parsed
-// another's packets from the wrong offset. Converts text into wire units, returns how many (at most 255).
-static Int chatWireText(uint16_t wire[256], const UnicodeString &text)
-{
-	LANWire::text(wire, 256, text.str(), (size_t)std::min<Int>(text.getLength(), 255));
-	Int n = 0;
-	while (n < 255 && wire[n] != 0)
-		++n;
-	return n;
-}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -409,12 +396,11 @@ size_t NetPacketDisconnectVoteCommandBase::copyBytes(UnsignedByte *buffer, const
 size_t NetPacketChatCommandData::getSize(const NetCommandMsg &msg)
 {
 	const CommandMsg *cmdMsg = static_cast<const CommandMsg *>(&msg);
-	uint16_t wire[256];
-	const Int textLength = chatWireText(wire, cmdMsg->getText());
+	const Int textLength = std::min<Int>(cmdMsg->getText().getLength(), 255);
 
 	size_t size = 0;
 	size += sizeof(UnsignedByte);
-	size += textLength * sizeof(uint16_t);
+	size += textLength * sizeof(WideChar);
 	size += sizeof(Int);
 	return size;
 }
@@ -422,12 +408,11 @@ size_t NetPacketChatCommandData::getSize(const NetCommandMsg &msg)
 size_t NetPacketChatCommandData::copyBytes(UnsignedByte *buffer, const NetCommandRef &ref)
 {
 	const CommandMsg *cmdMsg = static_cast<const CommandMsg *>(ref.getCommand());
-	uint16_t wire[256];
-	const Int textLength = chatWireText(wire, cmdMsg->getText());
+	const Int textLength = std::min<Int>(cmdMsg->getText().getLength(), 255);
 
 	size_t size = 0;
 	size += network::writePrimitive(buffer + size, (UnsignedByte)textLength);
-	size += network::writeBytes(buffer + size, (const UnsignedByte *)wire, (size_t)textLength * sizeof(uint16_t));
+	size += network::writeStringWithoutNull(buffer + size, cmdMsg->getText(), textLength);
 	size += network::writePrimitive(buffer + size, (Int)cmdMsg->getPlayerMask());
 	return size;
 }
@@ -452,24 +437,22 @@ size_t NetPacketChatCommandBase::copyBytes(UnsignedByte *buffer, const NetComman
 size_t NetPacketDisconnectChatCommandData::getSize(const NetCommandMsg &msg)
 {
 	const CommandMsg *cmdMsg = static_cast<const CommandMsg *>(&msg);
-	uint16_t wire[256];
-	const Int textLength = chatWireText(wire, cmdMsg->getText());
+	const Int textLength = std::min<Int>(cmdMsg->getText().getLength(), 255);
 
 	size_t size = 0;
 	size += sizeof(UnsignedByte);
-	size += textLength * sizeof(uint16_t);
+	size += textLength * sizeof(WideChar);
 	return size;
 }
 
 size_t NetPacketDisconnectChatCommandData::copyBytes(UnsignedByte *buffer, const NetCommandRef &ref)
 {
 	const CommandMsg *cmdMsg = static_cast<const CommandMsg *>(ref.getCommand());
-	uint16_t wire[256];
-	const Int textLength = chatWireText(wire, cmdMsg->getText());
+	const Int textLength = std::min<Int>(cmdMsg->getText().getLength(), 255);
 
 	size_t size = 0;
 	size += network::writePrimitive(buffer + size, (UnsignedByte)textLength);
-	size += network::writeBytes(buffer + size, (const UnsignedByte *)wire, (size_t)textLength * sizeof(uint16_t));
+	size += network::writeStringWithoutNull(buffer + size, cmdMsg->getText(), textLength);
 	return size;
 }
 
@@ -541,7 +524,7 @@ size_t NetPacketGameCommandData::getSize(const NetCommandMsg &msg)
 			size += arg->getArgCount() * sizeof(UnsignedInt);
 			break;
 		case ARGUMENTDATATYPE_WIDECHAR:
-			size += arg->getArgCount() * sizeof(uint16_t);
+			size += arg->getArgCount() * sizeof(WideChar);
 			break;
 		}
 		arg = arg->getNext();
@@ -610,14 +593,8 @@ size_t NetPacketGameCommandData::copyBytes(UnsignedByte *buffer, const NetComman
 			size += network::writePrimitive(buffer + size, arg.timestamp);
 			break;
 		case ARGUMENTDATATYPE_WIDECHAR:
-		{
-			// One character travels as one UTF-16 unit: the argument framing is one value per argument, so a
-			// supplementary character (two units) cannot fit and becomes '?'. Lone surrogates pass through as-is.
-			const uint32_t cp = (uint32_t)arg.wChar;
-			const uint16_t u = (cp < 0x10000) ? (uint16_t)cp : (uint16_t)'?';
-			size += network::writePrimitive(buffer + size, u);
+			size += network::writePrimitive(buffer + size, arg.wChar);
 			break;
-		}
 		}
 	}
 

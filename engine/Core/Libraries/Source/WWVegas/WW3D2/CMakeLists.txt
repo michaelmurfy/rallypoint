@@ -63,13 +63,6 @@ set(WW3D2_SRC
     dx8webbrowser.cpp
     dx8webbrowser.h
     dx8wrapper.cpp
-    gfx_vulkan.cpp
-    gfx_vulkan.h
-    gfx_vk_shaders.h
-    gfx_mem.h
-    gfx_null.h
-    gfx_null_stubs.inl
-    gfx_d3d8_map.h
     dx8wrapper.h
     dynamesh.cpp
     dynamesh.h
@@ -243,16 +236,6 @@ set(WW3D2_SRC
 add_library(corei_ww3d2 INTERFACE)
 
 target_sources(corei_ww3d2 INTERFACE ${WW3D2_SRC})
-
-# The in-memory Direct3D 8 device (GENERALS_GFX=null, and the base of the native Vulkan renderer) is Windows code;
-# on macOS gfx_vulkan.cpp only builds its empty stand-ins.
-if(WIN32 OR (UNIX AND NOT APPLE))
-    target_sources(corei_ww3d2 INTERFACE gfx_null.cpp)
-endif()
-if(UNIX AND NOT APPLE)
-    target_include_directories(corei_ww3d2 INTERFACE ${CMAKE_SOURCE_DIR}/Dependencies/Vulkan-Headers/include)
-    target_compile_definitions(corei_ww3d2 INTERFACE VK_NO_PROTOTYPES VK_USE_PLATFORM_XLIB_KHR)
-endif()
 
 if (MSVC AND NOT IS_VS6_BUILD)
     target_link_libraries(corei_ww3d2 INTERFACE

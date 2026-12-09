@@ -524,7 +524,6 @@ void LANAPI::OnGameJoin( ReturnType ret, LANGameInfo *theGame )
 	}
 	else if (ret != RET_BUSY)
 	{
-		AutoLanStop(); // Rallypoint: the player sees why, and takes it from here
 		/// @todo: re-enable lobby controls?  Error msgs?
 		UnicodeString title, body;
 		title = TheGameText->fetch("LAN:JoinFailed");
@@ -605,7 +604,6 @@ void LANAPI::OnGameCreate( ReturnType ret )
 	}
 	else
 	{
-		AutoLanStop(); // Rallypoint
 		if(m_inLobby)
 		{
 			switch( ret )

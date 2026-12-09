@@ -796,10 +796,6 @@ void Player::initFromDict(const Dict* d)
 	m_playerNameKey = NAMEKEY(pname);
 
 	Bool exists;
-	// Read the start index before anything uses it: the script duplication below
-	// qualifies names with m_mpStartIndex, and it used to be assigned further down,
-	// so the qualifier (and the duplicated names) came from uninitialized memory.
-	m_mpStartIndex = d->getInt(TheKey_multiplayerStartIndex, &exists);
 	Bool skirmish = false;
 	Bool forceHuman = false;
 	if (d->getBool(TheKey_playerIsSkirmish, &exists))
@@ -877,6 +873,7 @@ void Player::initFromDict(const Dict* d)
 	{
 		setPlayerType(PLAYER_COMPUTER, skirmish);
 	}
+	m_mpStartIndex = d->getInt(TheKey_multiplayerStartIndex, &exists);
 	if (skirmish) {
 		// Copy and qualify scripts, and teams.
 
@@ -4070,9 +4067,6 @@ void Player::crc( Xfer *xfer )
 
 	xfer->xferInt( &m_skillPoints );
 	xfer->xferInt( &m_sciencePurchasePoints );
-	// Rallypoint: these two feed the player checksum but were not in the sync log, so a mismatch that began here (Mac host,
-	// Windows client, frame 11100: objects and partition equal, PlayerList different) could not be traced.
-	CRCDEBUG_LOG(("Player %d skillPoints %d sciencePurchasePoints %d", m_playerIndex, m_skillPoints, m_sciencePurchasePoints));
 
 }
 

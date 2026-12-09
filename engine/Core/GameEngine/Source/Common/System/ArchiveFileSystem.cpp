@@ -158,10 +158,7 @@ void ArchiveFileSystem::loadIntoDirectoryTree(ArchiveFile *archiveFile, Bool ove
 		if (overwrite)
 		{
 			// When overwriting, try place the new value at the beginning of the key list.
-			// Rallypoint: lower_bound, not find. find may return any of several equal keys (newer libc++ returns whichever
-			// it meets first in the tree), so a mod's file could land behind the game's own copy of it: a build with a
-			// newer Xcode read Zero Hour's CommandButton.ini under Shockwave and stopped with an INI error.
-			fileIt = dirInfo->m_files.lower_bound(token);
+			fileIt = dirInfo->m_files.find(token);
 		}
 		else
 		{
@@ -233,9 +230,6 @@ void ArchiveFileSystem::loadMods()
 
 	if (TheGlobalData->m_modDir.isNotEmpty())
 	{
-		// Shockwave and its add-ons ship some archives as .gib (same BIG format). Load them first so a
-		// .big of the same mod can still override them.
-		loadBigFilesFromDirectory(TheGlobalData->m_modDir, "*.gib", TRUE);
 		MAYBE_UNUSED Bool ret = loadBigFilesFromDirectory(TheGlobalData->m_modDir, "*.big", TRUE);
 		(void)ret;
 		DEBUG_ASSERTLOG(ret, ("loadBigFilesFromDirectory(%s) returned FALSE!", TheGlobalData->m_modDir.str()));

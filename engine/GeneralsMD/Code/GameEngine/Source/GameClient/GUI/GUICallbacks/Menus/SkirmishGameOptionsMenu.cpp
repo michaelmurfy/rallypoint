@@ -201,19 +201,6 @@ void SkirmishPreferences::setSlotList()
 UnicodeString SkirmishPreferences::getUserName()
 {
 	UnicodeString ret;
-
-	// Rallypoint: the launcher passes the player's name (Online page; this computer's name unless they set one), the
-	// same one the LAN lobby uses, so a skirmish does not call them something else.
-	if (const char *launcherName = getenv("GEN_PLAYER_NAME"))
-	{
-		AsciiString name(launcherName);
-		name.trim();
-		if (!name.isEmpty())
-		{
-			ret.translate(name);
-			return ret;
-		}
-	}
 	SkirmishPreferences::const_iterator it = find("UserName");
 	if (it == end())
 	{
@@ -481,27 +468,6 @@ void reallyDoStart()
   * into a playable skirmish (via the GEN_AUTO_SKIRMISH env var) instead of clicking through
   * the shell menus on every run. Safe on all platforms; only the call site is gated. */
 //-------------------------------------------------------------------------------------------------
-// Rallypoint: the launcher names a map by its folder (`Tournament Desert`); the cache is keyed by the map's full path,
-// which is different on every machine, so find the entry whose path ends in `<folder>/<folder>.map`. Unchanged if none does.
-AsciiString MapByFolderName( const AsciiString& folder )
-{
-	AsciiString want = folder;
-	want.toLower();
-	AsciiString suffix;
-	suffix.format("/%s/%s.map", want.str(), want.str());
-	for (std::map<AsciiString, MapMetaData>::iterator it = TheMapCache->begin(); it != TheMapCache->end(); ++it)
-	{
-		char path[1024];
-		strncpy(path, it->first.str(), sizeof(path) - 1);
-		path[sizeof(path) - 1] = 0;
-		for (char *c = path; *c; ++c)
-			*c = (*c == '\\') ? '/' : (char)tolower((unsigned char)*c);
-		if (AsciiString(path).endsWith(suffix))
-			return it->first;
-	}
-	return folder;
-}
-
 void DebugAutoStartSkirmish( const char *mapName )
 {
 	// (Re)create the skirmish game info, exactly like the menu does.
@@ -637,19 +603,6 @@ void DebugAutoStartSkirmish( const char *mapName )
 	}
 	TheSkirmishGameInfo->setSlot(1, aiSlot);
 
-	// Rallypoint: GEN_AUTO_AI=N (the launcher's skirmish options) asks for N computer opponents, 1 to 7, each against
-	// everyone else; the map's own player count still limits it (adjustSlotsForMap below).
-	if (const char *ai = ::getenv("GEN_AUTO_AI"))
-	{
-		const int wanted = atoi(ai);
-		for (int i = 2; i <= wanted && i <= 7; ++i)
-		{
-			GameSlot extra;
-			extra.setState(aiSlotState);
-			TheSkirmishGameInfo->setSlot(i, extra);
-		}
-	}
-
 	// Slot 2 (allyMode only): a common enemy for the human + API ally to fight.
 	if (allyMode)
 	{
@@ -660,87 +613,8 @@ void DebugAutoStartSkirmish( const char *mapName )
 	}
 	}   // end else (default 1-human + AI setup, non-GEN_AUTO_BOTS)
 
-	// Rallypoint: GEN_AUTO_SLOTS is the whole skirmish table from the launcher's map preview, one place per `;`:
-	//   player,<general|random>,<team|-1>,<start|0>        (you, first)
-	//   ai,<easy|medium|brutal>,<general|random>,<team|-1>,<start|0>
-	//   closed
-	// <general> is a PlayerTemplate name (FactionChinaTankGeneral), <start> a 1-based start position, 0 random. It replaces the
-	// single opponent set up above.
-	if (const char *table = ::getenv("GEN_AUTO_SLOTS"))
-	{
-		char all[1024];
-		strncpy(all, table, sizeof(all) - 1);
-		all[sizeof(all) - 1] = 0;
-		Int slotIndex = 0;
-		char *cursor = all;
-		while (cursor && *cursor && slotIndex < MAX_SLOTS)
-		{
-			char *next = strchr(cursor, ';');
-			if (next)
-				*next++ = 0;
-			char *fields[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
-			int count = 0;
-			for (char *p = cursor; p && count < 6; )
-			{
-				fields[count++] = p;
-				char *comma = strchr(p, ',');
-				if (comma)
-					*comma++ = 0;
-				p = comma;
-			}
-			AsciiString kind = fields[0];
-			const int first = (kind == "ai") ? 2 : 1;   // index of the general field
-			GameSlot slot;
-			if (kind == "closed")
-			{
-				slot.setState(SLOT_CLOSED);
-			}
-			else
-			{
-				Int templateIndex = PLAYERTEMPLATE_RANDOM;
-				if (fields[first] && strcmp(fields[first], "random") != 0 && ThePlayerTemplateStore)
-				{
-					Int idx = ThePlayerTemplateStore->getTemplateNumByName(AsciiString(fields[first]));
-					if (idx >= 0)
-						templateIndex = idx;
-				}
-				const Int team = (fields[first + 1] ? atoi(fields[first + 1]) : -1);
-				const Int startPos = (fields[first + 2] ? atoi(fields[first + 2]) : 0);
-				if (kind == "player")
-				{
-					slot.setName(prefs.getUserName());
-					slot.setState(SLOT_PLAYER, prefs.getUserName());
-					slot.setColor(prefs.getPreferredColor());
-				}
-				else
-				{
-					AsciiString d = fields[1] ? fields[1] : "easy";
-					slot.setState(d == "brutal" ? SLOT_BRUTAL_AI : d == "medium" ? SLOT_MED_AI : SLOT_EASY_AI);
-				}
-				slot.setPlayerTemplate(templateIndex);
-				slot.setTeamNumber(team);   // after setState, which resets the team
-				if (startPos >= 1)
-					slot.setStartPos(startPos - 1);
-			}
-			TheSkirmishGameInfo->setSlot(slotIndex++, slot);
-			cursor = next;
-		}
-		DEBUG_LOG(("DebugAutoStartSkirmish: skirmish table of %d places from GEN_AUTO_SLOTS", slotIndex));
-	}
-
 	TheSkirmishGameInfo->setSeed(GetTickCount());
 	TheSkirmishGameInfo->setStartingCash( prefs.getStartingCash() );
-	// Rallypoint: GEN_AUTO_CASH=N (the launcher's starting money menu, 1000 to 1000000) replaces the saved starting cash.
-	if (const char *cash = ::getenv("GEN_AUTO_CASH"))
-	{
-		const long amount = strtol(cash, nullptr, 10);
-		if (amount >= 1000 && amount <= 1000000)
-		{
-			Money startingCash;
-			startingCash.deposit( (UnsignedInt)amount, FALSE, FALSE );
-			TheSkirmishGameInfo->setStartingCash( startingCash );
-		}
-	}
 	TheSkirmishGameInfo->setSuperweaponRestriction( prefs.getSuperweaponRestricted() ? 1 : 0 );
 
 	// Pick the map: explicit override, else preferred/default multiplayer map.
@@ -771,18 +645,9 @@ void DebugAutoStartSkirmish( const char *mapName )
 	if ( map.isEmpty() )
 		map = prefs.getPreferredMap();
 
-	if ( TheMapCache && !map.isEmpty() && !TheMapCache->findMap(map) )
-		map = MapByFolderName(map);
-
 	// Validate against the cache; fall back to the default multiplayer map if unknown.
 	if ( !TheMapCache || !TheMapCache->findMap(map) )
-	{
-		// Rallypoint: say so, in engine.log. Starting a different map than the one asked for is never what the player meant.
-		const char *asked = getenv("GEN_AUTO_MAP");
-		AsciiString fallback = getDefaultMap(TRUE);
-		fprintf(stderr, "[skirmish] map '%s' is not in the map cache; starting '%s' instead\n", asked ? asked : map.str(), fallback.str());
-		map = fallback;
-	}
+		map = getDefaultMap(TRUE);
 
 	TheSkirmishGameInfo->setMap(map);
 	const MapMetaData *md = TheMapCache ? TheMapCache->findMap(map) : nullptr;
@@ -795,37 +660,6 @@ void DebugAutoStartSkirmish( const char *mapName )
 	{
 		TheSkirmishGameInfo->setMapCRC(md->m_CRC);
 		TheSkirmishGameInfo->setMapSize(md->m_filesize);
-	}
-
-	// Rallypoint: GEN_AUTO_START=N (the start position clicked in the launcher's map preview, 1 to the map's player count) puts
-	// the human on that start position; the computer players are placed around it by the game as usual.
-	if (const char *sp = ::getenv("GEN_AUTO_START"))
-	{
-		const int n = atoi(sp);
-		if (md && n >= 1 && n <= md->m_numPlayers)
-			TheSkirmishGameInfo->getSlot(0)->setStartPos(n - 1);
-	}
-
-	// Rallypoint: more players than the map has start positions crash the game at start (Player::init on a side the map does
-	// not have), and adjustSlotsForMap leaves occupied slots alone. The game's own lobby never offers more places than the
-	// map has, so close the extra computer places from the end here; the human in place 0 always stays.
-	if (md && md->m_numPlayers >= 2)
-	{
-		Int seated = 0;
-		for (Int s = 0; s < MAX_SLOTS; ++s)
-			if (TheSkirmishGameInfo->getSlot(s)->isOccupied())
-				++seated;
-		for (Int s = MAX_SLOTS - 1; s > 0 && seated > md->m_numPlayers; --s)
-		{
-			if (TheSkirmishGameInfo->getSlot(s)->isOccupied())
-			{
-				GameSlot closed;
-				closed.setState(SLOT_CLOSED);
-				TheSkirmishGameInfo->setSlot(s, closed);
-				--seated;
-			}
-		}
-		DEBUG_LOG(("DebugAutoStartSkirmish: map has %d start positions, table trimmed to %d players", md->m_numPlayers, seated));
 	}
 
 	// Close empty slots / fit the map, then mark the game started.

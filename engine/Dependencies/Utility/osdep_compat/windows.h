@@ -129,14 +129,14 @@ typedef uint16_t            ATOM;
 
 // MSVC sized-integer keywords used throughout the engine.
 #ifndef _MSC_VER
-typedef signed long long    __int64;
+typedef int64_t             __int64;
 typedef int32_t             __int32;
 typedef int16_t             __int16;
 typedef int8_t              __int8;
 // The legacy profile/* code uses the non-standard single-underscore spelling
 // "_int64" (not a real MSVC keyword either). Alias it to the 64-bit type so the
 // many existing call sites compile unchanged on clang/arm64.
-typedef signed long long    _int64;
+typedef int64_t             _int64;
 // On MSVC __int64/_int64 are keywords, so "unsigned __int64" is valid. Here they
 // are typedefs, so "unsigned __int64" is a syntax error. A handful of call sites
 // (debug_debug, profile_funclevel) need the unsigned 64-bit form; provide named
@@ -626,7 +626,7 @@ typedef LONG HRESULT;
 // with `\` separators that bypass TheFileSystem and would fail on
 // POSIX fopen. Pulled in last so the override macros expand after the
 // standard `<cstdio>` declarations are in scope.
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__APPLE__)
 #include "apple_path_shim.h"
 #endif
 
