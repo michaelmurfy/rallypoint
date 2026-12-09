@@ -1,0 +1,30 @@
+diff --git a/tools/host_tools.py b/tools/host_tools.py
+--- a/tools/host_tools.py
++++ b/tools/host_tools.py
+@@ -103,8 +103,21 @@
+ 
+ 
+ def demangle_lines(names):
+-    """c++filt's output for NAMES (one line each). The link tools spell symbols in the Mach-O way, `__Z...`; GNU c++filt
+-    (Linux) does not strip that extra underscore as a Mac's does, so it is taken off here."""
+-    out = subprocess.run([tool('c++filt')], input='\n'.join(n[1:] if n.startswith('__Z') else n for n in names),
+-                         capture_output=True, text=True).stdout.split('\n')
+-    return out[:len(names)]
++    """c++filt's output for NAMES (one line each). The link tools spell symbols in the Mach-O way, `__Z...`. Whether
++    c++filt wants that spelling depends on the tool: an Xcode before 26 (the macOS CI runner's) strips one underscore
++    itself and cannot read `_Z`; GNU's (Linux) and LLVM's read `_Z` and leave `__Z` alone. So every `__Z` name that
++    comes back unchanged is tried again without the extra underscore. A tool that demangles neither is an error: the
++    link closure then sees every function as data (the macOS beta's "unrecovered SDL_Init" cousin, a game without
++    its globals)."""
++    def run(items):
++        return subprocess.run([tool('c++filt')], input='\n'.join(items), capture_output=True, text=True).stdout.split('\n')[:len(items)]
++    out = run(names)
++    again = [i for i, n in enumerate(names) if n.startswith('__Z') and out[i] == n]
++    if again:
++        fixed = 0
++        for i, d in zip(again, run([names[i][1:] for i in again])):
++            if d != names[i][1:]:
++                out[i], fixed = d, fixed + 1
++        if not fixed and len(again) == sum(n.startswith('__Z') for n in names):
++            raise SystemExit('host_tools: %s demangles no C++ name; install LLVM (llvm-cxxfilt) or set RA2_CXXFILT' % tool('c++filt'))
++    return out
