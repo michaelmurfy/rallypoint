@@ -1,0 +1,86 @@
+diff --git a/platform/sdl/host.cpp b/platform/sdl/host.cpp
+index 2676118..8648606 100644
+--- a/platform/sdl/host.cpp
++++ b/platform/sdl/host.cpp
+@@ -281,7 +281,12 @@ void apply_mouse_grab()
+ void set_fullscreen(bool on)
+ {
+     if (!window) return;
+-    SDL_SetWindowFullscreen(window, on);
++    // Rallypoint patch 0121: a failed switch used to log as if it had worked ("host: fullscreen"
++    // on a windowed game), which hid fullscreen reports. Say so and keep the old state.
++    if (!SDL_SetWindowFullscreen(window, on)) {
++        fprintf(stderr, "host: could not switch %s: %s\n", on ? "to fullscreen" : "to a window", SDL_GetError());
++        return;
++    }
+     SDL_SyncWindow(window);
+     apply_mouse_grab();
+     fprintf(stderr, "host: %s\n", on ? "fullscreen" : "windowed");
+@@ -1728,6 +1733,16 @@ void pump_events()
+             layout_dirty = true;
+             window_resized_ms = SDL_GetTicks();
+             if (drawable_waiting) redraw();     // the picture held while the drawable had no size (lane P32)
++            // Rallypoint patch 0121: the window's size in points and in pixels, logged once per
++            // size (SDL applies a fullscreen switch when these events dispatch, so only here is
++            // the size the truth; at the switch itself it is still the old window).
++            if (e.type == SDL_EVENT_WINDOW_RESIZED || e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
++                int ww = 0, wh = 0, pw = 0, ph = 0;
++                SDL_GetWindowSize(window, &ww, &wh);
++                SDL_GetWindowSizeInPixels(window, &pw, &ph);
++                log_layout("host: window %dx%d points, %dx%d pixels%s\n", ww, wh, pw, ph,
++                           is_fullscreen() ? ", fullscreen" : "");
++            }
+             break;
+         case SDL_EVENT_PINCH_UPDATE: {
+             // A trackpad pinch zooms the map about the pointer (Zoom gestures, lane C16).
+diff --git a/platform/sdl/main.cpp b/platform/sdl/main.cpp
+index 1593311..3f9b6d3 100644
+--- a/platform/sdl/main.cpp
++++ b/platform/sdl/main.cpp
+@@ -502,6 +502,12 @@ int main(int argc, char **argv)
+         setenv("SDL_AUDIO_DRIVER", "dummy", 0);
+         ra2port_run_to(run_to, run_seconds);
+     }
++    // HiDPI (Rallypoint patch 0121): per-monitor DPI awareness on Windows, so the OS hands the
++    // window real pixels instead of bitmap-stretching it at the display scale (125 to 200 percent).
++    // SDL would pick this on its own (src/video/windows/SDL_windowsvideo.c), but only when no
++    // environment variable says otherwise, so the override priority pins it. It must be set before
++    // SDL_Init, which is where SDL declares the awareness. SDL ignores the hint elsewhere.
++    SDL_SetHintWithPriority("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2", SDL_HINT_OVERRIDE);
+     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+         return 1;
+@@ -697,6 +703,33 @@ int main(int argc, char **argv)
+ #endif
+     if (data) ra2port::set_data_dir(data);
+ #ifdef RA2_APP_MODE
++    // No --width/--height (the launcher's 0x0, the display's own size; Rallypoint patch 0121): the
++    // game kept the resolution saved in its INI (a fresh install says 640x480), so a fullscreen
++    // start showed a small picture letterboxed in the middle of the display. Resolve the primary
++    // display's native pixel size here, after SDL_Init, and write it like an explicit size. The
++    // desktop mode's size times its pixel density is pixels on every platform (points times 2 on a
++    // Retina display, pixels times 1 elsewhere). An explicit size is left alone.
++    // RA2_NATIVE_DISPLAY_SIZE=WxH (tests) answers instead of the display.
++    if ((launch_mode && launch_file || plain_start) && (launch_width <= 0 || launch_height <= 0) && write_dir) {
++        int dw = 0, dh = 0;
++        if (const char *v = getenv("RA2_NATIVE_DISPLAY_SIZE")) {
++            if (sscanf(v, "%dx%d", &dw, &dh) != 2 || dw <= 0 || dh <= 0) dw = dh = 0;
++        } else if (SDL_DisplayID display = SDL_GetPrimaryDisplay()) {
++            if (const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(display)) {
++                float density = mode->pixel_density > 0 ? mode->pixel_density : 1.0f;
++                dw = (int)(mode->w * density + 0.5f);
++                dh = (int)(mode->h * density + 0.5f);
++            }
++        }
++        if (dw > 0 && dh > 0) {
++            launch_width = dw;
++            launch_height = dh;
++            ra2_launch_options(nullptr, nullptr, nullptr, dw, dh, launch_fullscreen, launch_no_audio ? 1 : 0);
++            fprintf(stderr, "display: no size passed: the primary display's %dx%d\n", dw, dh);
++        } else {
++            fprintf(stderr, "display: no size passed and the display's size is unknown: the INI's resolution stands\n");
++        }
++    }
+     // --width/--height: the game's own resolution setting (RA2MD.INI [Video], read from the write folder first).
+     if ((launch_mode && launch_file || plain_start) && launch_width > 0 && launch_height > 0 && write_dir)
+         app::set_ini_resolution(write_dir, data, launch_width, launch_height);

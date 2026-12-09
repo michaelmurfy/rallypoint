@@ -44,8 +44,8 @@ Command line (any order):
 |---|---|
 | `--data <dir>` or `RA2_INSTALL_DIR` | Folder with the Yuri's Revenge files (`ra2.mix`, `ra2md.mix`, `language.mix`, `multimd.mix`, `gamemd.exe`, ...). |
 | `--launch <file.ini>` | Start the game described in the file (below): no menu, no lobby. Without it the game opens its own main menu (campaigns, loading); the window options and the write folder work the same. |
-| `--width <w> --height <h>` | Window size (the game's own resolution setting). |
-| `--fullscreen` / `--windowed` | Desktop fullscreen, or a window. |
+| `--width <w> --height <h>` | Window size (the game's own resolution setting). Absent is the display's native pixel size (patch 0121). |
+| `--fullscreen` / `--windowed` | Desktop (borderless) fullscreen, or a window. |
 | `--title <text>` or `RA2_WINDOW_TITLE` | Window title. |
 | `--no-audio` | Silent. |
 | `--extract-maps <dir>` | Write every multiplayer map as plain INI under `<dir>` (created if missing) and an `index.json` of `{file, name, source ("MULTIMD.MIX/XMP29U2.MAP", a `.yro` pack, or `loose`), map (the `Map=` value), players}`. No window; the process exits when done. |

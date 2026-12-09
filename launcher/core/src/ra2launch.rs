@@ -287,8 +287,9 @@ pub fn launch_ini(setup: &Ra2Setup, map: &str, local: usize) -> Result<String, S
     Ok(f)
 }
 
-/// The engine's command line: the game files, the launch file, the window. A size of 0 x 0 is the screen's own.
-/// `ui_scale` and `world_zoom` become `RA2_NATIVE_ENHANCEMENTS` when set; sound off adds `--no-audio`.
+/// The engine's command line: the game files, the launch file, the window. A size of 0 x 0 sends no
+/// `--width/--height` and the engine uses the display's native pixel size. `ui_scale` and `world_zoom`
+/// become `RA2_NATIVE_ENHANCEMENTS` when set; sound off adds `--no-audio`.
 pub fn command(engine: &Path, game_dir: &Path, launch_file: &Path, display: &crate::ra2::Ra2Config) -> std::process::Command {
     let mut c = std::process::Command::new(engine);
     c.arg("--data").arg(game_dir).arg("--launch").arg(launch_file);
