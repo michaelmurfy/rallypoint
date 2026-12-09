@@ -24,10 +24,14 @@ pub const UI_SCALE_CHOICES: &[u32] = &[1, 2, 3];
 /// Values for `world_zoom` in percent (0 = Automatic: the screen's own pixels).
 pub const WORLD_ZOOM_CHOICES: &[u32] = &[150, 200];
 
-/// Checks width/height (0×0 = the display's own size), the interface size and the world zoom.
+/// Checks width/height (0×0 = the display's own size, resolved by the engine to its native pixels),
+/// the interface size and the world zoom. A half-set size is refused: the engine reads both or neither.
 pub fn validate_display(width: u32, height: u32, ui_scale: u32, world_zoom: u32) -> Result<(), String> {
     if width > 16_384 || height > 16_384 {
         return Err("That resolution is too large".into());
+    }
+    if (width == 0) != (height == 0) {
+        return Err("Set both the width and the height, or neither for the display's own size".into());
     }
     if width > 0 && height > 0 && (width < 640 || height < 480) {
         return Err("Resolution must be at least 640×480".into());
@@ -322,5 +326,7 @@ mod tests {
         assert!(validate_display(100, 100, 0, 0).is_err());
         assert!(validate_display(0, 0, 4, 0).is_err());
         assert!(validate_display(0, 0, 0, 175).is_err());
+        assert!(validate_display(1920, 0, 0, 0).unwrap_err().contains("both the width and the height"));
+        assert!(validate_display(0, 1080, 0, 0).is_err(), "a half-set size would silently become the display's own");
     }
 }
