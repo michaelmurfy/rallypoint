@@ -1,0 +1,32 @@
+# Keeps the Actions cache under its 10 GB limit by deleting main's superseded entries (see scripts/ci-cache-prune.sh),
+# after every CI or Release run on main, since those are the runs that save caches.
+name: Cache prune
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# Nothing from the run that triggered this is read, so a run of a fork's branch named main changes nothing.
+permissions:
+  contents: read
+  actions: write # list and delete caches
+
+concurrency:
+  group: cache-prune
+  cancel-in-progress: true
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-cache-prune.sh
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/ci-cache-prune.sh
