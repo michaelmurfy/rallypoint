@@ -1,0 +1,74 @@
+diff --git a/platform/sdl/main.cpp b/platform/sdl/main.cpp
+--- a/platform/sdl/main.cpp
++++ b/platform/sdl/main.cpp
+@@ -394,7 +394,11 @@
+ #endif
+     }
+ #ifdef RA2_APP_MODE
+-    bool app_mode = !launch_file && !extract_dir && (app_flag || (app::in_bundle() && !run_to && !skirmish && !smoke));
++    // The launcher's plain start (Play: --data and --windowed/--fullscreen, no --launch) is not the Mac app: inside
++    // RA2.app it used to count as one, so the window options were ignored and the game opened 800x600 windowed with
++    // the app's own settings (Rallypoint patch 0122). Finder passes neither.
++    bool launcher_plain = data && launch_fullscreen >= 0 && !launch_file && !extract_dir && !app_flag;
++    bool app_mode = !launch_file && !extract_dir && !launcher_plain && (app_flag || (app::in_bundle() && !run_to && !skirmish && !smoke));
+     if (app_mode && (run_to || skirmish || smoke)) { fprintf(stderr, "--app is the interactive game: not with --run-to, --skirmish or --smoke-test\n"); return 64; }
+     if (app_mode) {
+         app::install_crash_handler();
+diff --git a/platform/sdl/host.cpp b/platform/sdl/host.cpp
+--- a/platform/sdl/host.cpp
++++ b/platform/sdl/host.cpp
+@@ -278,6 +278,12 @@
+     bool fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+     SDL_SetWindowMouseGrab(window, fullscreen);
+ }
++// Rallypoint patch 0122: SDL answers a fullscreen request made as the window is created with success and then
++// sometimes does not apply it (a multiplayer game opened as an 800x600 window on a 3440x1440 display, the next one
++// fine). The start-up request is kept until the window really is fullscreen and repeated from the event loop.
++bool fs_pending = false;
++Uint64 fs_tried_ms = 0;
++int fs_tries = 0;
+ void set_fullscreen(bool on)
+ {
+     if (!window) return;
+@@ -289,6 +295,7 @@
+     }
+     SDL_SyncWindow(window);
+     apply_mouse_grab();
++    fs_pending = false;
+     fprintf(stderr, "host: %s\n", on ? "fullscreen" : "windowed");
+ }
+ bool is_fullscreen() { return window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0; }
+@@ -841,7 +848,11 @@
+                     window_resized_ms = SDL_GetTicks();
+                 }
+             }
+-            if (want_fullscreen) set_fullscreen(true);
++            if (want_fullscreen) {
++                set_fullscreen(true);
++                fs_pending = true;      // set_fullscreen cleared it; the window may not be fullscreen yet
++                fs_tried_ms = SDL_GetTicks();
++            }
+             // Ask for the focus at once: a Windows program's first window is
+             // active (user32 sends the game WM_ACTIVATEAPP when it is shown),
+             // and the game's start-up waits while it is not (Scout1209).
+@@ -1621,6 +1632,20 @@
+         pointer_y = pic_h / 2.0f;
+         ra2port::post_message(w, 0x0200, 0, mouse_lparam(pointer_x, pointer_y));   // WM_MOUSEMOVE
+     }
++    if (fs_pending && window) {
++        if (is_fullscreen()) {
++            fs_pending = false;
++        } else if (SDL_GetTicks() - fs_tried_ms >= 300) {
++            fs_tried_ms = SDL_GetTicks();
++            if (++fs_tries > 20) {
++                fs_pending = false;
++                fprintf(stderr, "host: the window did not go fullscreen\n");
++            } else {
++                fprintf(stderr, "host: fullscreen was not applied, asking again (%d)\n", fs_tries);
++                SDL_SetWindowFullscreen(window, true);
++            }
++        }
++    }
+     SDL_Event e;
+     while (SDL_PollEvent(&e)) {
+         // Window coordinates to the game's: the presented surface letterboxed
