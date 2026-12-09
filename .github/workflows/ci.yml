@@ -1,4 +1,4 @@
-# Fast checks only. Nothing here builds the engine or app bundles; that happens in release.yml on version tags.
+# Fast checks only. Engine builds run in release.yml (on pull requests too, for the engines whose sources changed).
 name: CI
 on:
   push:
@@ -17,56 +17,79 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Sources that already passed on a runner are not tested there again: each job saves a marker cache keyed by the git
+  # trees it reads (.github/actions/mark-passed), and this Linux job looks them up first, so a macOS or Windows runner
+  # only starts when it has something to test. Main's markers count for every pull request.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # list caches
+    outputs:
+      rust: ${{ steps.plan.outputs.rust }}
+      rust_hash: ${{ steps.plan.outputs.rust_hash }}
+      math: ${{ steps.plan.outputs.math }}
+      math_hash: ${{ steps.plan.outputs.math_hash }}
+      msvc: ${{ steps.plan.outputs.msvc }}
+      msvc_hash: ${{ steps.plan.outputs.msvc_hash }}
+      gitbash: ${{ steps.plan.outputs.gitbash }}
+      gitbash_hash: ${{ steps.plan.outputs.gitbash_hash }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . scripts/ci-cache.sh
+          ci=".github/workflows/ci.yml .github/actions/mark-passed"
+          # Assigned first so that a failure stops the step (an empty hash would name a marker for anything).
+          rust=$(tree_hash launcher/core shared server mods Cargo.lock Cargo.toml $ci)
+          math=$(tree_hash engine patches tests $ci)
+          ra2=$(tree_hash ra2/native ra2/native-patches $ci)
+          {
+            pending rust "$rust" ubuntu-latest macos-26 windows-latest
+            pending math "$math" ubuntu-latest macos-26
+            pending msvc "$math" x86 x64
+            pending gitbash "$ra2" windows-latest
+          } | tee -a "$GITHUB_OUTPUT"
+
   test:
+    needs: plan
+    if: needs.plan.outputs.rust != '[]'
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.plan.outputs.rust) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # the engine is in the repository, no extra checkout step
         with:
           persist-credentials: false
-      # Sources that already passed on this OS are not tested again: a marker is cached under the git trees the tests
-      # read. Main's markers are visible to every pull request, so an RA2-only change skips this in seconds.
-      - id: key
-        shell: bash
-        run: echo "key=passed-rust-${{ runner.os }}-$(git rev-parse HEAD:launcher/core HEAD:shared HEAD:server HEAD:mods HEAD:Cargo.lock HEAD:Cargo.toml HEAD:.github/workflows/ci.yml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
-      - id: passed
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .passed
-          key: ${{ steps.key.outputs.key }}
-          lookup-only: true
-      - if: steps.passed.outputs.cache-hit == 'true'
-        run: echo "::notice::these Rust sources already passed on ${{ runner.os }}; not tested again"
-      - if: steps.passed.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Pull requests start from main's cache; saving their own only filled the 10 GB cache and evicted main's.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: steps.passed.outputs.cache-hit != 'true'
-        shell: bash
+      - shell: bash
         run: cargo test -p generals-core -p generals-proto -p generals-server 2>&1 | tee test.log
       - if: failure()
         shell: bash
         run: sh scripts/ci-test-report.sh test.log
-      - if: steps.passed.outputs.cache-hit != 'true'
-        shell: bash
-        run: mkdir -p .passed && echo "${{ github.sha }}" > .passed/sha
-      - if: steps.passed.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: ./.github/actions/mark-passed
         with:
-          path: .passed
-          key: ${{ steps.key.outputs.key }}
+          key: passed-rust-${{ matrix.os }}-${{ needs.plan.outputs.rust_hash }}
 
   # macOS as well: it is the compiler the macOS engine is built with, and findfile_test only exists there.
   engine-math:
+    needs: plan
+    if: needs.plan.outputs.math != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.math) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -77,17 +100,20 @@ jobs:
       - name: engine/ has no patches applied
         run: if sh patches/apply.sh | grep 'already applied'; then echo "::error::engine/ has patches applied. Commit only patches/*.patch (restore with git checkout engine && git clean -fd engine)."; exit 1; fi
       - run: sh tests/run.sh
+      - uses: ./.github/actions/mark-passed
+        with:
+          key: passed-math-${{ matrix.os }}-${{ needs.plan.outputs.math_hash }}
 
   # The simulation maths with the Windows compiler and the engine's own floating-point switches, for both engines we
   # ship. A difference here is a multiplayer desync, and until now it was only looked for (x64 only) during a release.
   engine-math-msvc:
     name: engine-math (MSVC ${{ matrix.arch }})
+    needs: plan
+    if: needs.plan.outputs.msvc != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { arch: x86, flags: '/arch:SSE2' }
-          - { arch: x64, flags: '' }
+        arch: ${{ fromJSON(needs.plan.outputs.msvc) }}
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -104,13 +130,18 @@ jobs:
           cmd /c "`"$bat`" ${{ matrix.arch }} > nul && set" | ForEach-Object {
             if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
           }
-          cl /nologo /std:c++17 /EHsc /O2 /fp:precise ${{ matrix.flags }} /Iengine/Core/GameEngine/Include /Iengine/Core/Libraries/Source/WWVegas/WWLib tests/detmath_test.cpp /Fe:detmath_test.exe
+          cl /nologo /std:c++17 /EHsc /O2 /fp:precise ${{ matrix.arch == 'x86' && '/arch:SSE2' || '' }} /Iengine/Core/GameEngine/Include /Iengine/Core/Libraries/Source/WWVegas/WWLib tests/detmath_test.cpp /Fe:detmath_test.exe
           if ($LASTEXITCODE -ne 0) { throw "detmath_test did not compile" }
           ./detmath_test.exe
           if ($LASTEXITCODE -ne 0) { throw "the simulation maths differs with MSVC ${{ matrix.arch }}" }
+      - uses: ./.github/actions/mark-passed
+        with:
+          key: passed-msvc-${{ matrix.arch }}-${{ needs.plan.outputs.msvc_hash }}
 
   # apply.sh is plain POSIX sh: it must also run under Git Bash, which is what a Windows contributor has.
   ra2-patches-git-bash:
+    needs: plan
+    if: needs.plan.outputs.gitbash != '[]'
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -119,3 +150,6 @@ jobs:
           persist-credentials: false
       - run: sh ra2/native-patches/apply.sh && sh ra2/native-patches/apply.sh
         shell: bash
+      - uses: ./.github/actions/mark-passed
+        with:
+          key: passed-gitbash-windows-latest-${{ needs.plan.outputs.gitbash_hash }}

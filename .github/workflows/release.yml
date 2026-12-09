@@ -4,7 +4,9 @@
 #   push to main that changes the build, and once a week -> the same as a manual run. This is what fills the caches:
 #     a tag or a branch can only read a cache saved on main (or by itself), so without these runs every release
 #     started cold (FFmpeg alone took 17 of its 30 minutes).
-# PRs and other pushes never run this; see ci.yml for the fast checks.
+#   pull request that changes an engine's sources -> builds only the engines main has not built from the same sources
+#     (artifacts to try, nothing saved, no launcher). A manual run is still the way to try the launcher bundles.
+# Other pushes never run this; see ci.yml for the fast checks.
 name: Release
 on:
   push:
@@ -16,10 +18,23 @@ on:
       - 'patches/**'
       - 'third-party/**'
       - 'scripts/package-linux.sh'
+      - 'scripts/ci-cache.sh'
       - 'ra2/**'
       - '.github/workflows/release.yml'
       # RA2 notes build nothing (negations must come after the patterns they narrow)
       - '!ra2/**.md'
+  pull_request:
+    paths: # what goes into an engine (the cache keys in the plan job)
+      - 'engine/**'
+      - 'patches/**'
+      - 'third-party/**'
+      - 'scripts/package-linux.sh'
+      - 'scripts/ci-cache.sh'
+      - 'ra2/native/**'
+      - 'ra2/native-patches/**'
+      - 'ra2/third-party/**'
+      - '.github/workflows/release.yml'
+      - '!**.md'
   schedule:
     - cron: '17 3 * * 1' # caches unused for a week are deleted; this also notices a runner image that breaks the build
   workflow_dispatch:
@@ -28,39 +43,89 @@ on:
 permissions:
   contents: read
 
-# A newer dry run of the same branch replaces the older one. Pushes and the weekly run queue per ref and never cancel:
+# A newer dry run or pull request push replaces the older run. Pushes and the weekly run queue per ref and never cancel:
 # a tag must finish, and a main run is what fills the caches. (Each engine job also has a group of its own, see below.)
 concurrency:
   group: release-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' }}
+
+env:
+  # Nothing else could read what a tag or a pull request saves: it would only push main's caches out of the 10 GB.
+  SAVE_CACHES: ${{ github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/') }}
+  HOMEBREW_NO_AUTO_UPDATE: 1 # brew install takes the runner image's formulae instead of updating them first
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
 
 jobs:
+  # The cache key of every engine, worked out once. On a pull request it also decides which engine jobs start: one whose
+  # key main has already saved was built from the same sources, so no macOS or Windows runner is started for it.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # list caches
+    outputs:
+      engine_macos: ${{ steps.plan.outputs.engine_macos }}
+      engine_macos_run: ${{ steps.plan.outputs.engine_macos_run }}
+      engine_windows_x86: ${{ steps.plan.outputs.engine_windows_x86 }}
+      engine_windows_x86_run: ${{ steps.plan.outputs.engine_windows_x86_run }}
+      engine_windows_x64: ${{ steps.plan.outputs.engine_windows_x64 }}
+      engine_windows_x64_run: ${{ steps.plan.outputs.engine_windows_x64_run }}
+      engine_linux: ${{ steps.plan.outputs.engine_linux }}
+      engine_linux_run: ${{ steps.plan.outputs.engine_linux_run }}
+      ra2_windows: ${{ steps.plan.outputs.ra2_windows }}
+      ra2_windows_run: ${{ steps.plan.outputs.ra2_windows_run }}
+      ra2_macos: ${{ steps.plan.outputs.ra2_macos }}
+      ra2_macos_run: ${{ steps.plan.outputs.ra2_macos_run }}
+      ra2_linux: ${{ steps.plan.outputs.ra2_linux }}
+      ra2_linux_run: ${{ steps.plan.outputs.ra2_linux_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . scripts/ci-cache.sh
+          wf=.github/workflows/release.yml
+          gen=$(tree_hash engine patches third-party $wf)
+          linux=$(tree_hash engine patches third-party $wf scripts/package-linux.sh)
+          ra2=$(tree_hash ra2/native ra2/native-patches ra2/third-party $wf)
+          for job in "engine_macos engine-out-macos-$gen" "engine_windows_x86 engine-out-windows-x86-$gen" \
+            "engine_windows_x64 engine-out-windows-x64-$gen" "engine_linux engine-out-linux-$linux" \
+            "ra2_windows ra2-native-out-windows-$ra2" "ra2_macos ra2-native-out-macos-$ra2" "ra2_linux ra2-native-out-linux-$ra2"; do
+            set -- $job
+            echo "$1=$2"
+            if [ "$GITHUB_EVENT_NAME" = pull_request ] && cached "$2"; then echo "${1}_run=false"; else echo "${1}_run=true"; fi
+          done | tee -a "$GITHUB_OUTPUT"
+
   # ---- game engine (our patches applied on top of engine/) -----------------------------
   # Reuse: each job first looks for the engine it would build, saved under a key made of the git trees of engine/,
   # patches/ and third-party/ plus this file. A release that only changes the launcher then ships the engine that main
-  # already built from the same sources, in seconds. Tags never save (nothing else could read it); the weekly run
-  # always builds, so a runner image that breaks the build is still noticed.
+  # already built from the same sources, in seconds. Tags and pull requests never save (SAVE_CACHES); the weekly run
+  # always builds, so a runner image that breaks the build is still noticed. The keys come from the plan job.
   # One build per commit: each engine job (Generals and RA2) shares a concurrency group with the same job of every other
   # run of that commit. A tag pushed straight after its merge used to build every engine again beside main's run; now it
   # waits for main's job and reuses what it saved.
   engine-macos:
     name: Engine (macOS arm64)
     concurrency: engine-macos-${{ github.sha }}
-    runs-on: macos-15
-    timeout-minutes: 60
+    needs: plan
+    if: needs.plan.outputs.engine_macos_run == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # A built engine is reused when nothing that goes into it has changed (see "reuse" at the top of the engine jobs).
-      - id: key
-        shell: bash
-        run: echo "key=engine-out-macos-$(git rev-parse HEAD:engine HEAD:patches HEAD:third-party HEAD:.github/workflows/release.yml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - id: built
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.engine_macos }}
       - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
         shell: bash
         run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
@@ -87,11 +152,11 @@ jobs:
           cp -R patches/upstream/moderngeneralszh/assets out/engine/assets
           ls -la out/engine
           strings -a out/engine/generalszh | grep -q 'DebugFrame_' || { echo "sync log writer missing from the engine"; exit 1; }
-      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.engine_macos }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-macos
@@ -101,21 +166,20 @@ jobs:
   engine-windows:
     name: Engine (Windows x86)
     concurrency: engine-windows-x86-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.engine_windows_x86_run == 'true'
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # A built engine is reused when nothing that goes into it has changed (see "reuse" at the top of the engine jobs).
-      - id: key
-        shell: bash
-        run: echo "key=engine-out-windows-x86-$(git rev-parse HEAD:engine HEAD:patches HEAD:third-party HEAD:.github/workflows/release.yml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - id: built
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.engine_windows_x86 }}
       - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
         shell: bash
         run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
@@ -164,11 +228,11 @@ jobs:
           # The symbols are kept with the engine, so a reused engine still has the ones that match it.
           New-Item -ItemType Directory -Force -Path out/symbols | Out-Null
           Get-ChildItem engine/build/win32/GeneralsMD/Release -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.pdb', '.map' } | Copy-Item -Destination out/symbols -Verbose
-      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.engine_windows_x86 }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-windows
@@ -188,21 +252,20 @@ jobs:
   engine-windows-x64:
     name: Engine (Windows x64)
     concurrency: engine-windows-x64-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.engine_windows_x64_run == 'true'
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # A built engine is reused when nothing that goes into it has changed (see "reuse" at the top of the engine jobs).
-      - id: key
-        shell: bash
-        run: echo "key=engine-out-windows-x64-$(git rev-parse HEAD:engine HEAD:patches HEAD:third-party HEAD:.github/workflows/release.yml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - id: built
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.engine_windows_x64 }}
       - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
         shell: bash
         run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
@@ -288,11 +351,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path out/symbols | Out-Null
           Get-ChildItem engine/build/win64-vcpkg/GeneralsMD/Release -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.pdb', '.map' } | Copy-Item -Destination out/symbols -Verbose
           Get-ChildItem out/engine | Format-Table Name, Length
-      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.engine_windows_x64 }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-windows-x64
@@ -310,20 +373,20 @@ jobs:
   engine-linux:
     name: Engine (Linux x86_64)
     concurrency: engine-linux-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.engine_linux_run == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # A built engine is reused when nothing that goes into it has changed (see "reuse" at the top of the engine jobs).
-      - id: key
-        run: echo "key=engine-out-linux-$(git rev-parse HEAD:engine HEAD:patches HEAD:third-party HEAD:.github/workflows/release.yml HEAD:scripts/package-linux.sh | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - id: built
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.engine_linux }}
       - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
         run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
       - if: env.BUILD == '1'
@@ -339,11 +402,11 @@ jobs:
       - name: Collect (stripped, symbols kept apart, with its font and assets)
         if: env.BUILD == '1'
         run: sh scripts/package-linux.sh engine out
-      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.engine_linux }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-linux
@@ -361,30 +424,35 @@ jobs:
   # Linux `yr-native`, Windows `YRNative.exe` (GUI subsystem, SDL linked in), macOS `RA2.app`. llvm-mingw is the cross
   # compiler for Windows and, on Linux and a Mac, only supplies the Win32 headers the generated sources are built
   # against; its release is pinned by SHA-256.
-  # Cache key: what the build reads (ra2/native, ra2/native-patches, ra2/third-party) plus this file.
+  # Cache key: what the build reads (ra2/native, ra2/native-patches, ra2/third-party) plus this file. ccache: main saves
+  # one per platform after each build it makes, holding only what that build used; pull requests and tags only read it.
+  # SDL is built without its precompiled header, which ccache cannot cache.
   ra2-native-windows:
     name: RA2 native (Windows x64, cross-built)
     concurrency: ra2-native-windows-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.ra2_windows_run == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 30
     env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Depend mode hashes the compiler's .d file: the generated game units' #line paths are relative to ra2/native,
+      # and the preprocessor mode gave up on every one of them (bad_input_file, 0 hits on Linux and Windows).
+      CCACHE_DEPEND: true
       LLVM_MINGW: llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64
       LLVM_MINGW_SHA256: 55064b60b991a1e1e8090b8c2f84e82b22cfe5903d12c159d65064cf5e8ae335
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: key
-        shell: bash
-        run: echo "key=ra2-native-out-windows-$(git rev-parse HEAD:ra2/native HEAD:ra2/native-patches HEAD:ra2/third-party HEAD:.github/workflows/release.yml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - id: built
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.ra2_windows }}
       - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
         shell: bash
-        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV" && echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
       - if: env.BUILD == '1'
         shell: bash
         run: |
@@ -394,6 +462,13 @@ jobs:
           echo "$LLVM_MINGW_SHA256  $RUNNER_TEMP/llvm-mingw.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
           mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
+      # The compiler cache of main's last build of this engine: a patch that touches a few files recompiles only those.
+      - if: env.BUILD == '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-windows-${{ github.run_id }}
+          restore-keys: ra2-native-ccache-windows-
       - name: Build YRNative.exe (yr-windows)
         if: env.BUILD == '1'
         shell: bash
@@ -404,7 +479,8 @@ jobs:
           RA2_BUILD_DIR: ${{ github.workspace }}/ra2/native/build/windows
           CMAKE_BUILD_PARALLEL_LEVEL: 4
         run: |
-          bash build.sh yr-windows -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          ccache -z
+          bash build.sh yr-windows -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
       - name: Collect
         if: env.BUILD == '1'
         run: |
@@ -412,11 +488,20 @@ jobs:
           "$RUNNER_TEMP/$LLVM_MINGW/bin/x86_64-w64-mingw32-strip" -o out/ra2native/YRNative.exe ra2/native/build/windows/YRNative.exe
           cp ra2/native/LICENSE out/ra2native/
           ls -la out/ra2native
-      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.ra2_windows }}
+      - if: env.BUILD == '1'
+        run: ccache -s
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        run: ccache --evict-older-than "$(( $(date +%s) - BUILD_START ))s"
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-windows-${{ github.run_id }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ra2-native-windows
@@ -429,23 +514,27 @@ jobs:
   ra2-native-macos:
     name: RA2 native (macOS arm64, Yuri's Revenge)
     concurrency: ra2-native-macos-${{ github.sha }}
-    runs-on: macos-15
-    timeout-minutes: 90
+    needs: plan
+    if: needs.plan.outputs.ra2_macos_run == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Depend mode hashes the compiler's .d file: the generated game units' #line paths are relative to ra2/native,
+      # and the preprocessor mode gave up on every one of them (bad_input_file, 0 hits on Linux and Windows).
+      CCACHE_DEPEND: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: key
-        shell: bash
-        run: echo "key=ra2-native-out-macos-$(git rev-parse HEAD:ra2/native HEAD:ra2/native-patches HEAD:ra2/third-party HEAD:.github/workflows/release.yml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - id: built
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.ra2_macos }}
       - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
         shell: bash
-        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV" && echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
       - if: env.BUILD == '1'
         shell: bash
         run: |
@@ -453,6 +542,13 @@ jobs:
           sh ra2/native-patches/apply.sh
           mkdir -p "$RUNNER_TEMP/mingw-headers" && tar -xJf ra2/third-party/mingw-w64-headers-llvm-mingw-20261020.tar.xz -C "$RUNNER_TEMP/mingw-headers"
           mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
+      # The compiler cache of main's last build of this engine: a patch that touches a few files recompiles only those.
+      - if: env.BUILD == '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-macos-${{ github.run_id }}
+          restore-keys: ra2-native-ccache-macos-
       # The plain Yuri's Revenge executable (yr-native) packaged as RA2.app: the launcher starts RA2.app/Contents/MacOS/RA2
       # with its command line. build.sh's own mac/mac-one targets build Red Alert 2 or the two-game host, so this
       # runs the same steps for yr-native.
@@ -464,9 +560,11 @@ jobs:
           RA2_LLVM_MINGW: ${{ runner.temp }}/mingw-headers   # the vendored headers only, no toolchain
           RA2_SDL_SOURCE: ${{ runner.temp }}/sdl/SDL3-3.4.2
         run: |
+          ccache -z
           b="${{ github.workspace }}/ra2/native/build/mac"
           cmake -S . -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DRA2_NATIVE_YR=ON -DRA2_SDL_SOURCE="$RA2_SDL_SOURCE" \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
           cmake --build "$b" --target yr-native
           # SDL must be an import of the bundled dylib: a trap named SDL_Init ("unrecovered SDL_Init reached") ships a game that dies at start.
           nm -u "$b/yr-native" | grep -q '_SDL_Init$'
@@ -478,11 +576,20 @@ jobs:
           ditto ra2/native/build/mac/RA2.app out/ra2native/RA2.app
           cp ra2/native/LICENSE out/ra2native/
           codesign --verify --deep --strict out/ra2native/RA2.app
-      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.ra2_macos }}
+      - if: env.BUILD == '1'
+        run: ccache -s
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        run: ccache --evict-older-than "$(( $(date +%s) - BUILD_START ))s"
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-macos-${{ github.run_id }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ra2-native-macos
@@ -495,23 +602,27 @@ jobs:
   ra2-native-linux:
     name: RA2 native (Linux x86_64, Yuri's Revenge)
     concurrency: ra2-native-linux-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.ra2_linux_run == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Depend mode hashes the compiler's .d file: the generated game units' #line paths are relative to ra2/native,
+      # and the preprocessor mode gave up on every one of them (bad_input_file, 0 hits on Linux and Windows).
+      CCACHE_DEPEND: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: key
-        shell: bash
-        run: echo "key=ra2-native-out-linux-$(git rev-parse HEAD:ra2/native HEAD:ra2/native-patches HEAD:ra2/third-party HEAD:.github/workflows/release.yml | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - id: built
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.ra2_linux }}
       - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
         shell: bash
-        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV" && echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
       - if: env.BUILD == '1'
         shell: bash
         run: |
@@ -521,16 +632,24 @@ jobs:
           sh ra2/native-patches/apply.sh
           mkdir -p "$RUNNER_TEMP/mingw-headers" && tar -xJf ra2/third-party/mingw-w64-headers-llvm-mingw-20261020.tar.xz -C "$RUNNER_TEMP/mingw-headers"
           mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
+      # The compiler cache of main's last build of this engine: a patch that touches a few files recompiles only those.
+      - if: env.BUILD == '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-linux-${{ github.run_id }}
+          restore-keys: ra2-native-ccache-linux-
       - name: Build yr-native
         if: env.BUILD == '1'
         shell: bash
         env:
           RA2_LLVM_MINGW: ${{ runner.temp }}/mingw-headers   # the vendored headers only, no toolchain
         run: |
+          ccache -z
           cmake -S ra2/native -B ra2/native/build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_ASM_COMPILER=clang \
             -DRA2_SDL_SOURCE="$RUNNER_TEMP/sdl/SDL3-3.4.2" -DRA2_NATIVE_YR=ON \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
           ninja -C ra2/native/build/linux -j4 yr-native
       - name: Collect
         if: env.BUILD == '1'
@@ -540,11 +659,20 @@ jobs:
           cp ra2/native/LICENSE out/ra2native/
           ls -la out/ra2native
           ldd out/ra2native/yr-native
-      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ needs.plan.outputs.ra2_linux }}
+      - if: env.BUILD == '1'
+        run: ccache -s
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        run: ccache --evict-older-than "$(( $(date +%s) - BUILD_START ))s"
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-linux-${{ github.run_id }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ra2-native-linux
@@ -555,11 +683,12 @@ jobs:
   launcher:
     name: Launcher (${{ matrix.os }})
     needs: [engine-macos, engine-windows, engine-windows-x64, engine-linux, ra2-native-macos, ra2-native-windows, ra2-native-linux]
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, engine: engine-macos, engine64: '', ra2: ra2-native-macos, bundles: "" }
+          - { os: macos-26, engine: engine-macos, engine64: '', ra2: ra2-native-macos, bundles: "" }
           - { os: windows-latest, engine: engine-windows, engine64: engine-windows-x64, ra2: ra2-native-windows, bundles: "--bundles nsis" } # MSI rejects 'alpha' style versions
           - { os: ubuntu-24.04, engine: engine-linux, engine64: '', ra2: ra2-native-linux, bundles: "--bundles deb,rpm" }
     runs-on: ${{ matrix.os }}
@@ -683,6 +812,7 @@ jobs:
   # ---- relay server (binary + Docker image) --------------------------------------------------
   server:
     name: Relay server
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -755,7 +885,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, name: macos-arm64 }
+          - { os: macos-26, name: macos-arm64 }
           - { os: windows-latest, name: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

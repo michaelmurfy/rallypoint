@@ -1,0 +1,15 @@
+name: Mark passed
+description: Saves an empty cache under the key, so the plan job of ci.yml skips these sources on this runner next time.
+inputs:
+  key:
+    description: passed-<name>-<matrix value>-<hash>, as scripts/ci-cache.sh pending names it
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: mkdir -p .passed && echo "$GITHUB_SHA" > .passed/sha
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .passed
+        key: ${{ inputs.key }}
