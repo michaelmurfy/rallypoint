@@ -1,0 +1,26 @@
+diff --git a/platform/sdl/main.cpp b/platform/sdl/main.cpp
+--- a/platform/sdl/main.cpp
++++ b/platform/sdl/main.cpp
+@@ -438,6 +438,7 @@
+             char error[512] = "";
+             if (!ra2_launch_load(error, sizeof error)) { fprintf(stderr, "launch: %s\n", error); return 2; }
+         }
++        ra2port::set_skip_startup_movies(true);   // straight into the match: no intro movies
+ #ifdef RA2_APP_MODE
+         // The game's own writes (RA2MD.INI, saved games) go to its write folder, never into the game folder.
+         if (!write_dir) {
+diff --git a/yr/glue/launch_native.inc b/yr/glue/launch_native.inc
+--- a/yr/glue/launch_native.inc
++++ b/yr/glue/launch_native.inc
+@@ -203,9 +203,8 @@
+ 	int waypoints = RandomMapWaypointCount(scen);
+ 	if (waypoints < humans + ais) return(Launch_Fail("the map has too few start positions", map));
+ 
+-	// The game mode (MPModesMD.ini index, 1-based in the file, 0-based in the game).
+-	if (gmode - 1 >= 64) return(Launch_Fail("GameMode out of range", NULL));
+-	Session.Options.MPModeIndex = gmode - 1;
++	// The game mode: the number of its entry in MPModesMD.ini (1 Battle), which is the game's MPModeIndex.
++	Session.Options.MPModeIndex = gmode;
+ 	Session.MPGameMode = MultiplayerGameMode::Get(Session.Options.MPModeIndex);
+ 	if (!Session.MPGameMode) return(Launch_Fail("there is no such GameMode in MPModesMD.ini", NULL));
+ 	WideWstring message;

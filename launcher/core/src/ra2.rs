@@ -5,19 +5,18 @@ use std::path::{Path, PathBuf};
 
 pub const STEAM_APP: u32 = crate::assets::RA2_APP;
 
-/// The archives the engine loads. `ra2md.mix` and `multimd.mix` are Yuri's Revenge's.
+/// The archives the engine loads. `ra2md.mix` and `multimd.mix` are Yuri's Revenge's. The engine also reads its data
+/// tables out of `gamemd.exe`, which has to be one of the builds in `ra2exe`.
 pub const DATA_FILES: [&str; 4] = ["ra2.mix", "ra2md.mix", "language.mix", "multimd.mix"];
 
 /// Window sizes listed in the engine Options combobox (`main.cpp`).
 pub const WINDOW_PRESETS: &[(u32, u32)] =
     &[(640, 480), (800, 600), (1024, 768), (1280, 720), (1600, 900), (1920, 1080)];
 
-/// Environment variable for the interface size: screen pixels per interface pixel (see `ra2/README.md`, patch 0085).
-pub const UI_SCALE_ENV: &str = "RA2_UI_SCALE";
-/// Environment variable for the world zoom: 1 is native, 1.5 and 2 make units bigger.
-pub const WORLD_ZOOM_ENV: &str = "RA2_WORLD_ZOOM";
+/// The native port's per-run Enhancements settings, `key=value,key=value` (`ra2/native/platform/sdl/enhancements.cpp`).
+pub const ENHANCEMENTS_ENV: &str = "RA2_NATIVE_ENHANCEMENTS";
 
-/// Environment variable for the presentation settings, `Key=value;Key=value` (`ra2/engine/engine/gfx_settings.hpp`).
+/// Environment variable for the presentation settings, `Key=value;Key=value`. Kept for the native port's graphics lane.
 pub const GFX_ENV: &str = "RA2_GFX";
 
 /// Values the launcher may store for `ui_scale` (0 = Automatic, from the screen height).
@@ -131,8 +130,15 @@ pub fn maps_cache_dir(app_data: &Path) -> PathBuf {
     app_data.join("ra2").join("maps-cache")
 }
 
-/// A folder with all of `DATA_FILES`.
+/// A folder with all of `DATA_FILES` and a `gamemd.exe` the engine can read.
 pub fn check_dir(path: &Path) -> Result<Ra2Install, String> {
+    let i = check_data(path)?;
+    crate::ra2exe::check(path)?;
+    Ok(i)
+}
+
+/// A folder with all of `DATA_FILES` (a finished Steam download: the exe is checked when the player picks the folder).
+pub fn check_data(path: &Path) -> Result<Ra2Install, String> {
     let missing: Vec<&str> = DATA_FILES.iter().copied().filter(|f| !has_file(path, f)).collect();
     match missing.as_slice() {
         [] => Ok(Ra2Install { dir: path.to_path_buf() }),
@@ -150,6 +156,11 @@ fn subdirs(p: &Path) -> Vec<PathBuf> {
 /// `dir` itself or the first folder one level below it that is an install.
 pub fn find_under(dir: &Path) -> Option<Ra2Install> {
     std::iter::once(dir.to_path_buf()).chain(subdirs(dir)).find_map(|d| check_dir(&d).ok())
+}
+
+/// Like `find_under`, data files only.
+pub fn find_data_under(dir: &Path) -> Option<Ra2Install> {
+    std::iter::once(dir.to_path_buf()).chain(subdirs(dir)).find_map(|d| check_data(&d).ok())
 }
 
 /// Installs in Steam libraries and the usual EA app / Origin folders (also inside the default Wine prefix).
@@ -190,13 +201,13 @@ pub struct Ra2Config {
     pub width: u32,
     pub height: u32,
     pub windowed: bool,
-    /// Interface size for `RA2_UI_SCALE`: 1 to 3 screen pixels per interface pixel (0 = the engine picks from the screen).
+    /// Interface size (`uisize`): 1 Small, 2 Medium (1.5x), 3 Large (2x); 0 = the engine's own.
     #[serde(default)]
     pub ui_scale: u32,
-    /// World zoom in percent for `RA2_WORLD_ZOOM` (0 = Automatic: the map at the screen's own pixels).
+    /// World zoom in percent (`mapzoom`, 150 or 200); 0 = the map at the screen's own pixels.
     #[serde(default)]
     pub world_zoom: u32,
-    /// Picture settings for `RA2_GFX`.
+    /// Picture settings for `RA2_GFX` (the native port's graphics lane reads it).
     #[serde(default)]
     pub gfx: Ra2Gfx,
     /// Game sound on. Off starts the engine with `--no-audio`.
@@ -292,8 +303,8 @@ mod tests {
         for f in ["RA2.MIX", "RA2MD.MIX", "LANGUAGE.MIX", "multimd.mix"] {
             touch(&t.join("YR").join(f));
         }
-        assert_eq!(check_dir(&t.join("YR")).unwrap(), Ra2Install { dir: t.join("YR") });
-        assert_eq!(find_under(&t), Some(Ra2Install { dir: t.join("YR") }), "found one level down");
+        assert!(check_dir(&t.join("YR")).unwrap_err().contains("gamemd.exe"), "the engine reads its tables from the exe");
+        assert_eq!(find_under(&t), None);
         std::fs::remove_dir_all(t).unwrap();
     }
 

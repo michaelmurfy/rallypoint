@@ -102,18 +102,18 @@ On the **Play** tab:
 
 ## Red Alert 2 / Yuri's Revenge
 
-Rallypoint plays Red Alert 2 and Yuri's Revenge with its own engine, a from-scratch reimplementation studied from the original game. It reads **your** game files and ships none of them.
+Rallypoint plays Red Alert 2 and Yuri's Revenge on a native port of the original game, built from its decompiled code, so the gameplay is the original's. It reads **your** game files and ships none of them.
 
 1. Switch to Red Alert 2 with the game switcher in the sidebar. The whole launcher follows: Play, Maps, Online and Settings.
-2. Point Rallypoint at your game folder, or let it find the Steam install. It needs `ra2.mix`, `ra2md.mix`, `language.mix` and `multimd.mix`.
-3. Press **Play**. Choose Allied, Soviet, Yuri or a country, the map, your opponents and their difficulty, then start.
+2. Point Rallypoint at your game folder, or let it find the Steam install. It needs Yuri's Revenge: `ra2.mix`, `ra2md.mix`, `language.mix`, `multimd.mix` and a supported `gamemd.exe` (Steam, the EA app, or a CD patched to 1.001).
+3. Press **Play** for the game's own menu, or **Skirmish** on a map in **Maps**: choose Allied, Soviet, Yuri or a country, your opponents and their difficulty, then start.
 
-- **Skirmish:** every start position, team and computer level, with the AI's behaviour taken from the game's own rules. A **Stronger AI** setting makes the computer sharper.
+- **Skirmish:** every start position, team and computer level, played by the original game's own AI. **Stronger AI** (three levels) makes the computer build faster and cheaper and play at least at Normal or Brutal, using the game's own settings.
+- **Campaign:** **Play** opens the game's own main menu: the Allied and Soviet campaigns, saved games and the game's own options.
 - **Maps:** your game's maps and your own, with a preview, player count and start positions.
 - **Online:** Red Alert 2 rooms use the same encrypted relay server as Zero Hour (see [Play online](#play-online)). Players meet in the launcher's own lobby, pick sides and colours, and the host starts the game. Everyone needs the same Rallypoint version.
 - **Send a map:** see [Maps](#maps). It works for both games.
-- **Graphics:** *Settings → Graphics* has the scaling filter, sprite smoothing, a smooth wide zoom, glow, dark corners and a colour look. Every option is off by default.
-- **Fidelity:** damage, build times, ore growth, pathfinding and the menus follow the original game, checked against its rules files and its executable.
+- **Graphics:** *Settings → Graphics* has the scaling filter, glow, dark corners and a colour look, plus interface size and map zoom. Every option is off by default and only changes the picture.
 
 ## Mods
 
@@ -320,4 +320,26 @@ Engine: `sh patches/apply.sh`, then follow `engine/README.md` (macOS: `cmake --p
 
 ## Credits and legal
 
-Rallypoint stands on [Electronic Arts' GPL release of the Generals source](https://github.com/electronicarts/CnC_Generals_Zero_Hour), [TheSuperHackers/GeneralsGameCode](https://github.com/TheSuperHackers/GeneralsGameCode) and the macOS port by **dvcdsys** ([original](https://github.com/dvcdsys/GeneralsGameCode-macOS)), which our engine is forked from ([fork](https://github.com/michaelmurfy/GeneralsGameCode-macOS)). The engine and our patches are GPL-3.0 with EA's additional terms (see `engine/LICENSE.md` and [`patches/LICENSE.md`](patches/LICENSE.md)). The launcher, relay server and scripts are MIT licensed ([`LICENSE`](LICENSE)); the launcher runs the engine as a separate program. Not endorsed by or affiliated with Electronic Arts. *Command & Conquer* and *Generals* are trademarks of EA. The Windows 64-bit engine build (audio on miniaudio, a Direct3D 8 replacement for d3dx8, 64-bit pointer fixes) and the Enhanced (Vulkan) renderer with its effects are taken from the [ModernGeneralsZH](https://github.com/JaChriCaeTob/ModernGeneralsZH) fork by JaChriCaeTob, also GPL-3.0 with EA's terms; it ships [DXVK](https://github.com/doitsujin/dxvk) (zlib licence) for Direct3D 8 on Vulkan, [miniaudio](https://github.com/mackron/miniaudio) (public domain), the Khronos [Vulkan headers](https://github.com/KhronosGroup/Vulkan-Headers) (Apache-2.0 or MIT) and FFmpeg (LGPL, from vcpkg). The Linux engine draws text with [FreeType](https://freetype.org/) (FreeType licence) and ships the [DejaVu Sans](https://dejavu-fonts.github.io/) font (free licence, copy in `fonts/LICENSE`). Steam downloads use the open-source (GPL-2.0) [DepotDownloader](https://github.com/SteamRE/DepotDownloader), fetched at runtime and not bundled. Releases bundle the engine; its complete source is `engine/`, `third-party/` and `patches/` at the tagged commit (`third-party/README.md` lists each piece and its licence).
+Rallypoint is built on other people's work. Every line of source a release is built from is in this repository at its tag.
+
+**Generals and Zero Hour engine** (`engine/`, `patches/`, `third-party/`): GPL-3.0 with EA's additional terms (`engine/LICENSE.md`, [`patches/LICENSE.md`](patches/LICENSE.md)).
+
+- [Electronic Arts' GPL release](https://github.com/electronicarts/CnC_Generals_Zero_Hour) of the source.
+- [TheSuperHackers/GeneralsGameCode](https://github.com/TheSuperHackers/GeneralsGameCode), the community engine it grew into.
+- The macOS port by **dvcdsys** ([GeneralsGameCode-macOS](https://github.com/dvcdsys/GeneralsGameCode-macOS)), which `engine/` is a copy of.
+- [ModernGeneralsZH](https://github.com/JaChriCaeTob/ModernGeneralsZH) by JaChriCaeTob: the 64-bit Windows build and the Enhanced (Vulkan) renderer.
+- Bundled with it: [DXVK](https://github.com/doitsujin/dxvk) (zlib), [miniaudio](https://github.com/mackron/miniaudio) (public domain), the [Vulkan headers](https://github.com/KhronosGroup/Vulkan-Headers) (Apache-2.0 or MIT), FFmpeg (LGPL, from vcpkg), [FreeType](https://freetype.org/) and the [DejaVu Sans](https://dejavu-fonts.github.io/) font (`fonts/LICENSE`). `third-party/README.md` lists each piece.
+
+**Red Alert 2 and Yuri's Revenge engine** (`ra2/native/`, `ra2/native-patches/`, `ra2/third-party/`): GPL-3.0-or-later.
+
+- [redalert2-modern](https://github.com/meastes/redalert2-modern) by meastes, the native port `ra2/native/` is a copy of.
+- [redalert2-decomp](https://github.com/meastes/redalert2-decomp), the decompilation it builds from, and the projects that work draws on: mischa85's RedAlert2, gibbo101's ra2-decomp and the OpenTS Tiberian Sun reconstruction.
+- Bundled with it: [SDL](https://libsdl.org/) (zlib) and the mingw-w64 Windows headers (public domain, some files ZPL or LGPL). `ra2/third-party/README.md` lists each piece.
+
+**Rallypoint's own code** (launcher, relay server, scripts): MIT ([`LICENSE`](LICENSE)). The launcher runs each engine as a separate program.
+
+**Downloaded when used, never bundled:** [DepotDownloader](https://github.com/SteamRE/DepotDownloader) (GPL-2.0) for Steam downloads.
+
+**Game files:** none are included. Both engines read your own copy of the games.
+
+Not endorsed by or affiliated with Electronic Arts. *Command & Conquer*, *Generals* and *Red Alert* are trademarks of EA.

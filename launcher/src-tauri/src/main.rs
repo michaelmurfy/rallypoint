@@ -421,7 +421,7 @@ async fn make_ra2_debug_bundle(app: tauri::AppHandle, relay: tauri::State<'_, Re
         None => "not connected".to_string(),
     };
     let src = bundle::Ra2Sources {
-        engine_data: app.path().data_dir().ok().map(|d| d.join("ra2engine").join("RA2")),
+        native_logs: ra2launch::native_log_dir(),
         game_dir: Some(PathBuf::from(&cfg.ra2.game_dir)).filter(|p| p.is_dir()),
         base,
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1764,6 +1764,21 @@ fn ra2_launch(app: tauri::AppHandle, relay: tauri::State<Relay>, setup: ra2launc
     Ok(())
 }
 
+/// Start Red Alert 2 with no setup: the engine opens its own main menu, where the player picks a campaign,
+/// loads a save or sets up a game.
+#[tauri::command]
+fn ra2_campaign(app: tauri::AppHandle) -> Result<(), String> {
+    let c = Config::load(&config_path(&app)?);
+    if c.ra2.game_dir.is_empty() {
+        return Err("Rallypoint doesn't have your Red Alert 2 files yet".into());
+    }
+    let engine = ra2launch::engine(app.path().resource_dir().ok().as_deref()).ok_or("The RA2 engine is not in this build yet")?;
+    let mut cmd = ra2launch::command_plain(&engine, Path::new(&c.ra2.game_dir), &c.ra2);
+    ra2launch::attach_log(&mut cmd, &base(&app)?.join("ra2").join("engine.log")); // Settings > Troubleshooting > Debug logs
+    cmd.spawn().map_err(|e| format!("{}: {e}", engine.display()))?;
+    Ok(())
+}
+
 /// One round of the lobby: read what the room sent, say who we are, and return what the page shows. `None` unless
 /// connected. The page calls it every second while Red Alert 2 is the game.
 #[tauri::command]
@@ -1874,7 +1889,7 @@ fn main() {
             relay_connect, relay_disconnect, room_password_save, room_passwords_saved, relay_connection, relay_forget_key, relay_status, relay_diagnostics, relay_set_ai, relay_set_ai_lock,
             mods_list, mods_get, mods_poll, downloads_dir, mods_cancel_watch, mods_install, mods_remove, open_mods_folder, game_art, open_github, open_homepage, open_download_page, icons_install, set_control_bar,
             launch_game, launch_editor, zh_lobby_poll, zh_lobby_room, zh_lobby_place, zh_lobby_lock, zh_lobby_take_host,
-            set_game, ra2_detect, ra2_country_flags, ra2_game_art, ra2_check_dir, ra2_set_settings, ra2_set_gfx, ra2_maps, ra2_map_view, ra2_open_maps_folder, ra2_community_packs, ra2_install_community_packs, ra2_launch, ra2_lobby_poll, ra2_lobby_seat, ra2_lobby_room, ra2_lobby_start
+            set_game, ra2_detect, ra2_country_flags, ra2_game_art, ra2_check_dir, ra2_set_settings, ra2_set_gfx, ra2_maps, ra2_map_view, ra2_open_maps_folder, ra2_community_packs, ra2_install_community_packs, ra2_launch, ra2_campaign, ra2_lobby_poll, ra2_lobby_seat, ra2_lobby_room, ra2_lobby_start
         ])
         .run(tauri::generate_context!())
         .expect("tauri");

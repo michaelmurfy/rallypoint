@@ -1,0 +1,1110 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ac8fc26..35263b8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -12,6 +12,40 @@ if(APPLE)
+   enable_language(OBJCXX)
+ endif()
+ 
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++  set(RA2_LINUX ON)   # the x86_64 Linux build (README "Building on Linux"): ELF objects, the Mac's LP64 widths
++endif()
++
++if(RA2_LINUX)
++  # libc++, as the Mac and Windows builds use (the VC6 dialect's `-fno-wchar` clashes with libstdc++'s numeric_limits).
++  # RA2_LIBCXX_ROOT names a libc++ that is not installed system-wide (a folder with include/c++/v1 and lib/libc++.a,
++  # libc++abi.a, as Debian's libc++-dev and libc++abi-dev unpack to usr/lib/llvm-<n>); the game links it statically.
++  set(RA2_LIBCXX_ROOT "" CACHE PATH "Folder with libc++ (include/c++/v1, lib/libc++.a, lib/libc++abi.a); empty: the system's")
++  # The archives, which link_closure.py counts as system libraries: their names are defined, not holes to fill.
++  if(RA2_LIBCXX_ROOT)
++    set(RA2_LIBCXX_ARCHIVES "${RA2_LIBCXX_ROOT}/lib/libc++.a" "${RA2_LIBCXX_ROOT}/lib/libc++abi.a")
++  else()
++    set(RA2_LIBCXX_ARCHIVES "")
++    foreach(ra2_lib libc++.a libc++abi.a)
++      execute_process(COMMAND ${CMAKE_CXX_COMPILER} --print-file-name=${ra2_lib} OUTPUT_VARIABLE ra2_libpath OUTPUT_STRIP_TRAILING_WHITESPACE)
++      list(APPEND RA2_LIBCXX_ARCHIVES "${ra2_libpath}")
++    endforeach()
++  endif()
++  if(RA2_LIBCXX_ROOT)
++    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-nostdinc++>" "$<$<COMPILE_LANGUAGE:CXX>:-isystem${RA2_LIBCXX_ROOT}/include/c++/v1>")
++    add_link_options(-nostdlib++)
++    link_libraries("${RA2_LIBCXX_ROOT}/lib/libc++.a" "${RA2_LIBCXX_ROOT}/lib/libc++abi.a")
++  else()
++    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-stdlib=libc++>")
++    add_link_options(-stdlib=libc++)
++  endif()
++  # glibc's headers need GCC 4.4 or later to offer their C++ overloads (__extern_always_inline); the VC6 dialect
++  # (-fms-compatibility) hides __GNUC__, so the units define it: 4.4 here, 4.2 where the host's headers do not mind.
++  set(RA2_GNUC_MINOR 4)
++else()
++  set(RA2_GNUC_MINOR 2)
++endif()
++
+ set(CMAKE_CXX_STANDARD 17)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+@@ -20,6 +54,17 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
+   set(CMAKE_OSX_ARCHITECTURES arm64)
+ endif()
+ find_package(Python3 REQUIRED COMPONENTS Interpreter)
++if(RA2_LINUX)
++  # libc++ before 20 would see the VC6 wchar_t (unsigned short) as a second is_integral<unsigned short>: the units search
++  # a copy of that one header first (tools/libcxx_overlay.py); empty for a libc++ that does not need it.
++  execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/libcxx_overlay.py"
++                  --out "${CMAKE_CURRENT_BINARY_DIR}/libcxx-overlay" --root "${RA2_LIBCXX_ROOT}" --cxx "${CMAKE_CXX_COMPILER}"
++                  OUTPUT_VARIABLE RA2_LIBCXX_OVERLAY RESULT_VARIABLE ra2_overlay_rc)
++  set(ENV{RA2_LIBCXX_OVERLAY} "${RA2_LIBCXX_OVERLAY}")   # ra2/tools/ra2_probe.py --print-flags reads it
++  if(ra2_overlay_rc)
++    message(FATAL_ERROR "libcxx_overlay.py failed: install libc++ (libc++-dev, libc++abi-dev) or set RA2_LIBCXX_ROOT")
++  endif()
++endif()
+ 
+ # SDL3: built statically from a source folder (required for iOS: no dylib may ship in an iOS app), else the
+ # installed package (Homebrew's dylib on the Mac, bundled into the app by packaging/make_app.sh).
+@@ -74,10 +119,16 @@ file(GLOB RA2_PORT_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/port/s
+ add_library(ra2_port STATIC ${RA2_PORT_SOURCES})
+ target_include_directories(ra2_port PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/port/include")
+ target_compile_options(ra2_port PRIVATE -Wall -Wno-unused-parameter -Wno-unused-function)
++if(RA2_LINUX)
++  target_compile_definitions(ra2_port PRIVATE GetWindow=Ra2GetWindow)   # see ra2_dialect: SDL3 has a GetWindow
++endif()
+ if(WIN32)
+   # The x86_64 Windows build (cmake/llvm-mingw-x86_64.cmake): the port's Windows layer (platform/win).
+   include(cmake/windows.cmake)
+   ra2_windows_port()
++elseif(RA2_LINUX)
++  target_sources(ra2_port PRIVATE platform/linux/os_linux.cpp)
++  target_link_libraries(ra2_port PUBLIC pthread dl)
+ endif()
+ 
+ # The SDL host (platform/sdl): window, input, touch, the app's setup and the Enhancements page, in its game mode
+@@ -89,6 +140,8 @@ if(APPLE)
+   set_source_files_properties(platform/sdl/host_apple.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+ elseif(WIN32)
+   list(APPEND ra2_host_sources platform/win/host_win.cpp)
++elseif(RA2_LINUX)
++  list(APPEND ra2_host_sources platform/linux/host_linux.cpp)
+ endif()
+ add_library(ra2_host_objs OBJECT ${ra2_host_sources})
+ target_link_libraries(ra2_host_objs PRIVATE SDL3::SDL3 ra2_port)
+@@ -129,10 +182,28 @@ if(RA2_NATIVE_YR)
+     # TechnoClass::VoiceDeploy at an MCV's deploy click, "Red Alert 2 stopped" on codex1's PC).
+     target_compile_options(ra2_dialect INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-fno-strict-return>")
+   endif()
++  if(RA2_LINUX)
++    # A function that falls off its end without a return (VC6 left eax as it was) returns as on the Mac, whose clang has
++    # -fno-strict-return by default; clang on Linux would put a trap there.
++    target_compile_options(ra2_dialect INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-fno-strict-return>")
++    # -fms-compatibility alone leaves the MSVC version at 0, which drops char16_t and char32_t (libc++ names them).
++    target_compile_options(ra2_dialect INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-fms-compatibility-version=19.30>")
++    if(RA2_LIBCXX_OVERLAY)
++      target_compile_options(ra2_dialect INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-I${RA2_LIBCXX_OVERLAY}>")
++    endif()
++    # glibc's <sys/types.h> declares select() with its own fd_set, which Winsock's select() (ra2ws_fd_set, yr_sdk.py) clashes with.
++    target_compile_options(ra2_dialect INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-D_SYS_SELECT_H>")
++    # SDL3's static library defines a global GetWindow (and the first definition wins with --allow-multiple-definition):
++    # the Win32 one gets another name in the game units and the port.
++    target_compile_options(ra2_dialect INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-DGetWindow=Ra2GetWindow>")
++  endif()
+   # The host's Apple frameworks and zlib, and what link_closure.py counts as system.
+-  if(WIN32)
++  if(WIN32 OR RA2_LINUX)
+     set(ra2_closure_frameworks "")
+     set(RA2_NATIVE_CLOSURE_SYSTEM_LIBS "$<TARGET_FILE:SDL3-static>")
++    if(RA2_LINUX)
++      list(APPEND RA2_NATIVE_CLOSURE_SYSTEM_LIBS ${RA2_LIBCXX_ARCHIVES})   # linked statically
++    endif()
+   elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+     set(ra2_closure_frameworks Foundation UIKit UniformTypeIdentifiers AVFAudio CoreGraphics)
+     set(RA2_NATIVE_CLOSURE_SYSTEM_LIBS "$<TARGET_FILE:SDL3-static>")
+@@ -141,7 +212,7 @@ if(RA2_NATIVE_YR)
+     set(RA2_NATIVE_CLOSURE_SYSTEM_LIBS "")
+   endif()
+   set(ra2_host_frameworks "")
+-  if(APPLE)
++  if(APPLE OR RA2_LINUX)
+     set(ra2_host_frameworks -lz)
+   endif()
+   foreach(f IN LISTS ra2_closure_frameworks)
+@@ -150,6 +221,8 @@ if(RA2_NATIVE_YR)
+   set(ra2_original_layouts_target "")
+   if(WIN32)
+     set(ra2_original_layouts_target --target windows "--cxx=${CMAKE_CXX_COMPILER}")
++  elseif(RA2_LINUX)
++    set(ra2_original_layouts_target --target linux --libcxx "${RA2_LIBCXX_ROOT}" --overlay "${RA2_LIBCXX_OVERLAY}")
+   endif()
+   if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+     # One iOS app bundle: TARGET's executable named EXE in EXE.app, bundle id ID, home-screen name NAME, the icon
+diff --git a/cmake/linux.cmake b/cmake/linux.cmake
+new file mode 100644
+index 0000000..cd63087
+--- /dev/null
++++ b/cmake/linux.cmake
+@@ -0,0 +1,36 @@
++# SPDX-License-Identifier: GPL-3.0-or-later
++# The x86_64 Linux build (README "Building on Linux"), included by CMakeLists.txt when CMAKE_SYSTEM_NAME is Linux. The
++# games' units, the port and the SDL3 host are the macOS build's sources (LP64, clang, x86_64 codegen as the Windows
++# build's); platform/linux supplies the operating-system services. The object format is ELF, so the link tools read
++# symbol names as the Windows build's do (COFF has no leading underscore either): in the Mach-O spelling, with the
++# underscore added (tools/link_closure.py --target linux).
++
++# Native sources name symbols in the Mach-O spelling (a leading underscore) in their assembler labels: each is
++# compiled from an ELF copy (tools/coff_asm_labels.py drops the underscore, as for COFF) under the build folder's
++# coff/. The generated units' copies are made by each game's cmake (yr/tools/yr_coff.py).
++# <out_var> gets the compiled list of the tracked sources given.
++function(ra2_windows_coff_sources out_var)
++  set(compiled "")
++  foreach(source IN LISTS ARGN)
++    if(NOT source MATCHES "\\.cpp$")
++      list(APPEND compiled "${source}")
++      continue()
++    endif()
++    file(RELATIVE_PATH relative "${CMAKE_CURRENT_SOURCE_DIR}" "${source}")
++    set(copy "${CMAKE_CURRENT_BINARY_DIR}/coff/${relative}")
++    add_custom_command(OUTPUT "${copy}"
++      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/coff_asm_labels.py" "${source}" "${copy}"
++      DEPENDS "${source}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/coff_asm_labels.py"
++      VERBATIM)
++    list(APPEND compiled "${copy}")
++  endforeach()
++  set(${out_var} "${compiled}" PARENT_SCOPE)
++endfunction()
++
++# The game's link of <target>: repeated definitions across units (explicit template instantiations, VC6's COMDATs)
++# keep the first in link order (the original's unit order), as weaken_duplicates.py does on the Mac and
++# --allow-multiple-definition does on Windows; the 8 MiB main-thread stack the Mac has (ulimit -s is the user's: the
++# start-up path is deep).
++function(ra2_linux_game_link target)
++  target_link_options(${target} PRIVATE "LINKER:--allow-multiple-definition" "LINKER:-z,stack-size=8388608")
++endfunction()
+diff --git a/ra2/ra2.cmake b/ra2/ra2.cmake
+index a178ec8..6c5b05c 100644
+--- a/ra2/ra2.cmake
++++ b/ra2/ra2.cmake
+@@ -44,12 +44,33 @@ elseif(WIN32)
+     set(rb_probe_target --target windows --host-headers "${RB_ROOT}/yr/data/host_c_headers.txt")
+   endif()
+   set(rb_layouts_target --target windows "--cxx=${CMAKE_CXX_COMPILER}")
++elseif(RA2_LINUX)
++  # The x86_64 Linux build (cmake/linux.cmake): ELF objects read in the Mach-O spelling by the link tools
++  # (RB_TARGET=linux for the rebuild's own), the host's C and C++ libraries and SDL3 built from source.
++  include(cmake/linux.cmake)
++  set(RB_IOS OFF)
++  set(RB_SDL3 SDL3::SDL3)
++  set(rb_closure_sys --target linux "--nm=${CMAKE_NM}" --system-libs "$<TARGET_FILE:SDL3-static>" ${RA2_LIBCXX_ARCHIVES})
++  set(rb_probe_target --target linux)
++  set(rb_layouts_target --target linux --libcxx "${RA2_LIBCXX_ROOT}" --overlay "${RA2_LIBCXX_OVERLAY}")
+ else()
+   set(RB_IOS OFF)
+   set(RB_SDL3 SDL3::SDL3)
+   set(rb_closure_sys --sdk= --frameworks Foundation AppKit --system-libs)
+ endif()
+-set(rb_env "${CMAKE_COMMAND}" -E env "RB_TARGET=$<IF:$<BOOL:${WIN32}>,windows,apple>")
++if(WIN32)
++  set(rb_target_name windows)
++elseif(RA2_LINUX)
++  set(rb_target_name linux)
++else()
++  set(rb_target_name apple)
++endif()
++# The ELF and COFF builds compile copies of the sources whose assembler labels lost their Mach-O underscore.
++set(RB_ELF_LABELS OFF)
++if(WIN32 OR RA2_LINUX)
++  set(RB_ELF_LABELS ON)
++endif()
++set(rb_env "${CMAKE_COMMAND}" -E env "RB_TARGET=${rb_target_name}")
+ 
+ # The generated tree (at configure time; re-run when the pin, the fixups or a glue append change).
+ set(RB_GEN "${CMAKE_CURRENT_BINARY_DIR}/gen")
+@@ -81,7 +102,7 @@ file(GLOB rb_appends "${RB_DIR}/glue/*.inc")
+ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${rb_appends} "${RB_DIR}/PIN" "${RB_DIR}/fixups.json"
+   "${RB_DIR}/tools/ra2_units.py" "${RB_DIR}/tools/ra2_probe.py")
+ include("${RB_GEN}/units.cmake")
+-if(WIN32)
++if(RB_ELF_LABELS)
+   # COFF spellings of the units' assembler labels (yr/tools/yr_coff.py): RB_NATIVE_UNITS names the copies.
+   execute_process(COMMAND "${RB_PYTHON3}" -B "${RB_ROOT}/yr/tools/yr_coff.py" --gen "${RB_GEN}" --out "${RB_GEN}/coff_units.cmake"
+                   --var RB_NATIVE_UNITS RESULT_VARIABLE rb_rc)
+@@ -95,7 +116,7 @@ endif()
+ # Lane P8: native additions compiled as units (the units' flags and headers; no port rewrites, no VC6 for-scope rewrite):
+ # glue/unit/*.cpp (HD vehicles).
+ file(GLOB rb_unit_glue CONFIGURE_DEPENDS "${RB_DIR}/glue/unit/*.cpp")
+-if(WIN32)
++if(RB_ELF_LABELS)
+   ra2_windows_coff_sources(rb_unit_glue ${rb_unit_glue})
+ endif()
+ add_library(rb_units_objs OBJECT ${RB_NATIVE_UNITS} ${rb_unit_glue})
+@@ -108,7 +129,7 @@ endif()
+ # The host's hooks and the native bodies outside any unit; the VC6 C runtime spellings (the YR port's).
+ file(GLOB rb_glue_sources CONFIGURE_DEPENDS "${RB_DIR}/glue/*.cpp")
+ list(APPEND rb_glue_sources "${RB_ROOT}/yr/glue/yr_crt.cpp")
+-if(WIN32)
++if(RB_ELF_LABELS)
+   ra2_windows_coff_sources(rb_glue_sources ${rb_glue_sources})
+ endif()
+ add_library(rb_glue_objs OBJECT ${rb_glue_sources})
+@@ -136,7 +157,7 @@ add_custom_command(
+           "${RB_ROOT}/tools/original_layouts.py"
+   WORKING_DIRECTORY "${RB_GEN}" VERBATIM)
+ set(rb_data_sources "${RB_GEN}/rb_bss_globals.cpp" "${RB_GEN}/rb_original_data.cpp" "${RB_GEN}/rb_original_layouts.cpp")
+-if(WIN32)
++if(RB_ELF_LABELS)
+   ra2_windows_coff_sources(rb_data_sources ${rb_data_sources})   # their __asm__ names in the COFF spelling
+ endif()
+ add_library(rb_data_objs OBJECT ${rb_data_sources})
+@@ -255,17 +276,29 @@ elseif(RB_IOS)
+   add_dependencies(ra2-native ra2-ios-icons)
+   add_custom_command(TARGET ra2-native POST_BUILD
+     COMMAND "${CMAKE_COMMAND}" -E copy ${rb_icon_files} "$<TARGET_BUNDLE_DIR:ra2-native>" VERBATIM)
++elseif(RA2_LINUX)
++  target_link_libraries(ra2-native PRIVATE SDL3::SDL3 ra2_port z)
++  ra2_linux_game_link(ra2-native)
++  # The address aliases as a linker script of assignments (link_closure.py --target linux), an input file of the link.
++  target_link_libraries(ra2-native PRIVATE "${RB_GEN}/alias_list.txt")
+ else()
+   target_link_libraries(ra2-native PRIVATE SDL3::SDL3 ra2_port z "-framework Foundation" "-framework AppKit")
+   target_link_options(ra2-native PRIVATE "LINKER:-alias_list,${RB_GEN}/alias_list.txt" "LINKER:-rpath,/opt/homebrew/lib")
+ endif()
+ set_property(TARGET ra2-native APPEND PROPERTY LINK_DEPENDS "${RB_GEN}/alias_list.txt")
++if(RA2_LINUX)
++  add_custom_command(TARGET ra2-native PRE_LINK
++    COMMAND "${RB_PYTHON3}" -B "${RB_ROOT}/yr/tools/defer_initializers.py" --inputs "${RB_GEN}/link_order.txt"
++            --section __rb_init_func --only /rb_units_objs.dir/ --objcopy "${CMAKE_OBJCOPY}"
++    VERBATIM)
++else()
+ add_custom_command(TARGET ra2-native PRE_LINK
+   COMMAND "${RB_PYTHON3}" -B "${RB_ROOT}/tools/weaken_duplicates.py" --inputs "${RB_GEN}/link_order.txt"
+           --report "${RB_GEN}/duplicates.json"
+   COMMAND "${RB_PYTHON3}" -B "${RB_ROOT}/yr/tools/defer_initializers.py" --inputs "${RB_GEN}/link_order.txt"
+           --section __rb_init_func --only /rb_units_objs.dir/
+   VERBATIM)
++endif()
+ 
+ # Checks (lane P3): the scripted runs through the real menus, each in a fresh write folder under the
+ # build (tests/ra2_routes.py). Skipped (77) without the installed game or the pinned target game.exe:
+@@ -279,7 +312,7 @@ enable_testing()
+ # Lane P4: every type in data/original_save_types.txt has an i686 and an arm64 layout in the rebuild units
+ # and their members pair completely (main's native-original-layouts over the rebuild).
+ add_test(NAME ra2-native-original-layouts COMMAND "${RB_PYTHON3}" -B "${RB_DIR}/tools/ra2_original_layouts.py" --gen "${RB_GEN}"
+-         --out "${CMAKE_CURRENT_BINARY_DIR}/rb_original_layouts_check.cpp" --check)
++         --out "${CMAKE_CURRENT_BINARY_DIR}/rb_original_layouts_check.cpp" ${rb_layouts_target} --check)
+ set_tests_properties(ra2-native-original-layouts PROPERTIES LABELS ra2-quick TIMEOUT 600)
+ foreach(rb_route skirmish soak exit audio save resave original combat combatsave production tankdamage)
+   set(rb_test ra2-native-${rb_route})
+diff --git a/ra2/tools/ra2_data.py b/ra2/tools/ra2_data.py
+index 9f6b855..2ba9a3f 100644
+--- a/ra2/tools/ra2_data.py
++++ b/ra2/tools/ra2_data.py
+@@ -88,6 +88,13 @@ def is_coff(path):
+ def nm_defined(paths):
+     """The external names objects define, in the Mach-O spelling (COFF names gain the leading underscore, as
+     tools/link_closure.py reads them on Windows)."""
++    if os.environ.get('RB_TARGET') == 'linux':
++        # The ELF build: GNU nm has no -j; the name is the last column (less its symbol version), read with the
++        # Mach-O underscore as the COFF names are.
++        nm = [host_tools.tool('nm'), '-g', '--defined-only']
++        out = ''.join(subprocess.run(nm + batch, capture_output=True, text=True).stdout
++                      for batch in host_tools.batches(nm, paths, len(paths) or 1))
++        return sorted({'_' + l.split()[-1].split('@')[0] for l in out.split('\n') if len(l.split()) == 3})
+     nm = [host_tools.tool('nm'), '-g', '--defined-only', '-j']
+     out = ''.join(subprocess.run(nm + batch, capture_output=True, text=True).stdout
+                   for batch in host_tools.batches(nm, paths, len(paths) or 1))
+diff --git a/ra2/tools/ra2_original_layouts.py b/ra2/tools/ra2_original_layouts.py
+index 7f39aea..de11f03 100644
+--- a/ra2/tools/ra2_original_layouts.py
++++ b/ra2/tools/ra2_original_layouts.py
+@@ -78,6 +78,11 @@ def rb_args(unit, triple, cache):
+         return ([ol.CXX['win64'], '-include', str(ol.YR_SDK / 'yr_win_first.h'), '-include', str(ROOT / 'platform/win/dialect_win.hpp')]
+                 + out + dump + ['-include', str(ol.PRELUDE), '-include', str(ol.YR_SDK / 'yr_prelude.h'),
+                                 '-isystem', str(GEN / 'mingw'), str(unit)])
++    if triple == 'linux':
++        out = ['-D__GNUC_MINOR__=4' if f == '-D__GNUC_MINOR__=2' else f for f in out] + ['-fms-compatibility-version=19.30', '-D_SYS_SELECT_H'] + ol.LINUX_OVERLAY
++        return (['clang++', '-fno-strict-return'] + ol.LINUX_LIBCXX + out + dump +
++                ['-include', str(ol.PRELUDE), '-include', str(ol.YR_SDK / 'yr_prelude.h'),
++                 '-idirafter', str(GEN / 'mingw'), str(unit)])
+     return (['clang++', '-arch', 'arm64'] + out + dump +
+             ['-include', str(ol.PRELUDE), '-include', str(ol.YR_SDK / 'yr_prelude.h'),
+              '-idirafter', str(GEN / 'mingw'), str(unit)])
+diff --git a/ra2/tools/ra2_probe.py b/ra2/tools/ra2_probe.py
+index b2b7abf..904a0c3 100644
+--- a/ra2/tools/ra2_probe.py
++++ b/ra2/tools/ra2_probe.py
+@@ -27,8 +27,18 @@ import host_tools  # noqa: E402
+ MINGW = os.environ.get('RA2_LLVM_MINGW', '')
+ 
+ 
+-def flags(gen, windows=False):
++def flags(gen, windows=False, linux=False):
+     sdk = ROOT / 'yr/sdk'
++    if linux:
++        # The x86_64 Linux build: the Mac's flags without -arch (the compiler's own target), and a function that falls
++        # off its end without a return (VC6 left eax as it was) returns as on the Mac, whose clang has
++        # -fno-strict-return by default; clang's other targets trap there.
++        out = ['-D__GNUC_MINOR__=4' if f == '-D__GNUC_MINOR__=2' else f for f in flags(gen)]   # glibc's C++ overloads need 4.3+
++        i = out.index('-arch')
++        del out[i:i + 2]
++        # CMakeLists.txt (RA2_LINUX, ra2_dialect): the MSVC version char16_t needs, and libc++ without wide characters.
++        out += ['-fno-strict-return', '-fms-compatibility-version=19.30', '-D_SYS_SELECT_H', '-DGetWindow=Ra2GetWindow'] + (['-I' + os.environ['RA2_LIBCXX_OVERLAY']] if os.environ.get('RA2_LIBCXX_OVERLAY') else [])   # tools/libcxx_overlay.py
++        return out
+     if windows:
+         # The x86_64 Windows build (lane P13, as the YR units' there: yr/yr.cmake): yr_win_first.h and
+         # platform/win/dialect_win.hpp first, the rewritten Win32 headers ahead of the toolchain's (-isystem),
+@@ -57,13 +67,13 @@ def flags(gen, windows=False):
+             '-idirafter', str(gen / 'mingw'), '-fno-zero-initialized-in-bss']
+ 
+ 
+-def cmake_flags(gen, windows=False):
++def cmake_flags(gen, windows=False, linux=False):
+     """The units' flags as ra2/ra2.cmake reads them (';'-separated), every path in forward slashes (lane P48).
+ 
+     ra2.cmake passes each two-word option (-include <path>, ...) as one SHELL: option, which CMake splits as a Unix
+     shell would: on a Windows host pathlib's backslashes were taken as escapes and dropped, so clang was asked for
+     C:ra2w...yrsdkyr_win_first.h (codex1's PC, ahtoi.cpp and audattr.cpp, the first units built)."""
+-    return ';'.join(host_tools.slashed(f) for f in flags(gen, windows))
++    return ';'.join(host_tools.slashed(f) for f in flags(gen, windows, linux))
+ 
+ 
+ ERR = re.compile(r'^(.*?):(\d+):\d+: (?:fatal )?error: (.*)$', re.M)
+@@ -75,8 +85,8 @@ def main():
+     ap.add_argument('--asan', action='store_true', help='AddressSanitizer objects (OUT/obj[-nm]-asan), for diagnosing heap faults')
+     ap.add_argument('--print-flags', action='store_true',
+                     help="make the rewritten mingw headers if needed, print the units' compile flags (';'-separated, for CMake) and stop")
+-    ap.add_argument('--target', choices=('apple', 'windows'), default='apple',
+-                    help="windows: the x86_64 Windows build's flags and headers (the macOS SDK's C headers named by --host-headers)")
++    ap.add_argument('--target', choices=('apple', 'windows', 'linux'), default='apple',
++                    help="linux: the x86_64 Linux build's flags (the Mac's, no -arch); windows: the x86_64 Windows build's flags and headers (the macOS SDK's C headers named by --host-headers)")
+     ap.add_argument('--host-headers', default='', help='the Windows build: <macOS SDK>/usr/include (yr_sdk.py --host-headers)')
+     ap.add_argument('--obj', action='store_true', help='compile to OUT/obj/*.o instead of -fsyntax-only')
+     ap.add_argument('-j', type=int, default=6)
+@@ -92,7 +102,8 @@ def main():
+             raise SystemExit('ra2_probe: no llvm-mingw toolchain (set RA2_LLVM_MINGW to the extracted '
+                              'llvm-mingw-20261020-ucrt-macos-universal folder, or extract it under toolchains/)')
+         subprocess.run([sys.executable, '-B', str(ROOT / 'yr/tools/yr_sdk.py'), '--mingw', str(mingw[0]),
+-                        '--out', str(gen / 'mingw')] + (['--host-headers', a.host_headers] if a.host_headers else []),
++                        '--out', str(gen / 'mingw')] + (['--host-headers', a.host_headers] if a.host_headers else [])
++                       + (['--arm64-headers'] if a.target == 'linux' else []),
+                        check=True, stdout=sys.stderr)
+     if a.target == 'windows' and not (gen / 'mingw-i686/windows.h').exists():
+         # The original-layout dumps' i686 side (ra2_original_layouts.py) reads the headers as the Mac build rewrites them
+@@ -102,11 +113,11 @@ def main():
+         subprocess.run([sys.executable, '-B', str(ROOT / 'yr/tools/yr_sdk.py'), '--mingw', str(mingw[0]),
+                         '--out', str(gen / 'mingw-i686')], check=True, stdout=sys.stderr)
+     if a.print_flags:
+-        print(cmake_flags(gen, a.target == 'windows'), end='')
++        print(cmake_flags(gen, a.target == 'windows', a.target == 'linux'), end='')
+         return
+     only = set(x for x in a.only.split(',') if x)
+     units = sorted(u for u in (gen / 'units').glob('*.cpp') if not only or u.stem in only or u.name in only)
+-    base = ['clang++'] + flags(gen) + (['-DRA2_NON_MATCHING'] if a.non_matching else [])
++    base = ['clang++'] + flags(gen, linux=a.target == 'linux') + (['-DRA2_NON_MATCHING'] if a.non_matching else [])
+     objdir = gen / ('obj-nm' if a.non_matching else 'obj')
+     if a.asan:
+         base += ['-fsanitize=address', '-fsanitize-recover=address', '-fno-sanitize-address-use-after-scope', '-fno-omit-frame-pointer', '-g1']   # Westwood's straws unlink from destroyed neighbours (benign)
+diff --git a/tools/case_includes.py b/tools/case_includes.py
+new file mode 100644
+index 0000000..99b2e7e
+--- /dev/null
++++ b/tools/case_includes.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Forwarding headers for includes spelt in another case (the x86_64 Linux build).
++
++The recovered sources were written on Windows and are built on the Mac, whose file systems ignore case: #include "_WSProto.h"
++finds _wsproto.h. A Linux file system does not. For each quoted or angle include of the generated tree (units, headers, the
++glue and append files) with no exact match in the header folder or the rewritten Win32 headers but one that differs in case,
++this writes <hdr>/<name as spelt> holding an include of the real file. Run at configure time, over the generated folders.
++
++    python3 tools/case_includes.py --hdr <gen>/hdr --mingw <gen>/mingw <folder with sources> [...]
++"""
++import argparse
++import re
++from pathlib import Path
++
++INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^<>"/]+)[>"]', re.M)
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument('--hdr', type=Path, required=True)
++    ap.add_argument('--mingw', type=Path, required=True)
++    ap.add_argument('--also', type=Path, action='append', default=[], help='more folders searched for the real names (the SDK overlay)')
++    ap.add_argument('sources', type=Path, nargs='+')
++    a = ap.parse_args()
++    real = {}
++    for folder, quote in [(a.hdr, '"'), *[(f, '"') for f in a.also], (a.mingw, '<')]:
++        for f in folder.iterdir():
++            if f.is_file():
++                if f.read_text(errors='replace').startswith('// forwards '):   # our own, from an earlier run
++                    continue
++                real.setdefault(f.name.lower(), (f.name, quote))
++    exact = {n for n, _ in real.values()}
++    made = 0
++    for source in a.sources:
++        for f in source.rglob('*'):
++            if not f.is_file() or f.suffix not in ('.h', '.hpp', '.cpp', '.inc', '.c'):
++                continue
++            for name in set(INCLUDE.findall(f.read_text(errors='replace'))):
++                if name in exact or name.lower() not in real:
++                    continue
++                actual, quote = real[name.lower()]
++                text = '// forwards %s (tools/case_includes.py)\n#include %s%s%s\n' % (
++                    name, quote, actual, '>' if quote == '<' else '"')
++                target = a.hdr / name
++                if not target.exists() or target.read_text() != text:
++                    target.write_text(text)
++                    made += 1
++    print('case_includes: %d forwarding headers' % made)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tools/data_globals.py b/tools/data_globals.py
+index af8e33b..91b14b9 100644
+--- a/tools/data_globals.py
++++ b/tools/data_globals.py
+@@ -75,8 +75,7 @@ def msvc_key(msvc):
+ 
+ 
+ def demangle(symbols):
+-    out = subprocess.run([host_tools.tool('c++filt')], input='\n'.join(symbols), capture_output=True, text=True, check=True).stdout
+-    return out.split('\n')[:len(symbols)]
++    return host_tools.demangle_lines(symbols)
+ 
+ 
+ def main():
+diff --git a/tools/host_tools.py b/tools/host_tools.py
+index e7a3ab0..618c798 100644
+--- a/tools/host_tools.py
++++ b/tools/host_tools.py
+@@ -85,3 +85,11 @@ def batches(cmd, paths, count, limit=COMMAND_LIMIT):
+         size += width
+     if run:
+         yield run
++
++
++def demangle_lines(names):
++    """c++filt's output for NAMES (one line each). The link tools spell symbols in the Mach-O way, `__Z...`; GNU c++filt
++    (Linux) does not strip that extra underscore as a Mac's does, so it is taken off here."""
++    out = subprocess.run([tool('c++filt')], input='\n'.join(n[1:] if n.startswith('__Z') else n for n in names),
++                         capture_output=True, text=True).stdout.split('\n')
++    return out[:len(names)]
+diff --git a/tools/libcxx_overlay.py b/tools/libcxx_overlay.py
+new file mode 100644
+index 0000000..6e9f39c
+--- /dev/null
++++ b/tools/libcxx_overlay.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""A one-file overlay for libc++ before 20 (the x86_64 Linux build).
++
++The VC6 dialect makes wchar_t a typedef of unsigned short (port/include/ra2port/prelude.hpp, -Xclang -fno-wchar). libc++
++before version 20 specialises __libcpp_is_integral for both wchar_t and unsigned short, which is then one type twice. The
++Mac's libc++ and llvm-mingw's are newer and ask the compiler (__is_integral). This writes <out>/__type_traits/is_integral.h
++without the wchar_t line, to be searched first (-I) by the units; nothing is written for a libc++ that does not have it.
++Prints the overlay folder, or nothing.
++
++    python3 tools/libcxx_overlay.py --out <folder> [--root <folder with include/c++/v1>]  [--cxx clang++]
++"""
++import argparse
++import subprocess
++import sys
++from pathlib import Path
++
++LINE = 'template <>          struct __libcpp_is_integral<wchar_t>            { enum { value = 1 }; };\n'
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument('--out', type=Path, required=True)
++    ap.add_argument('--root', default='')
++    ap.add_argument('--cxx', default='clang++')
++    a = ap.parse_args()
++    if a.root:
++        header = Path(a.root) / 'include/c++/v1/__type_traits/is_integral.h'
++    else:
++        out = subprocess.run([a.cxx, '-stdlib=libc++', '-x', 'c++', '-M', '-', '-fsyntax-only'],
++                             input='#include <__type_traits/is_integral.h>\n', capture_output=True, text=True).stdout
++        found = [w for w in out.replace('\\\n', ' ').split() if w.endswith('__type_traits/is_integral.h')]
++        header = Path(found[0]) if found else Path('/nonexistent')
++    if not header.exists():
++        sys.exit('libcxx_overlay: no libc++ __type_traits/is_integral.h found (%s)' % header)
++    text = header.read_text()
++    target = a.out / '__type_traits/is_integral.h'
++    if LINE not in text:
++        if target.exists():
++            target.unlink()
++        return
++    target.parent.mkdir(parents=True, exist_ok=True)
++    new = text.replace(LINE, '// wchar_t is unsigned short here (tools/libcxx_overlay.py)\n')
++    if not target.exists() or target.read_text() != new:
++        target.write_text(new)
++    print(a.out, end='')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tools/link_closure.py b/tools/link_closure.py
+index d6c2789..a5e828d 100644
+--- a/tools/link_closure.py
++++ b/tools/link_closure.py
+@@ -44,7 +44,8 @@ import host_tools  # noqa: E402
+ 
+ 
+ NM = 'nm'
+-PREFIX = ''          # '_' on Windows: COFF names are read in the Mach-O spelling
++PREFIX = ''          # '_' on Windows and Linux: COFF and ELF names are read in the Mach-O spelling
++WINDOWS = False      # the Windows build's own tweaks (imports, the Win64 mangling); the Linux build is LP64 like the Mac's
+ 
+ 
+ def nm_symbols(paths):
+@@ -55,9 +56,9 @@ def nm_symbols(paths):
+         for line in out.splitlines():
+             parts = line.split()
+             if len(parts) == 2 and parts[0] == 'U':
+-                undefined.add(PREFIX + parts[1])
++                undefined.add(PREFIX + parts[1].split('@')[0])
+             elif len(parts) == 3 and parts[1] not in ('U',):
+-                defined.add(PREFIX + parts[2])
++                defined.add(PREFIX + parts[2].split('@')[0])
+     return defined, undefined
+ 
+ 
+@@ -130,6 +131,36 @@ def windows_system_exports(sysroot, libs=()):
+     return names
+ 
+ 
++# The libraries the Linux game links (the driver's defaults: glibc, libstdc++, libgcc) and where to find them.
++LINUX_LIBS = ['libc.so.6', 'libm.so.6', 'libstdc++.so.6', 'libgcc_s.so.1', 'libpthread.so.0', 'libdl.so.2', 'librt.so.1',
++              'libz.so.1', 'ld-linux-x86-64.so.2']
++LINUX_DIRS = ['/lib/x86_64-linux-gnu', '/usr/lib/x86_64-linux-gnu', '/lib64', '/usr/lib64', '/usr/lib', '/lib']
++# Names the linker and the start-up objects provide.
++LINUX_LINKER_NAMES = {'__dso_handle', '_GLOBAL_OFFSET_TABLE_', '_DYNAMIC', '_end', '_edata', '__bss_start', 'etext', '_etext',
++                      '__ehdr_start', '__init_array_start', '__init_array_end', '__fini_array_start', '__fini_array_end',
++                      '__preinit_array_start', '__preinit_array_end', '__TMC_END__', '__data_start', 'data_start',
++                      '__executable_start', '__GNU_EH_FRAME_HDR', '_init', '_fini', '__tls_get_addr', '_ITM_registerTMCloneTable',
++                      '_ITM_deregisterTMCloneTable', '__gmon_start__', '__cxa_finalize',
++                      'atexit', 'at_quick_exit', 'pthread_atfork'}   # the last three are in libc_nonshared.a, not in libc.so
++
++
++def linux_system_exports(libs=()):
++    """Names the Linux link's libraries define (nm -D of glibc, libstdc++ and libgcc's shared objects, the compiler's
++    builtins, and the libraries given: the static SDL3)."""
++    paths = [os.path.join(d, l) for l in LINUX_LIBS for d in LINUX_DIRS if os.path.exists(os.path.join(d, l))]
++    names = set()
++    for path in paths:
++        out = subprocess.run([NM, '-D', '--defined-only', path], capture_output=True, text=True).stdout
++        names.update(PREFIX + l.split()[-1].split('@')[0] for l in out.splitlines() if l.strip() and not l.endswith(':'))
++    builtins = subprocess.run(['clang', '--print-libgcc-file-name', '--rtlib=compiler-rt'], capture_output=True, text=True).stdout.strip()
++    for lib in [builtins] + [l for l in libs if l]:
++        if os.path.exists(lib):
++            out = subprocess.run([NM, '-g', '--defined-only', lib], capture_output=True, text=True).stdout
++            names.update(PREFIX + l.split()[-1].split('@')[0] for l in out.splitlines() if len(l.split()) == 3)
++    names.update(PREFIX + n for n in LINUX_LINKER_NAMES)
++    return names
++
++
+ def catalog_data_names():
+     """Names (C or demangled C++) the catalog binds to data (MSVC data symbols)."""
+     try:
+@@ -157,7 +188,7 @@ DATA_FROM = 0x79A000   # the first address past the code: RA2's .rdata (yr-nativ
+ 
+ def classify(missing):
+     """Rows (symbol, name, cls, kind) of undefined symbols."""
+-    demangled = subprocess.run([host_tools.tool('c++filt')], input='\n'.join(missing), capture_output=True, text=True).stdout.split('\n')
++    demangled = host_tools.demangle_lines(missing)
+     imports = {i['name'] for i in json.loads((ROOT / 'manifests/imports.json').read_text())['imports']}
+     data_names = catalog_data_names()
+     rows = []
+@@ -191,7 +222,7 @@ def missing_symbols(paths, aliases=(), system=None):
+     """Undefined symbols of a link over paths (after the system libraries), less
+     those an alias TSV binds to a defined name; (missing, alias pairs)."""
+     defined, undefined = nm_symbols(paths)
+-    if PREFIX:
++    if WINDOWS:
+         # Windows: the original's Win32 imports come from the port or are traps;
+         # COMDAT .refptr.X stubs are the compiler's.
+         imports = {'_' + i['name'] for i in json.loads((ROOT / 'manifests/imports.json').read_text())['imports']}
+@@ -203,7 +234,7 @@ def missing_symbols(paths, aliases=(), system=None):
+     if system is None:
+         system = system_exports()
+     missing = sorted(s for s in undefined - defined - system - {'___dso_handle', '__mh_execute_header'}
+-                     if not s.startswith(('section$', 'segment$', '_objc_msgSend$')))
++                     if not s.startswith(('section$', 'segment$', '_objc_msgSend$', '___start_', '___stop_')))
+     alias_list = []
+     for tsv in aliases:
+         if not tsv.exists():
+@@ -215,7 +246,7 @@ def missing_symbols(paths, aliases=(), system=None):
+             if alias in missing and target in defined and alias not in defined:
+                 alias_list.append((target, alias))
+     taken = {a for _, a in alias_list}
+-    if PREFIX:
++    if WINDOWS:
+         # Windows: names written in the LP64 (macOS) mangling in the native sources
+         # (signature_adapters.cpp's labels, the alias TSVs) spell intptr_t/uintptr_t
+         # (and size_t) as long/unsigned long (l, m); Win64 mangles them as long long /
+@@ -282,7 +313,7 @@ def main():
+     ap.add_argument('--sdk', default='', help='SDK path or name for the system exports (default: the host macOS SDK)')
+     ap.add_argument('--frameworks', nargs='*', default=[], help='SDK frameworks the host links (their exports are system)')
+     ap.add_argument('--system-libs', nargs='*', default=[], help='libraries whose exports are system (default: Homebrew SDL3)')
+-    ap.add_argument('--target', choices=('apple', 'windows'), default='apple', help='object format and system libraries')
++    ap.add_argument('--target', choices=('apple', 'windows', 'linux'), default='apple', help='object format and system libraries')
+     ap.add_argument('--data-from', type=lambda v: int(v, 0), default=0x79A000,
+                     help="address-named symbols at or past this are data (yr-native: gamemd.exe's .rdata, 0x7E1000)")
+     ap.add_argument('--nm', default='nm', help="nm for the objects (Windows: the toolchain's llvm-nm)")
+@@ -290,21 +321,28 @@ def main():
+     args = ap.parse_args()
+     global DATA_FROM
+     DATA_FROM = args.data_from
+-    global NM, PREFIX
++    global NM, PREFIX, WINDOWS
+     NM = args.nm
+-    if args.target == 'windows':
++    if args.target in ('windows', 'linux'):
+         PREFIX = '_'
++    WINDOWS = args.target == 'windows'
+     paths =[p for p in args.inputs.read_text().split('\n') if p.strip()]
+     paths += [p for p in args.host if p.strip()]
+     # Names of one original address (address_aliases.py, data_globals.py): bound
+     # to the defined name through ld64 -alias_list instead of a trap.
+     if args.target == 'windows':
+         system = windows_system_exports(args.sysroot, args.system_libs)
++    elif args.target == 'linux':
++        system = linux_system_exports(args.system_libs)
+     else:
+         system = system_exports(args.sdk, args.frameworks, [l for l in args.system_libs if l])
+     missing, alias_list = missing_symbols(paths, args.aliases, system)
+     taken = {a for _, a in alias_list}
+-    if args.alias_list:
++    if args.alias_list and args.target == 'linux':
++        # A linker script of assignments (an input file of the link): the ELF names, without the Mach-O underscore.
++        quote = lambda n: n if re.fullmatch(r'[A-Za-z0-9_.]+', n) else '"%s"' % n   # noqa: E731
++        args.alias_list.write_text(''.join('%s = %s;\n' % (quote(alias[1:]), quote(target[1:])) for target, alias in sorted(set(alias_list))))
++    elif args.alias_list:
+         args.alias_list.write_text(''.join('%s %s\n' % pair for pair in sorted(set(alias_list))))
+     rows = classify(missing)
+     out = ['/* generated by tools/link_closure.py: link closure for ra2-native.',
+@@ -327,7 +365,7 @@ def main():
+         else:
+             size = 4096 if r['cls'] in ('vtable', 'typeinfo') else 65536
+             out.append('unsigned char ra2_hole_%05d[%d] __asm__("%s") __attribute__((aligned(16)));' % (k, size, label))
+-    if PREFIX and alias_list:
++    if WINDOWS and alias_list:
+         # COFF: each alias resolves to its target through a linker directive.
+         out.append('__asm__(".section .drectve,\\"yni\\"\\n"')
+         for target, alias in sorted(set(alias_list)):
+diff --git a/tools/original_layouts.py b/tools/original_layouts.py
+index 94ea764..0c2302f 100644
+--- a/tools/original_layouts.py
++++ b/tools/original_layouts.py
+@@ -55,15 +55,15 @@ DIALECT = ['-std=c++17', '-fms-extensions', '-fms-compatibility', '-fdelayed-tem
+ # llvm-mingw clang++ with its forced dialect header, as cmake/windows.cmake does).
+ WIN_DIALECT = ROOT / 'platform/win/dialect_win.hpp'
+ TRIPLES = {'i686': ['-target', 'i686-pc-windows-msvc', '-DRA2PORT_ALLOW_HOST'], 'arm64': ['-arch', 'arm64'],
+-           'win64': ['-include', str(WIN_DIALECT)]}
+-NATIVE = 'arm64'          # --target windows: 'win64'
+-CXX = {'i686': 'clang++', 'arm64': 'clang++', 'win64': 'clang++'}
++           'win64': ['-include', str(WIN_DIALECT)], 'linux': []}
++NATIVE = 'arm64'          # --target windows: 'win64'; --target linux: 'linux' (the host's x86_64 ELF target, LP64)
++CXX = {'i686': 'clang++', 'arm64': 'clang++', 'win64': 'clang++', 'linux': 'clang++'}
+ # Builtin sizes per target (canonical types: typedefs resolved).
+ SCALAR = {'char': 1, 'signed char': 1, 'unsigned char': 1, '_Bool': 1, 'bool': 1,
+           'short': 2, 'unsigned short': 2, 'wchar_t': 2, 'char16_t': 2,
+           'int': 4, 'unsigned int': 4, 'float': 4, 'char32_t': 4,
+           'long long': 8, 'unsigned long long': 8, 'double': 8, 'long double': 8}
+-LONG = {'i686': 4, 'arm64': 8, 'win64': 4}
++LONG = {'i686': 4, 'arm64': 8, 'win64': 4, 'linux': 8}
+ KEYWORDS = re.compile(r'\b(class|struct|union|enum)\s+')
+ 
+ 
+@@ -559,6 +559,11 @@ def yr_args(build, unit, triple, cache):
+                  '-DRA2PORT_ALLOW_HOST'] + YR_DEFINES + ['-I', str(YR_SDK / 'i686')] + inc + DIALECT + YR_WARNINGS +
+                 ['-include', str(d / 'prelude_i686.hpp'), '-include', str(d / 'yr_prelude_i686.h'),
+                  '-idirafter', str(d / 'ov'), '-idirafter', str(yr_i686_headers(build)), str(unit)])
++    if triple == 'linux':
++        # The x86_64 Linux build's YR units: GCC 4.4 for glibc's headers (CMakeLists.txt RA2_GNUC_MINOR), libc++ as the build uses.
++        defines = [d.replace('__GNUC_MINOR__=2', '__GNUC_MINOR__=4') for d in YR_DEFINES] + ['-fms-compatibility-version=19.30', '-D_SYS_SELECT_H'] + LINUX_OVERLAY
++        return ([CXX[triple]] + TRIPLES[triple] + defines + inc + DIALECT + YR_WARNINGS + LINUX_LIBCXX +
++                ['-include', str(PRELUDE), '-include', str(YR_SDK / 'yr_prelude.h'), '-idirafter', str(gen / 'mingw'), str(unit)])
+     if triple == 'win64':
+         # The x86_64 Windows build's YR units (yr/yr.cmake, lane Y13): yr_win_first.h before the
+         # dialect header, the rewritten Win32 headers ahead of the toolchain's (-isystem).
+@@ -569,6 +574,10 @@ def yr_args(build, unit, triple, cache):
+             ['-include', str(PRELUDE), '-include', str(YR_SDK / 'yr_prelude.h'), '-idirafter', str(gen / 'mingw'), str(unit)])
+ 
+ 
++# The libc++ flags of the Linux build (--libcxx: CMakeLists.txt RA2_LIBCXX_ROOT; empty: the system's).
++LINUX_LIBCXX = []
++LINUX_OVERLAY = []   # ['-I', <folder>]: tools/libcxx_overlay.py's, for a libc++ before 20 (--overlay)
++
+ VTABLE_NAMES = []
+ 
+ 
+@@ -726,8 +735,10 @@ def main():
+                          'member names (tools/original_save_compare.py, lane C17)')
+     ap.add_argument('-j', type=int, default=8)
+     ap.add_argument('--check', action='store_true', help='exit 1 when a problem is found (the test)')
+-    ap.add_argument('--target', choices=('arm64', 'windows'), default='arm64',
++    ap.add_argument('--target', choices=('arm64', 'windows', 'linux'), default='arm64',
+                     help='the native layouts: the arm64 game (default) or the x86_64 Windows one (LLP64)')
++    ap.add_argument('--overlay', default='', help='--target linux: the folder tools/libcxx_overlay.py made (empty: none)')
++    ap.add_argument('--libcxx', default='', help='--target linux: RA2_LIBCXX_ROOT (empty: the system\'s libc++)')
+     ap.add_argument('--cxx', help='the native compiler (--target windows: the build\'s x86_64-w64-mingw32-clang++)')
+     ap.add_argument('--game', choices=('ra2', 'yr'), default='ra2',
+                     help='the game: Red Alert 2 (default) or Yuri\'s Revenge (the YR units of a -DRA2_NATIVE_YR=ON build)')
+@@ -736,6 +747,10 @@ def main():
+     GAME = args.game
+     if GAME == 'yr' and args.types == TYPES:
+         args.types = YR_TYPES
++    if args.target == 'linux':
++        NATIVE = 'linux'
++        LINUX_OVERLAY[:] = ['-I', args.overlay] if args.overlay else []
++        LINUX_LIBCXX[:] = ['-nostdinc++', '-isystem', args.libcxx + '/include/c++/v1'] if args.libcxx else ['-stdlib=libc++']
+     if args.target == 'windows':
+         NATIVE = 'win64'
+         if not args.cxx:
+@@ -823,7 +838,7 @@ def main():
+                      'vtable pointers without an original vtable': sorted(MISSING_VTABLES)}
+     lines = ['// generated by tools/original_layouts.py from data/original_save_types.txt: do not edit.',
+              '// i686 (VC6) to %s field maps of the types read from the original game\'s saves (lane C6).'
+-             % ('arm64' if NATIVE == 'arm64' else 'x86_64 Windows'),
++             % {'arm64': 'arm64', 'linux': 'x86_64 Linux'}.get(NATIVE, 'x86_64 Windows'),
+              '#include "%s"' % (ROOT / 'port/include/ra2port/original_layouts.hpp'), '',
+              'extern "C" const OriginalLayoutOp ra2port_original_ops[] = {']
+     first = 0
+diff --git a/yr/tools/defer_initializers.py b/yr/tools/defer_initializers.py
+index c1da833..d9a6f92 100644
+--- a/yr/tools/defer_initializers.py
++++ b/yr/tools/defer_initializers.py
+@@ -17,6 +17,7 @@ already renamed are left as they are.
+ """
+ import argparse
+ import struct
++import subprocess
+ from pathlib import Path
+ 
+ MH_MAGIC_64 = 0xFEEDFACF
+@@ -46,8 +47,41 @@ def defer_coff(path, data, coff_section=COFF_SECTION):
+     return changed
+ 
+ 
+-def defer(path, section=b'__yr_init_func', coff_section=COFF_SECTION):
++ELF_MAGIC = b'\x7fELF'
++SHT_INIT_ARRAY = 14
++
++
++def has_elf_init_array(data):
++    """Whether this ELF64 object has an .init_array section (its static initialiser pointers)."""
++    shoff = struct.unpack_from('<Q', data, 0x28)[0]
++    shentsize, shnum, shstrndx = struct.unpack_from('<HHH', data, 0x3A)
++    for i in range(shnum):
++        if struct.unpack_from('<I', data, shoff + i * shentsize + 4)[0] == SHT_INIT_ARRAY:
++            return True
++    return False
++
++
++def defer_elf(path, section, objcopy):
++    """The x86_64 Linux build: each ELF object's .init_array becomes a section of its own, named like a C identifier so
++    the linker defines __start_<name> and __stop_<name> around the pointers (in link order, the units' order, with their
++    relocations); the loader no longer runs them, and glue/rb_host_glue.cpp does once the data is loaded."""
++    subprocess.run([objcopy, '--rename-section', '.init_array=' + section.decode()] + [str(path)], check=True)
++    # An ordinary data section (SHT_PROGBITS) like the glue's own entries in that section, not an init array.
++    data = bytearray(path.read_bytes())
++    shoff = struct.unpack_from('<Q', data, 0x28)[0]
++    shentsize, shnum, _ = struct.unpack_from('<HHH', data, 0x3A)
++    for i in range(shnum):
++        at = shoff + i * shentsize + 4
++        if struct.unpack_from('<I', data, at)[0] == SHT_INIT_ARRAY:
++            struct.pack_into('<I', data, at, 1)
++    path.write_bytes(bytes(data))
++    return 1
++
++
++def defer(path, section=b'__yr_init_func', coff_section=COFF_SECTION, objcopy='objcopy'):
+     data = bytearray(path.read_bytes())
++    if data[:4] == ELF_MAGIC:
++        return defer_elf(path, section, objcopy) if has_elf_init_array(data) else 0
+     if len(data) >= 20 and struct.unpack_from('<H', data, 0)[0] == IMAGE_FILE_MACHINE_AMD64:
+         return defer_coff(path, data, coff_section)
+     if struct.unpack_from('<I', data, 0)[0] != MH_MAGIC_64:
+@@ -80,12 +114,13 @@ def main():
+     ap.add_argument('--section', default='__yr_init_func', help='the section the pointers move to')
+     ap.add_argument('--coff-section', default=COFF_SECTION.decode(), help='COFF: the section .ctors becomes (8 bytes at most)')
+     ap.add_argument('--only', default='/gen-yr/units/', help='objects whose path contains this')
++    ap.add_argument('--objcopy', default='objcopy', help='ELF: the objcopy that renames the section')
+     a = ap.parse_args()
+     if a.object:
+         paths = [a.object]
+     else:
+         paths = [Path(l.strip()) for l in a.inputs.read_text().splitlines() if l.strip() and a.only in l]
+-    n = sum(defer(p, a.section.encode(), a.coff_section.encode()) for p in paths)
++    n = sum(defer(p, a.section.encode(), a.coff_section.encode(), a.objcopy) for p in paths)
+     print('defer_initializers: %d initialiser sections deferred in %d objects' % (n, len(paths)))
+ 
+ 
+diff --git a/yr/tools/yr_aliases.py b/yr/tools/yr_aliases.py
+index c45303a..16d04af 100644
+--- a/yr/tools/yr_aliases.py
++++ b/yr/tools/yr_aliases.py
+@@ -61,8 +61,7 @@ def msvc_name(sym):
+ 
+ 
+ def demangle(names):
+-    out = subprocess.run([host_tools.tool('c++filt')], input='\n'.join(names), capture_output=True, text=True).stdout.split('\n')
+-    return dict(zip(names, out))
++    return dict(zip(names, host_tools.demangle_lines(names)))
+ 
+ 
+ NM = 'nm'
+@@ -76,9 +75,9 @@ def nm(paths):
+         for line in text.splitlines():
+             parts = line.split()
+             if len(parts) == 2 and parts[0] == 'U':
+-                undefined.add(PREFIX + parts[1])
++                undefined.add(PREFIX + parts[1].split('@')[0])
+             elif len(parts) == 3:
+-                defined.add(PREFIX + parts[2])
++                defined.add(PREFIX + parts[2].split('@')[0])
+     return defined, undefined - defined
+ 
+ 
+@@ -101,12 +100,12 @@ def main():
+     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+     ap.add_argument('--inputs', type=Path, required=True)
+     ap.add_argument('--out', type=Path, required=True)
+-    ap.add_argument('--target', choices=('apple', 'windows'), default='apple')
++    ap.add_argument('--target', choices=('apple', 'windows', 'linux'), default='apple')
+     ap.add_argument('--nm', default='nm', help="nm for the objects (Windows: the toolchain's llvm-nm)")
+     a = ap.parse_args()
+     global NM, PREFIX
+     NM = a.nm
+-    if a.target == 'windows':
++    if a.target in ('windows', 'linux'):
+         PREFIX = '_'
+     paths = [l.strip() for l in a.inputs.read_text().splitlines() if l.strip()]
+     defined, undefined = nm(paths)
+diff --git a/yr/tools/yr_data.py b/yr/tools/yr_data.py
+index fc5a4eb..4f9b49c 100644
+--- a/yr/tools/yr_data.py
++++ b/yr/tools/yr_data.py
+@@ -171,17 +171,20 @@ def main():
+     ap.add_argument('--system-libs', nargs='*', default=[])
+     ap.add_argument('--frameworks', nargs='*', default=[])
+     ap.add_argument('--sdk', default='', help="the SDK whose system libraries count (the iOS build's; lane Y7)")
+-    ap.add_argument('--target', choices=('apple', 'windows'), default='apple', help='object format (lane Y13: x86_64 Windows)')
++    ap.add_argument('--target', choices=('apple', 'windows', 'linux'), default='apple', help='object format (lane Y13: x86_64 Windows; linux: ELF)')
+     ap.add_argument('--nm', default='nm', help="nm for the objects (Windows: the toolchain's llvm-nm)")
+     ap.add_argument('--sysroot', default='', help='Windows: the mingw-w64 sysroot')
+     a = ap.parse_args()
+-    if a.target == 'windows':
++    if a.target in ('windows', 'linux'):
+         link_closure.NM, link_closure.PREFIX = a.nm, '_'
++    link_closure.WINDOWS = a.target == 'windows'
+ 
+     paths = [l.strip() for l in a.inputs.read_text().splitlines() if l.strip()] + [str(p) for p in a.host]
+     paths = [p for p in paths if not p.endswith(a.out.with_suffix('.cpp.o').name)]
+     if a.target == 'windows':
+         system = link_closure.windows_system_exports(a.sysroot, a.system_libs)
++    elif a.target == 'linux':
++        system = link_closure.linux_system_exports(a.system_libs)
+     else:
+         system = link_closure.system_exports(a.sdk, frameworks=a.frameworks, libs=a.system_libs)
+     link_closure.DATA_FROM = RDATA[0]
+@@ -328,7 +331,7 @@ def main():
+             '    {0x%08X, %d, %s, %d},' % p for p in sorted(places)] + ['    {0, 0, 0, 0}};', '}', '']
+     a.out.parent.mkdir(parents=True, exist_ok=True)
+     body = '\n'.join(text)
+-    if a.target == 'windows':
++    if a.target in ('windows', 'linux'):
+         import coff_asm_labels   # the COFF spellings of the labels (no leading underscore)
+         body = coff_asm_labels.coff_text(body)
+     a.out.write_text(body)
+diff --git a/yr/tools/yr_sdk.py b/yr/tools/yr_sdk.py
+index ecae7c8..d0b58f2 100644
+--- a/yr/tools/yr_sdk.py
++++ b/yr/tools/yr_sdk.py
+@@ -104,7 +104,7 @@ POST = {
+     'rpcndr.h': [('#define MIDL_INTERFACE(x) struct\n', '#define MIDL_INTERFACE(x) struct __declspec(uuid(x)) __declspec(novtable)\n')],
+     'winnt.h': [('#ifndef DECLSPEC_UUID\n#define DECLSPEC_UUID(x)\n', '#ifndef DECLSPEC_UUID\n#define DECLSPEC_UUID(x) __declspec(uuid(x))\n')],
+     'corecrt.h': [('#ifndef __CYGWIN__ /* Cygwin defines mbstate_t themselves */',
+-                   '#if !defined(__CYGWIN__) && !defined(__APPLE__) /* the host defines mbstate_t */')],
++                   '#if !defined(__CYGWIN__) && !defined(__APPLE__) && !defined(__linux__) /* the host defines mbstate_t */')],
+     'comip.h': [('bool operator!=(int null) { return !(operator==(null)); }',
+                  'bool operator!=(int null) { return !(operator==(null)); }\n'
+                  '  bool operator==(__typeof__(0L) null) { return operator==((int)null); }\n'
+@@ -123,10 +123,31 @@ HOST_LIST_HEAD = ('# The llvm-mingw 20261020 headers the x86_64 Windows build le
+                   '# for a Windows host, which has no macOS SDK. Written by yr/tools/yr_sdk.py --write-host-list;\n'
+                   '# tests/host_paths.py checks it against the Mac SDK. File names only, one per line.\n')
+ 
++# The x86_64 Linux build (--arm64-headers): the Win32 headers choose their processor branch by __x86_64 and __aarch64__.
++# The Mac build is arm64 and takes the generic (ARM64) branch, which declares the types and no x86 intrinsics. Linux
++# x86_64 would take the AMD64 branch (intrinsics that clash with clang's, <x86intrin.h> with _WIN32 meaning Windows), so
++# the headers are rewritten to see an ARM64 processor: the x86 macros are renamed out of the way and the ARM64 ones are
++# the ones clang defines on x86_64. The code of the units is the same; only declarations differ.
++ARM64_VIEW = False
++# What the ARM64 branch (or the AMD64 one's shared 64-bit part) declares that clang on x86_64 Linux has built in with other
++# types: __int64 is long long in the headers, int64_t is long here (on the Mac both are long long). The units use none
++# of them; the names move out of the way (every header, so declarations and macros agree).
++CLASH = re.compile(r'\b(_InterlockedAnd64|_InterlockedDecrement64|_InterlockedExchange64|_InterlockedExchangeAdd64|'
++                   r'_InterlockedIncrement64|_InterlockedOr64|_InterlockedXor64|_bittest64|_bittestandcomplement64|'
++                   r'_bittestandreset64|_bittestandset64|_interlockedbittestandreset64|_interlockedbittestandset64|'
++                   r'_rotl64|_rotr64)\b')
++X86_MACROS = re.compile(r'\b__x86_64(__)?\b')
++ARM_MACROS = re.compile(r'\b__aarch64(__)?\b')
++
+ KEEP_ALL_LONG = False   # the Windows build (--host-headers): LLP64's long is VC6's (yr_prelude.h)
+ 
+ 
+ def rewrite(text, name=''):
++    if ARM64_VIEW:
++        text = ARM_MACROS.sub('__x86_64__', X86_MACROS.sub('__ra2_not_x86_64\\1', text))
++        text = CLASH.sub(r'ra2_\1', text)
++        # The ARM64 TEB pointer is the x18 register: nothing reads it (the port has no TEB), so it is plain storage.
++        text = text.replace('register struct _TEB *__mingw_current_teb __asm__("x18");', 'extern struct _TEB *__mingw_current_teb;')
+     for rx, rep in TOKENS:
+         text = rx.sub(rep, text)
+     text = PREPEND.get(name, '') + text
+@@ -157,6 +178,8 @@ def main():
+                          "headers are left out, so the YR units see the rewritten Win32 headers ahead of the "
+                          "toolchain's and the toolchain's own C library headers, as the Mac build does; or a list "
+                          "of those headers (yr/data/host_c_headers.txt), on a host without the macOS SDK")
++    ap.add_argument('--arm64-headers', action='store_true',
++                    help="the x86_64 Linux build: rewrite the headers' processor tests to the ARM64 branch the Mac build takes")
+     ap.add_argument('--write-host-list', default='',
+                     help='write the list of the toolchain headers --host-headers (a folder) has, and stop')
+     a = ap.parse_args()
+@@ -174,7 +197,8 @@ def main():
+         left_out = lambda rel: rel.as_posix() in listed   # noqa: E731
+     else:
+         left_out = lambda rel: (host / rel).exists()   # noqa: E731
+-    global KEEP_ALL_LONG
++    global KEEP_ALL_LONG, ARM64_VIEW
++    ARM64_VIEW = a.arm64_headers
+     KEEP_ALL_LONG = host is not None   # long stays long (32 bits on Win64, as VC6's)
+     n = 0
+     for f in src.rglob('*'):
+diff --git a/yr/tools/yr_units.py b/yr/tools/yr_units.py
+index 0f8dd59..7c7a0d9 100644
+--- a/yr/tools/yr_units.py
++++ b/yr/tools/yr_units.py
+@@ -129,7 +129,7 @@ def member_alias_text(rows):
+             re.sub(r'base:[^.]*\.', '', r['member']), r['address'][2:]) for r in rows)
+     return ('\n// NATIVE (lane Y15): gamemd.exe globals that are members of this unit\'s objects\n'
+             '// (yr/data/member_aliases.tsv, yr_member_aliases.py): one storage, as in gamemd.exe.\n'
+-            '#if defined(__x86_64__)\n' + lines('offset_win64') + '#else\n' + lines('offset_arm64') + '#endif\n')
++            '#if defined(__x86_64__) && !defined(__linux__)   // the Windows build (LLP64); Linux x86_64 is LP64 like the Mac\n' + lines('offset_win64') + '#else\n' + lines('offset_arm64') + '#endif\n')
+ 
+ 
+ def emit(target, text):
+diff --git a/yr/yr.cmake b/yr/yr.cmake
+index 9f0a328..6759c59 100644
+--- a/yr/yr.cmake
++++ b/yr/yr.cmake
+@@ -36,6 +36,8 @@ if(WIN32 AND CMAKE_HOST_APPLE)
+ elseif(WIN32)
+   # A Windows host (lane P42): no macOS SDK, so the tracked list of the headers it would have left out.
+   set(ra2_yr_sdk_args --host-headers "${CMAKE_CURRENT_SOURCE_DIR}/yr/data/host_c_headers.txt")
++elseif(RA2_LINUX)
++  set(ra2_yr_sdk_args --arm64-headers)   # the Mac's processor branch of the Win32 headers (yr_sdk.py)
+ endif()
+ execute_process(
+   COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/yr/tools/yr_sdk.py"
+@@ -62,6 +64,17 @@ execute_process(
+ if(ra2_yr_rc)
+   message(FATAL_ERROR "yr_units.py failed")
+ endif()
++if(RA2_LINUX)
++  # The sources spell some includes in another case than the files (a Windows tree): forwarding headers (tools/case_includes.py).
++  execute_process(
++    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/case_includes.py" --hdr "${RA2_NATIVE_YR_GEN}/hdr"
++            --mingw "${RA2_NATIVE_YR_GEN}/mingw" --also "${CMAKE_CURRENT_SOURCE_DIR}/yr/sdk"
++            "${RA2_NATIVE_YR_GEN}/hdr" "${RA2_NATIVE_YR_GEN}/units" "${CMAKE_CURRENT_SOURCE_DIR}/yr/glue" "${CMAKE_CURRENT_SOURCE_DIR}/yr/sdk"
++    RESULT_VARIABLE ra2_yr_rc)
++  if(ra2_yr_rc)
++    message(FATAL_ERROR "case_includes.py failed")
++  endif()
++endif()
+ file(GLOB ra2_yr_appends "${CMAKE_CURRENT_SOURCE_DIR}/yr/glue/*.inc")   # fixups.json "append" files
+ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ra2_yr_appends}
+   "${CMAKE_CURRENT_SOURCE_DIR}/yr/fixups.json" "${CMAKE_CURRENT_SOURCE_DIR}/yr/tools/yr_units.py"
+@@ -71,8 +84,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ra2_yr_appends}
+ include("${RA2_NATIVE_YR_GEN}/units.cmake")
+ file(GLOB ra2_yr_glue CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/yr/glue/*.cpp")
+ set(ra2_yr_headers "SHELL:-idirafter ${RA2_NATIVE_YR_GEN}/mingw")
+-if(WIN32)
+-  # COFF spellings of the Mach-O assembler labels in the units and the glue (cmake/windows.cmake).
++if(WIN32 OR RA2_LINUX)
++  # COFF and ELF spellings of the Mach-O assembler labels in the units and the glue (cmake/windows.cmake, cmake/linux.cmake).
+   execute_process(
+     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/yr/tools/yr_coff.py"
+             --gen "${RA2_NATIVE_YR_GEN}" --out "${RA2_NATIVE_YR_GEN}/coff_units.cmake"
+@@ -83,7 +96,9 @@ if(WIN32)
+   include("${RA2_NATIVE_YR_GEN}/coff_units.cmake")
+   ra2_windows_coff_sources(ra2_yr_glue ${ra2_yr_glue})
+   set(ra2_yr_glue_dir "${CMAKE_CURRENT_SOURCE_DIR}/yr/glue")   # the copies' "" includes
+-  set(ra2_yr_headers "SHELL:-isystem ${RA2_NATIVE_YR_GEN}/mingw")
++  if(WIN32)
++    set(ra2_yr_headers "SHELL:-isystem ${RA2_NATIVE_YR_GEN}/mingw")
++  endif()
+ endif()
+ 
+ # The YR units: the RA2 tree's VC6 dialect options (ra2_dialect), the YR prelude, the generated
+@@ -97,7 +112,7 @@ target_compile_options(yr_units_objs PRIVATE ${ra2_yr_dialect_options}
+   # copy per unit): zero-filled storage cannot carry the weak definitions weaken_duplicates.py
+   # gives the repeats, so it goes in __DATA, where ld64 keeps the first.
+   -fno-zero-initialized-in-bss)
+-target_compile_definitions(yr_units_objs PRIVATE WIN32 _WIN32 __GNUC__=4 __GNUC_MINOR__=2 RA2_NATIVE_YR=1)
++target_compile_definitions(yr_units_objs PRIVATE WIN32 _WIN32 __GNUC__=4 __GNUC_MINOR__=${RA2_GNUC_MINOR} RA2_NATIVE_YR=1)
+ if(WIN32)
+   target_compile_options(yr_units_objs BEFORE PRIVATE "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/yr/sdk/yr_win_first.h")
+ endif()
+@@ -119,6 +134,9 @@ target_compile_definitions(yr_host_objs PRIVATE RA2_NATIVE_GAME=1 RA2_NATIVE_YR=
+ if(WIN32)
+   set(ra2_yr_obj_args --target windows "--nm=${CMAKE_NM}")
+   set(ra2_yr_sys_args --target windows "--nm=${CMAKE_NM}" "--sysroot=${RA2_LLVM_MINGW}/x86_64-w64-mingw32")
++elseif(RA2_LINUX)
++  set(ra2_yr_obj_args --target linux "--nm=${CMAKE_NM}")
++  set(ra2_yr_sys_args --target linux "--nm=${CMAKE_NM}")
+ else()
+   set(ra2_yr_obj_args "")
+   set(ra2_yr_sys_args "--sdk=${CMAKE_OSX_SYSROOT}" --frameworks ${ra2_closure_frameworks})
+@@ -234,8 +252,19 @@ if(WIN32)
+   include("${CMAKE_CURRENT_SOURCE_DIR}/yr/combined.cmake")   # lane Y16: RA2.exe (target RA2YRNative) and the engine DLLs
+   return()   # the other ctests below run the Mac build
+ endif()
+-target_link_options(yr-native PRIVATE "LINKER:-alias_list,${RA2_NATIVE_YR_GEN}/alias_list.txt")
+ set_property(TARGET yr-native APPEND PROPERTY LINK_DEPENDS "${RA2_NATIVE_YR_GEN}/alias_list.txt")
++if(RA2_LINUX)
++  # The x86_64 Linux build: the address aliases are a linker script of assignments (an input file of the link), repeated
++  # definitions keep the first (--allow-multiple-definition), the units' initialisers move to __yr_init_func.
++  ra2_linux_game_link(yr-native)
++  target_link_libraries(yr-native PRIVATE "${RA2_NATIVE_YR_GEN}/alias_list.txt")
++  add_custom_command(TARGET yr-native PRE_LINK
++    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/yr/tools/defer_initializers.py"
++            --inputs "${RA2_NATIVE_YR_GEN}/link_inputs.txt" --only /yr_units_objs.dir/
++            --section __yr_init_func --objcopy "${CMAKE_OBJCOPY}"
++    VERBATIM)
++else()
++target_link_options(yr-native PRIVATE "LINKER:-alias_list,${RA2_NATIVE_YR_GEN}/alias_list.txt")
+ # Repeated definitions across units (explicit template instantiations in several units, as VC6's
+ # COMDATs) get select-any semantics, as in the RA2 game (tools/weaken_duplicates.py).
+ # The units' static initialisers run after the original data is in place (defer_initializers.py).
+@@ -245,6 +274,7 @@ add_custom_command(TARGET yr-native PRE_LINK
+   COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/yr/tools/defer_initializers.py"
+           --inputs "${RA2_NATIVE_YR_GEN}/link_inputs.txt"
+   VERBATIM)
++endif()
+ 
+ # The iOS app (lane Y7; README "yr-native on iOS"): YR.app, its own bundle id and home-screen name,
+ # the same bundle shape as RA2.app (CMakeLists.txt's ra2_ios_app). The ctests below run the
+@@ -304,7 +334,8 @@ set_tests_properties(yr-native-skirmish-long PROPERTIES SKIP_RETURN_CODE 77 TIME
+ # layout of gamemd.exe's size whose members all pair with the arm64 layout, and every vtable owner's name
+ # could be mangled (tools/original_layouts.py --game yr --check).
+ add_test(NAME yr-native-original-layouts COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/original_layouts.py"
+-         --game yr --build "${CMAKE_CURRENT_BINARY_DIR}" --out "${CMAKE_CURRENT_BINARY_DIR}/yr_original_layouts_check.cpp" --check)
++         --game yr --build "${CMAKE_CURRENT_BINARY_DIR}" --out "${CMAKE_CURRENT_BINARY_DIR}/yr_original_layouts_check.cpp"
++         ${ra2_original_layouts_target} --check)
+ # ctest yr-native-member-aliases (lane Y15): yr/data/member_aliases.tsv (gamemd.exe globals inside a defined
+ # object, bound to its members) is what this build's layouts and undefined globals give.
+ add_test(NAME yr-native-member-aliases COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/yr/tools/yr_member_aliases.py"

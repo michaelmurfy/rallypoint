@@ -1,0 +1,455 @@
+diff --git a/platform/linux/host_linux.cpp b/platform/linux/host_linux.cpp
+new file mode 100644
+index 0000000..6d49e20
+--- /dev/null
++++ b/platform/linux/host_linux.cpp
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Linux implementations of the host's operating-system services (platform/sdl/host_os.hpp; host_apple.mm is the
++// macOS/iOS file). No SDL here. Settings live in $XDG_DATA_HOME/RA2Native (default ~/.local/share), the log in
++// $XDG_STATE_HOME/RA2Native/Logs (default ~/.local/state), as the Mac keeps them in Application Support and Logs.
++#include "../sdl/host_os.hpp"
++
++#include <errno.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ucontext.h>
++#include <unistd.h>
++
++namespace {
++
++std::string xdg(const char *variable, const char *fallback_under_home)
++{
++    const char *v = getenv(variable);
++    if (v && *v == '/') return v;
++    const char *home = getenv("HOME");
++    return std::string(home && *home ? home : ".") + "/" + fallback_under_home;
++}
++
++}  // namespace
++
++namespace hostos {
++
++std::string executable_path()
++{
++    char path[4096];
++    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
++    return n > 0 ? std::string(path, (size_t)n) : std::string();
++}
++
++bool launched_as_app() { return false; }
++
++std::string settings_dir() { return xdg("XDG_DATA_HOME", ".local/share") + "/RA2Native"; }
++std::string game_write_dir() { return settings_dir() + "/Game"; }
++std::string log_dir() { return xdg("XDG_STATE_HOME", ".local/state") + "/RA2Native/Logs"; }
++
++// A fresh process shows the crash dialog: this executable with --crash-report (async-signal-safe: fork and exec only).
++bool start_crash_report(const char *self, const char *log)
++{
++    pid_t child = fork();
++    if (child == 0) {
++        execl(self, self, "--crash-report", log && *log ? log : "-", (char *)nullptr);
++        _exit(1);
++    }
++    return child > 0;
++}
++bool crash_report_at_next_start() { return false; }
++bool relaunch(const char *self, const std::vector<std::string> &args)
++{
++    std::vector<char *> argv;
++    argv.push_back(const_cast<char *>(self));
++    for (const std::string &a : args) argv.push_back(const_cast<char *>(a.c_str()));
++    argv.push_back(nullptr);
++    char after[32];
++    snprintf(after, sizeof after, "--after-pid=%ld", (long)getpid());
++    argv.insert(argv.begin() + 1, after);
++    pid_t child = fork();
++    if (child == 0) {
++        setsid();
++        execv(self, argv.data());
++        _exit(1);
++    }
++    return child > 0;
++}
++bool relaunch_supported() { return true; }
++void wait_for_process(long pid)
++{
++    for (int i = 0; i < 200 && pid > 0 && (kill((pid_t)pid, 0) == 0 || errno == EPERM); ++i) usleep(50000);
++}
++
++void reveal_file(const char *path)
++{
++    pid_t child = fork();
++    if (child == 0) {
++        std::string dir = path;
++        size_t slash = dir.rfind('/');
++        if (slash != std::string::npos) dir.resize(slash ? slash : 1);
++        execlp("xdg-open", "xdg-open", dir.c_str(), (char *)nullptr);
++        _exit(1);
++    }
++}
++
++bool fault_pc(void *context, uintptr_t *pc)
++{
++#if defined(__x86_64__)
++    if (!context) return false;
++    *pc = (uintptr_t)((const ucontext_t *)context)->uc_mcontext.gregs[REG_RIP];
++    return true;
++#else
++    (void)context; (void)pc;
++    return false;
++#endif
++}
++
++bool post_system_click(void *, double, double) { return false; }
++bool post_system_keys(void *, const char *) { return false; }
++
++bool imports_game_files() { return false; }
++bool pick_import_folder(void *, void (*)(void *, const char *), void *) { return false; }
++bool usable_rect(void *, Rect *) { return false; }
++void watch_audio_interruptions(void (*)(bool)) {}
++bool toolbar_create(void *, ToolbarItem const *, int, void (*)(int)) { return false; }
++void toolbar_set(int, bool, const char *) {}
++void toolbar_place(Rect) {}
++bool toolbar_hit(double, double) { return false; }
++void toolbar_show(bool) {}
++void skip_button_create(void *, void (*)()) {}
++void skip_button_show(bool) {}
++void keys_button_create(void *, void (*)()) {}
++void keys_button_show(bool) {}
++void keys_button_set(bool) {}
++void keys_button_place(Rect) {}
++bool app_active() { return false; }
++bool background_task_begin(const char *) { return false; }
++void background_task_end() {}
++bool background_task_expired() { return false; }
++double background_time_remaining() { return -1; }
++std::string device_report() { return ""; }
++void exclude_from_backup(const char *) {}
++
++}  // namespace hostos
+diff --git a/platform/linux/os_linux.cpp b/platform/linux/os_linux.cpp
+new file mode 100644
+index 0000000..1930b42
+--- /dev/null
++++ b/platform/linux/os_linux.cpp
+@@ -0,0 +1,89 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Linux implementations of the port's operating-system services (port/src/os.hpp; os_apple.cpp is the macOS file).
++#if defined(__linux__)
++#include "../../port/src/os.hpp"
++#include <sys/statfs.h>
++#include <sys/syscall.h>
++#include <sys/ucontext.h>
++#include <unistd.h>
++#include <stdio.h>
++#include <string.h>
++
++namespace ra2port {
++namespace os {
++
++uint64_t monotonic_ns()
++{
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
++}
++
++uint64_t thread_id() { return (uint64_t)syscall(SYS_gettid); }
++
++// Linux has no way to ask another thread's kernel id from its pthread_t; the handle is unique in the process.
++uint64_t thread_id(pthread_t thread) { return (uint64_t)thread; }
++
++FileTimes file_times(const struct stat &st) { return FileTimes{st.st_atim, st.st_mtim, st.st_ctim}; }
++
++// The mount point and type come from /proc/self/mountinfo's longest matching mount; the file-system id from statfs.
++bool volume(const char *path, Volume *out)
++{
++    struct statfs st;
++    if (statfs(path, &st) != 0) return false;
++    out->serial = (uint32_t)st.f_fsid.__val[0] ^ (uint32_t)st.f_fsid.__val[1];
++    out->free_bytes = (uint64_t)st.f_bavail * st.f_bsize;
++    out->total_bytes = (uint64_t)st.f_blocks * st.f_bsize;
++    out->mount_point = "/";
++    out->type = "ext4";
++    char real[4096];
++    if (!realpath(path, real)) snprintf(real, sizeof real, "%s", path);
++    FILE *f = fopen("/proc/self/mountinfo", "r");
++    size_t best = 0;
++    if (f) {
++        char line[4096];
++        while (fgets(line, sizeof line, f)) {
++            char mount[2048], type[128];
++            // id parent major:minor root mount options [optional...] - type source super
++            char *dash = strstr(line, " - ");
++            if (!dash || sscanf(dash + 3, "%127s", type) != 1) continue;
++            int id, parent;
++            char dev[64], root[2048];
++            if (sscanf(line, "%d %d %63s %2047s %2047s", &id, &parent, dev, root, mount) != 5) continue;
++            size_t n = strlen(mount);
++            bool inside = strncmp(real, mount, n) == 0 && (real[n] == '/' || real[n] == 0 || n == 1);
++            if (inside && n >= best) {
++                best = n;
++                out->mount_point = mount;
++                out->type = type;
++            }
++        }
++        fclose(f);
++    }
++    return true;
++}
++
++uint64_t physical_memory()
++{
++    long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGE_SIZE);
++    return pages > 0 && size > 0 ? (uint64_t)pages * (uint64_t)size : 0;
++}
++
++bool fault_registers(void *context, uintptr_t *pc, uintptr_t *lr, uintptr_t *fp)
++{
++#if defined(__x86_64__)
++    if (!context) return false;
++    const ucontext_t *uc = (const ucontext_t *)context;
++    *pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
++    *lr = 0;   // x86 has no link register
++    *fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
++    return true;
++#else
++    (void)context; (void)pc; (void)lr; (void)fp;
++    return false;
++#endif
++}
++
++}  // namespace os
++}  // namespace ra2port
++#endif
+diff --git a/platform/sdl/mod_import.cpp b/platform/sdl/mod_import.cpp
+index f29811b..4294753 100644
+--- a/platform/sdl/mod_import.cpp
++++ b/platform/sdl/mod_import.cpp
+@@ -15,10 +15,11 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <strings.h>
++#include <unistd.h>
+ #include <sys/stat.h>
+ #include <string>
+ #include <vector>
+-#ifdef __APPLE__
++#if defined(__APPLE__) || defined(__linux__)
+ #include <zlib.h>
+ #endif
+ 
+@@ -63,7 +64,7 @@ bool safe_name(const std::string &name)
+     return true;
+ }
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) || defined(__linux__)
+ // Unpacks a .zip (stored and deflated entries; no ZIP64, no encryption) into folder. When every entry
+ // sits in one top folder, that folder's contents go to folder (a zipped mod folder). False on an
+ // archive it cannot read; nothing half written is left as the mod (the caller unpacks into a temporary
+@@ -176,7 +177,7 @@ namespace mods {
+ int import_zips(const std::string &mods_dir)
+ {
+     int imported = 0;
+-#ifdef __APPLE__
++#if defined(__APPLE__) || defined(__linux__)
+     DIR *d = opendir(mods_dir.c_str());
+     if (!d) return 0;
+     std::vector<std::string> zips;
+diff --git a/port/include/ra2port/prelude.hpp b/port/include/ra2port/prelude.hpp
+index d567bd2..97ca529 100644
+--- a/port/include/ra2port/prelude.hpp
++++ b/port/include/ra2port/prelude.hpp
+@@ -17,8 +17,8 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+-#if !defined(__aarch64__) && !defined(RA2PORT_ALLOW_HOST)
+-#error "the native tree targets arm64; define RA2PORT_ALLOW_HOST for host experiments"
++#if !defined(__aarch64__) && !(defined(__linux__) && defined(__x86_64__)) && !defined(RA2PORT_ALLOW_HOST)
++#error "the native tree targets arm64 and x86_64 Linux; define RA2PORT_ALLOW_HOST for host experiments"
+ #endif
+ 
+ #define __cdecl
+diff --git a/port/src/storage.cpp b/port/src/storage.cpp
+index 9da9e3e..365c984 100644
+--- a/port/src/storage.cpp
++++ b/port/src/storage.cpp
+@@ -60,7 +60,46 @@ const GUID IID_IPropertySetStorage = {0x0000013A, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0,
+ const GUID IID_IPropertyStorage = {0x00000138, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+ const GUID IID_IPersistStream = {0x00000109, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+ 
+-typedef std::basic_string<WCHAR> wstr;
++// libc++ from 19 on has no generic std::char_traits<T>, and WCHAR is unsigned short off Windows: the traits of a 16-bit string.
++struct WTraits {
++    typedef WCHAR char_type;
++    typedef int int_type;
++    typedef std::streamoff off_type;
++    typedef std::streampos pos_type;
++    typedef std::mbstate_t state_type;
++    static void assign(char_type &a, const char_type &b) noexcept { a = b; }
++    static bool eq(char_type a, char_type b) noexcept { return a == b; }
++    static bool lt(char_type a, char_type b) noexcept { return a < b; }
++    static int compare(const char_type *a, const char_type *b, size_t n)
++    {
++        for (; n; --n, ++a, ++b) if (*a != *b) return *a < *b ? -1 : 1;
++        return 0;
++    }
++    static size_t length(const char_type *s)
++    {
++        size_t n = 0;
++        while (s[n]) ++n;
++        return n;
++    }
++    static const char_type *find(const char_type *s, size_t n, const char_type &c)
++    {
++        for (; n; --n, ++s) if (*s == c) return s;
++        return nullptr;
++    }
++    static char_type *move(char_type *d, const char_type *s, size_t n) { return (char_type *)memmove(d, s, n * sizeof(char_type)); }
++    static char_type *copy(char_type *d, const char_type *s, size_t n) { return (char_type *)memcpy(d, s, n * sizeof(char_type)); }
++    static char_type *assign(char_type *p, size_t n, char_type c)
++    {
++        for (size_t i = 0; i < n; ++i) p[i] = c;
++        return p;
++    }
++    static int_type not_eof(int_type c) noexcept { return c == eof() ? 0 : c; }
++    static char_type to_char_type(int_type c) noexcept { return (char_type)c; }
++    static int_type to_int_type(char_type c) noexcept { return (int_type)c; }
++    static bool eq_int_type(int_type a, int_type b) noexcept { return a == b; }
++    static int_type eof() noexcept { return -1; }
++};
++typedef std::basic_string<WCHAR, WTraits> wstr;
+ wstr to_w(const WCHAR *s) { return s ? wstr(s, wlen(s)) : wstr(); }
+ wstr ascii_w(const char *s)
+ {
+diff --git a/port/src/wsock32.cpp b/port/src/wsock32.cpp
+index f5efd7e..fe46d9e 100644
+--- a/port/src/wsock32.cpp
++++ b/port/src/wsock32.cpp
+@@ -62,7 +62,9 @@ void to_bsd(const void *win, struct sockaddr_in *bsd)
+ {
+     const WinSockAddrIn *w = (const WinSockAddrIn *)win;
+     memset(bsd, 0, sizeof *bsd);
+-    bsd->sin_len = sizeof *bsd;
++#if defined(__APPLE__) || defined(__FreeBSD__)
++    bsd->sin_len = sizeof *bsd;   // the BSDs' length byte; Linux has none
++#endif
+     bsd->sin_family = (sa_family_t)w->family;
+     bsd->sin_port = w->port;
+     bsd->sin_addr.s_addr = w->addr;
+diff --git a/ra2/glue/rb_host_glue.cpp b/ra2/glue/rb_host_glue.cpp
+index 6a0c0e1..5532f4a 100644
+--- a/ra2/glue/rb_host_glue.cpp
++++ b/ra2/glue/rb_host_glue.cpp
+@@ -32,6 +32,23 @@ void ra2_native_original_records()
+     }
+     fprintf(stderr, "ra2-native: %lu static initialisers run after the original data\n", count);
+ }
++#elif defined(__linux__)
++// The x86_64 Linux build: defer_initializers.py renamed the units' .init_array sections __rb_init_func; the linker
++// defines the section's bounds (the pointers are in link order, the units' order).
++typedef void (*RbInitialiser)(void);
++extern "C" RbInitialiser __start___rb_init_func[], __stop___rb_init_func[];
++
++void ra2_native_original_records()
++{
++    unsigned long count = 0;
++    for (RbInitialiser *p = __start___rb_init_func; p < __stop___rb_init_func; ++p) {
++        if (*p) {
++            (*p)();
++            ++count;
++        }
++    }
++    fprintf(stderr, "ra2-native: %lu static initialisers run after the original data\n", count);
++}
+ #else
+ #include <dlfcn.h>
+ #include <mach-o/getsect.h>
+diff --git a/yr/glue/yr_host_glue.cpp b/yr/glue/yr_host_glue.cpp
+index de0caaa..a1ee28d 100644
+--- a/yr/glue/yr_host_glue.cpp
++++ b/yr/glue/yr_host_glue.cpp
+@@ -3,7 +3,7 @@
+ // port/src/user32.cpp), for yr-native (lanes Y1, Y2). The YR globals' table is generated
+ // (yr/tools/yr_data.py); there are no RA2 self-tests here.
+ #include <stdint.h>
+-#ifndef __MINGW32__
++#if !defined(__MINGW32__) && !defined(__linux__)
+ #include <mach-o/getsect.h>
+ #include <dlfcn.h>
+ #endif
+@@ -48,6 +48,24 @@ void ra2_native_original_records()
+     }
+     fprintf(stderr, "yr-native: %lu static initialisers run after the original data\n", count);
+ }
++#elif defined(__linux__)
++// The x86_64 Linux build: defer_initializers.py renamed the units' .init_array sections __yr_init_func; the linker
++// defines the section's bounds, the pointers in link order.
++typedef void (*YrInitialiser)(void);
++extern "C" YrInitialiser __start___yr_init_func[], __stop___yr_init_func[];
++
++void ra2_native_original_records()
++{
++    yr_construct_globals();
++    unsigned long count = 0;
++    for (YrInitialiser *p = __start___yr_init_func; p < __stop___yr_init_func; ++p) {
++        if (*p) {
++            (*p)();
++            ++count;
++        }
++    }
++    fprintf(stderr, "yr-native: %lu static initialisers run after the original data\n", count);
++}
+ #else
+ void ra2_native_original_records()
+ {
+diff --git a/yr/glue/yr_lan.cpp b/yr/glue/yr_lan.cpp
+index b247dd6..b0ef5ae 100644
+--- a/yr/glue/yr_lan.cpp
++++ b/yr/glue/yr_lan.cpp
+@@ -43,6 +43,8 @@ void load_original_cheats()
+ typedef void (*Initialiser)(void);
+ #if defined(__MINGW32__)
+ __attribute__((section(".yrini$m"), used)) Initialiser load_original_cheats_entry = load_original_cheats;
++#elif defined(__linux__)
++__attribute__((section("__yr_init_func"), used)) Initialiser load_original_cheats_entry = load_original_cheats;
+ #else
+ // no_sanitize("address") (lane P35): an AddressSanitizer build pads an instrumented global with a redzone, which would
+ // put zero "pointers" into the section that ra2_native_original_records walks.
+diff --git a/yr/sdk/yr_prelude.h b/yr/sdk/yr_prelude.h
+index bb89cea..abedde5 100644
+--- a/yr/sdk/yr_prelude.h
++++ b/yr/sdk/yr_prelude.h
+@@ -29,11 +29,27 @@ typedef size_t rsize_t;
+ #define _TIME_T_DEFINED
+ #define _OFF_T_DEFINED
+ #define _OFF64_T_DEFINED
++#ifdef __linux__
++typedef long _off64_t;   // glibc: off64_t is its own (64-bit long); the typedef below would clash
++#else
+ typedef long long _off64_t;
++#endif
++#ifndef __linux__
+ typedef long long off64_t;
++#endif
+ #ifndef __MINGW32__
+ typedef int _off_t;   // (Windows: the toolchain's own, a 32-bit long)
+ #endif
++#ifdef __linux__
++// The x86_64 Linux build: what the Mac's SDK headers bring in without being asked and glibc's do not. wint_t and the isw*
++// functions (the Mac's <ctype.h> and <stdlib.h> have them); mingw's <malloc.h> is shadowed by glibc's, which has no
++// _malloca and _freea (comip.h's smart pointers use them).
++#include <wctype.h>
++#include <alloca.h>
++#define _alloca alloca
++#define _malloca(size) alloca(size)
++#define _freea(pointer) ((void)(pointer))
++#endif
+ #define _VA_LIST_DEFINED
+ // No inline C-runtime helpers from the mingw headers (stralign.h, ...): they call its own CRT.
+ #define __CRT__NO_INLINE 1

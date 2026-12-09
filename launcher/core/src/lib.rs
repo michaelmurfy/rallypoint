@@ -24,6 +24,7 @@ pub mod ra2flags;
 mod ra2flags_blowfish;
 pub mod ra2maps;
 pub mod ra2;
+pub mod ra2exe;
 pub mod ra2launch;
 pub mod ra2lobby;
 pub mod selfupdate;

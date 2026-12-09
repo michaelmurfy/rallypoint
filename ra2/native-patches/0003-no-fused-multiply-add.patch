@@ -1,0 +1,13 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -46,6 +46,9 @@
+   set(RA2_GNUC_MINOR 2)
+ endif()
+ 
++# Rallypoint: one simulation on every platform. arm64 clang fuses a*b+c into one rounding by default, x86-64 cannot,
++# so a Mac and a PC would drift apart in a network game.
++add_compile_options(-ffp-contract=off)
+ set(CMAKE_CXX_STANDARD 17)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)

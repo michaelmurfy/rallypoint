@@ -1,0 +1,17 @@
+diff --git a/yr/fixups.json b/yr/fixups.json
+index 0043369..d68e734 100644
+--- a/yr/fixups.json
++++ b/yr/fixups.json
+@@ -1918,6 +1918,12 @@
+    "old": "\twhile (Select_Game(fade)) {",
+    "new": "\t{\n\t\textern bool Yr_Launch_Extract(void);   // NATIVE (L3): --extract-maps writes the maps and ends\n\t\tif (Yr_Launch_Extract()) {\n\t\t\treturn;\n\t\t}\n\t}\n\twhile (Select_Game(fade)) {",
+    "why": "NATIVE (L3): --extract-maps runs once the game data and the scenario list are loaded, with no menu."
++  },
++  {
++   "file": "src/queue.cpp",
++   "old": "\t\t\t\t\t\tif (DAT_00B04474[index] != DoList[j].Data.FrameInfo.CRC) {\n\t\t\t\t\t\t\tif (DAT_00B04880) {",
++   "new": "\t\t\t\t\t\tif (DAT_00B04474[index] != DoList[j].Data.FrameInfo.CRC) {\n\t\t\t\t\t\t\tra2_fprintf(stderr, \"sync: out of sync at frame %d (mine %08x, theirs %08x)\\n\", DoList[j].Frame, DAT_00B04474[index], DoList[j].Data.FrameInfo.CRC);   // NATIVE (Rallypoint 0075, desyncs to stderr)\n\t\t\t\t\t\t\tif (DAT_00B04880) {",
++   "why": "NATIVE (Rallypoint 0075): the game's out-of-sync detection (Execute_DoList's per-frame CRC compare) is otherwise silent on stderr (Print_CRCs writes a file, the box is visual); log the frame and both checksums so a run proves a desync."
+   }
+  ]
+ }

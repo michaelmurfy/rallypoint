@@ -1,0 +1,40 @@
+diff --git a/yr/glue/launch_native.inc b/yr/glue/launch_native.inc
+--- a/yr/glue/launch_native.inc
++++ b/yr/glue/launch_native.inc
+@@ -204,9 +204,18 @@
+ 	if (waypoints < humans + ais) return(Launch_Fail("the map has too few start positions", map));
+ 
+ 	// The game mode: the number of its entry in MPModesMD.ini (1 Battle), which is the game's MPModeIndex.
++	MultiplayerGameMode * previous_mode = Session.MPGameMode;
++	MultiplayerGameMode * chosen_mode = MultiplayerGameMode::Get(gmode);
++	if (!chosen_mode) return(Launch_Fail("there is no such GameMode in MPModesMD.ini", NULL));
++	// The map list of the dialog only holds maps the mode allows; a map it does not allow crashed Start_Scenario.
++	if (!chosen_mode->IsMapAllowed(Session.Scenarios[scen])) return(Launch_Fail("the game mode does not allow this map", map));
+ 	Session.Options.MPModeIndex = gmode;
+-	Session.MPGameMode = MultiplayerGameMode::Get(Session.Options.MPModeIndex);
+-	if (!Session.MPGameMode) return(Launch_Fail("there is no such GameMode in MPModesMD.ini", NULL));
++	// A mode change as Net_Scenario's own code does it: the old mode lets go, the new one sets itself up.
++	if (chosen_mode != previous_mode) {
++		if (previous_mode) previous_mode->vt_entry_9C();
++		chosen_mode->vt_entry_20();
++	}
++	Session.MPGameMode = chosen_mode;
+ 	WideWstring message;
+ 	if (!Session.MPGameMode->vt_entry_14(&message)) return(Launch_Fail("the game mode does not allow this setup", NULL));
+ 	Session.Options.ScenarioIndex = scen;
+diff --git a/yr/fixups.json b/yr/fixups.json
+--- a/yr/fixups.json
++++ b/yr/fixups.json
+@@ -2,6 +2,12 @@
+  "about": "Native-only text substitutions for the pinned YR tree (vendor/ra2-decomp, vendor/tibsun headers; lane Y1), applied by yr/tools/yr_units.py before the port rewrites, where clang rejects VC6 dialect. 'file' is a path under the tree's header directory ('hdr/<name>') or its sources ('src/<path>'), or '*' for every file; 'old' is literal text (every occurrence; a fixup that matches nothing fails the generation), or with 'regex': true a Python regular expression. Each keeps the original behaviour; 'why' says how. Like port/fixups.json for the RA2 tree, it never edits yr/. A row with 'cut' instead of 'old' removes the function whose marker (// FUNCTION: GAMEMD <address>) it names, up to the next marker or the end of the file; yr/glue supplies the native version. A row with 'skip_unit' leaves that source out of the native build (its functions are link-closure traps until yr/glue or a later stage supplies them).",
+  "fixups": [
+   {
++   "file": "src/ldprgmgr.cpp",
++   "old": "DAT_0089F518.FUN_0049E400(Session.ScenarioFileName, &entry);\n\t\t\tif (entry->Text48.length() != 0 && entry->Text44.length() != 0) {",
++   "new": "DAT_0089F518.FUN_0049E400(Session.ScenarioFileName, &entry);\n\t\t\tif (entry != NULL && entry->Text48.length() != 0 && entry->Text44.length() != 0) {",
++   "why": "NATIVE (Rallypoint 0042): every game mode but Battle asks the co-op table for the map's loading picture, and a map that has no entry leaves entry null: Free For All and Unholy Alliance crashed in LoadProgressMgr::Draw (fault address 0x70) for any ordinary map, from the menus as well. The loading screen then falls back to the country's picture."
++  },
++  {
+    "file": "hdr/int.h",
+    "old": "friend Int<PRECISION> Generate_Prime(Straw & rng, int pbits, Int<PRECISION> const * = 0);",
+    "new": "friend Int<PRECISION> Generate_Prime(Straw & rng, int pbits, Int<PRECISION> const *);",

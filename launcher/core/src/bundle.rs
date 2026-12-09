@@ -222,8 +222,8 @@ pub fn create(s: &Sources, out_dir: &Path) -> Result<PathBuf, String> {
 pub struct Ra2Sources {
     /// `<app data>/GeneralsZH`: ra2/engine.log, ra2/launch.ini, config.json.
     pub base: PathBuf,
-    /// The engine's own folder (`<data dir>/ra2engine/RA2`): `Saved Games` holds the `DESYNC_F*.TXT` reports.
-    pub engine_data: Option<PathBuf>,
+    /// The native port's own log folder (`ra2launch::native_log_dir`).
+    pub native_logs: Option<PathBuf>,
     pub game_dir: Option<PathBuf>,
     pub version: String,
     pub extra: Vec<(String, String)>,
@@ -248,11 +248,11 @@ pub fn stage_ra2(s: &Ra2Sources, stage: &Path, now: u64) -> std::io::Result<()> 
     if let Ok(t) = std::fs::read_to_string(s.base.join("config.json")) {
         std::fs::write(stage.join("config.json"), scrub_config(&t))?;
     }
-    // A desync writes a text report (frames, both checksums, the last 256 fed checksums); the .SAV beside it is 8 MB and stays out.
-    if let Some(d) = &s.engine_data {
-        for p in newest(&d.join("Saved Games"), "desync", 8) {
-            if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("txt")) {
-                copy_file(&p, &stage.join("desync").join(p.file_name().unwrap()));
+    // The port writes its own logs (and its desync reports); the newest few, as text only.
+    if let Some(d) = &s.native_logs {
+        for p in newest(d, "", 8) {
+            if p.is_file() && std::fs::metadata(&p).is_ok_and(|m| m.len() <= 8 << 20) {
+                copy_file(&p, &stage.join("native-logs").join(p.file_name().unwrap()));
             }
         }
     }
@@ -268,7 +268,7 @@ pub fn stage_ra2(s: &Ra2Sources, stage: &Path, now: u64) -> std::io::Result<()> 
         for f in ["engine.log", "engine.log.1", "launch.ini", "config.json", "system.txt"] {
             redact_file(&stage.join(f), home);
         }
-        for e in std::fs::read_dir(stage.join("desync")).into_iter().flatten().flatten() {
+        for e in std::fs::read_dir(stage.join("native-logs")).into_iter().flatten().flatten() {
             redact_file(&e.path(), home);
         }
     }
@@ -380,20 +380,19 @@ mod tests {
         let t = temp("ra2");
         let (base, eng) = (t.join("app"), t.join("eng"));
         std::fs::create_dir_all(base.join("ra2")).unwrap();
-        std::fs::create_dir_all(eng.join("Saved Games")).unwrap();
+        std::fs::create_dir_all(&eng).unwrap();
         std::fs::write(base.join("ra2/engine.log"), "[net] trail f=15 crc=1\n--data /Users/ann smith/RA2").unwrap();
         std::fs::write(base.join("ra2/engine.log.1"), "[net] older").unwrap();
         std::fs::write(base.join("ra2/launch.ini"), "[Game]\nMode=network\n[Tunnel]\nPort=1\nToken=00ff00ff\n").unwrap();
         std::fs::write(base.join("config.json"), r#"{"game":"ra2","serials":{"s":"X"}}"#).unwrap();
-        std::fs::write(eng.join("Saved Games/DESYNC_F900_H1.TXT"), "frame 900 /Users/ann smith").unwrap();
-        std::fs::write(eng.join("Saved Games/DESYNC_F900_H1.SAV"), "big").unwrap();
-        let s = Ra2Sources { base, engine_data: Some(eng), game_dir: None, version: "9.9.9".into(), extra: vec![("relay".into(), "connected".into())], home: Some(PathBuf::from("/Users/ann smith")) };
+        std::fs::write(eng.join("RA2Native.log"), "frame 900 /Users/ann smith").unwrap();
+        let s = Ra2Sources { base, native_logs: Some(eng), game_dir: None, version: "9.9.9".into(), extra: vec![("relay".into(), "connected".into())], home: Some(PathBuf::from("/Users/ann smith")) };
         let out = t.join("stage");
         stage_ra2(&s, &out, 0).unwrap();
-        for f in ["engine.log", "engine.log.1", "launch.ini", "config.json", "system.txt", "desync/DESYNC_F900_H1.TXT"] {
+        for f in ["engine.log", "engine.log.1", "launch.ini", "config.json", "system.txt", "native-logs/RA2Native.log"] {
             assert!(out.join(f).is_file(), "{f}");
         }
-        assert!(!out.join("desync/DESYNC_F900_H1.SAV").exists());
+        assert!(!std::fs::read_to_string(out.join("native-logs/RA2Native.log")).unwrap().contains("ann smith"));
         let ini = std::fs::read_to_string(out.join("launch.ini")).unwrap();
         assert!(ini.contains("Port=1") && !ini.contains("Token") && !ini.contains("00ff00ff"), "{ini}");
         assert!(!std::fs::read_to_string(out.join("config.json")).unwrap().contains("serials"));
