@@ -1,0 +1,24 @@
+diff --git a/yr/glue/launch_native.inc b/yr/glue/launch_native.inc
+--- a/yr/glue/launch_native.inc
++++ b/yr/glue/launch_native.inc
+@@ -502,6 +502,10 @@
+ 	if (!index) return(true);
+ 	index_len += snprintf(index, index_size, "[\n");
+ 	int written = 0;
++	// "battle": the game's first mode (the one a launch file without GameMode= starts) lists the map. A campaign map
++	// that is in the list for the other modes (c2s03md, a co-op mission) is refused by --launch, so the launcher
++	// must not offer it (Rallypoint patch 0123).
++	MultiplayerGameMode * battle = MultiplayerGameMode::Get(1);
+ 	for (int i = 0; i < Session.Scenarios.Count(); i++) {
+ 		char const * name = Session.Scenarios[i]->Get_Filename();
+ 		int players = RandomMapWaypointCount(i);
+@@ -535,7 +539,8 @@
+ 		Extract_Json(jtitle, sizeof(jtitle), title);
+ 		Extract_Json(jsource, sizeof(jsource), source);
+ 		char row[2048];
+-		int len = snprintf(row, sizeof(row), "%s  {\"file\": \"%s\", \"name\": \"%s\", \"source\": \"%s\", \"map\": \"%s\", \"players\": %d}\n", written ? "," : " ", jfile, jtitle, jsource, jfile, players);
++		int len = snprintf(row, sizeof(row), "%s  {\"file\": \"%s\", \"name\": \"%s\", \"source\": \"%s\", \"map\": \"%s\", \"players\": %d, \"battle\": %s}\n", written ? "," : " ", jfile, jtitle, jsource, jfile, players,
++		                   !battle || battle->IsMapAllowed(Session.Scenarios[i]) ? "true" : "false");
+ 		if (index_len + len + 8 > index_size) {
+ 			index_size *= 2;
+ 			index = (char *)realloc(index, index_size);

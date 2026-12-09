@@ -308,6 +308,13 @@ struct IndexRow {
     source: String,
     map: String,
     players: u8,
+    /// Whether the Battle mode lists the map. A row from an older engine has no such key: allowed.
+    #[serde(default = "yes")]
+    battle: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Copy community `.mmx`/`.yro` from `from` into `game_dir` so `--extract-maps` (which only reads the data folder)
@@ -345,7 +352,8 @@ pub fn refresh_extract_with(engine: &Path, game_dir: &Path, out: &Path, packs_di
     if let Some(p) = packs_dir {
         let _ = sync_packs_into_game(p, game_dir);
     }
-    let stamp = archive_stamp_with(game_dir, packs_dir);
+    // the first line is the extractor's version: raise it when the index gets new content, so it is made again
+    let stamp = format!("extractor 2\n{}", archive_stamp_with(game_dir, packs_dir));
     let stamp_path = out.join("stamp.txt");
     let index = out.join("index.json");
     let old = std::fs::read_to_string(&stamp_path).unwrap_or_default();
@@ -451,7 +459,7 @@ pub fn list_extracted(out: &Path) -> Vec<Ra2Entry> {
     };
     let mut out_list = Vec::new();
     for r in rows {
-        if r.players < 2 {
+        if r.players < 2 || !r.battle {
             continue;
         }
         let path = out.join(&r.file);
@@ -653,10 +661,10 @@ mod tests {
         std::fs::write(ex.join("xmp01t4.map"), sample(false).replace("Two Rivers", "South Pacific")).unwrap();
         std::fs::write(
             ex.join("index.json"),
-            r#"[{"file":"xmp01t4.map","name":"South Pacific (2-4)","source":"multimd.mix/xmp01t4.map","map":"xmp01t4.map","players":2}]"#,
+            r#"[{"file":"xmp01t4.map","name":"South Pacific (2-4)","source":"multimd.mix/xmp01t4.map","map":"xmp01t4.map","players":2},{"file":"c2s03md.map","name":"Campaign 2 Map 3","source":"multimd.mix/c2s03md.map","map":"c2s03md.map","players":4,"battle":false}]"#,
         ).unwrap();
         let all = list_all(&dirs, &cache, Some(&ex));
-        assert_eq!(all.len(), 3);
+        assert_eq!(all.len(), 3, "a map the Battle mode refuses is not offered");
         let off = all.iter().find(|e| e.map == "xmp01t4.map").expect("official Map=");
         assert_eq!((off.name.as_str(), off.players), ("South Pacific (2-4)", 2));
         assert_eq!(archive_stamp(&t.join("empty_missing")), "");
