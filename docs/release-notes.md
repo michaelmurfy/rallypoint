@@ -1,20 +1,15 @@
+## Rallypoint 1.3.0-beta.2
+
+Red Alert 2 now opens at the size of your screen, and the Mac build is fixed.
+
+- **Fullscreen fits.** With the resolution left on Auto, the game now starts at your display's native size. It used to run a tiny 640x480 picture in the middle of a fullscreen window.
+- **Display scaling on Windows** is now handled by the game itself, so Windows no longer stretches its window.
+- **Mac build repaired.** The macOS game no longer fails to link because of how SDL calls were built.
+
 ## Rallypoint 1.3.0-beta.1
 
-**Red Alert 2 now runs on the original game's own code.** The engine is a native port built from the full decompilation of Yuri's Revenge, so units, the AI and the rules behave as they did in 2001, not as someone remembered them.
-
-- **Yuri's Revenge, natively** on Windows, macOS (Apple silicon) and Linux. It reads its data from your own copy: Steam, the EA app, or a CD patched to 1.001.
-- **Three ways in, like Zero Hour.** **Play** opens the game's own menu with the Allied and Soviet campaigns and your saved games. **Maps** sets up a skirmish on any map. **Online** starts a network match from a room.
-- **Online matches stay in sync.** Linux and Windows players were tested together for over 20 minutes without a single differing frame. If a game ever does drift, the engine log says on which frame.
-- **Stronger AI** for skirmish, in three levels, plus optional auto repair, crate minimums and a computer that takes over for a player who leaves.
-- **Picture options:** scaling, smoothing, bloom, vignette and colour grading. They change how the game looks, never how it plays.
-- **Classic Red Alert 2 without Yuri's Revenge** is not in this build.
-
-This is a beta. It has been played a lot on Linux and under wine, much less on a real Mac or Windows PC. **The Debug logs button** in Settings bundles everything needed for a report.
+Red Alert 2 arrived on its own native engine, built from the decompilation of Yuri's Revenge, with skirmish, campaigns, online rooms, Stronger AI and picture options on Windows, macOS and Linux.
 
 ## Rallypoint 1.2.1
 
 Rise of the Reds tidied up: the 1.86 patch applies to the mod instead of showing up as a second game, only one mod install runs at a time, and the music list uses readable track names.
-
-## Rallypoint 1.2.0
-
-Rise of the Reds and its 1.86 patch join the mod list, installed from the ModDB download without running its Windows installer. The Mac icon now fills its tile, so macOS 26 no longer sets it on a light plate.
