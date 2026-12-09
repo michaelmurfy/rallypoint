@@ -110,7 +110,8 @@ Random countries, colours and starts are resolved from `Seed`, the same on every
 copied into the game's write folder as `RPC_<NAME>.<EXT>` and listed under the name inside it (`[Basic] Name`, else the file
 name); a game mode that does not allow the map (the game's own map list per mode) is refused. A launch file the game cannot play (bad value, unknown or too small map) ends the
 process with exit code 2 and says why on stderr (`launch: ...`); a match that ends (score screen closed with Continue, or the
-in-game menu's Abort Mission and Quit) ends it with 0.
+in-game menu's Abort Mission and Quit) ends it with 0. The engine logs how the match ended (`launch: match ended: win`,
+`loss`, or `abort`, patch 0102); an abandoned game shows no score screen, as in the original game.
 
 ## Network play
 

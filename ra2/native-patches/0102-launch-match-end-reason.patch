@@ -1,0 +1,97 @@
+diff --git a/yr/glue/launch_native.inc b/yr/glue/launch_native.inc
+--- a/yr/glue/launch_native.inc
++++ b/yr/glue/launch_native.inc
+@@ -642,3 +642,11 @@
+ 	}
+ 	fprintf(stderr, "\n");
+ }
++
++// The match ended (Do_Win, Do_Lose and Do_Abort call this first): one stderr line saying how, so the
++// launcher's engine log answers why the game ended. An abandoned game shows no score screen, as in the
++// original. Launch mode only; the menus' own games print nothing.
++void Yr_Launch_Log_End(char const * how)
++{
++	if (launch_started) fprintf(stderr, "launch: match ended: %s\n", how);
++}
+diff --git a/yr/fixups.json b/yr/fixups.json
+--- a/yr/fixups.json
++++ b/yr/fixups.json
+@@ -1972,6 +1972,24 @@
+    "old": "\t\tFrame++;\n\t\tif (DAT_00B07784 != 0 && DAT_00B07784 < Frame) {",
+    "new": "\t\tFrame++;\n\t\t{\n\t\t\textern void Yr_Launch_Log_Frame(void);   // NATIVE (Rallypoint 0101): a status line every 250 frames of a launched game\n\t\t\tYr_Launch_Log_Frame();\n\t\t}\n\t\tif (DAT_00B07784 != 0 && DAT_00B07784 < Frame) {",
+    "why": "NATIVE (Rallypoint 0101): the launch log's per-house status (credits, buildings, units) every 250 frames, to see what the options did. Reads state only."
++  },
++  {
++   "file": "src/scenario.cpp",
++   "old": "// FUNCTION: GAMEMD 0x00685670\nvoid Do_Win(void)\n{",
++   "new": "// FUNCTION: GAMEMD 0x00685670\nvoid Do_Win(void)\n{\n\t{ extern void Yr_Launch_Log_End(char const * how); Yr_Launch_Log_End(\"win\"); }   // NATIVE (Rallypoint 0102): the launch log says how the match ended\n",
++   "why": "NATIVE (Rallypoint 0102): log line when a launched match is won; no effect on the game."
++  },
++  {
++   "file": "src/scenario.cpp",
++   "old": "// FUNCTION: GAMEMD 0x00685DC0\nvoid Do_Lose(void)\n{",
++   "new": "// FUNCTION: GAMEMD 0x00685DC0\nvoid Do_Lose(void)\n{\n\t{ extern void Yr_Launch_Log_End(char const * how); Yr_Launch_Log_End(\"loss\"); }   // NATIVE (Rallypoint 0102): the launch log says how the match ended\n",
++   "why": "NATIVE (Rallypoint 0102): log line when a launched match is lost; no effect on the game."
++  },
++  {
++   "file": "src/scenario.cpp",
++   "old": "// FUNCTION: GAMEMD 0x00686570\nvoid Do_Abort(void)\n{",
++   "new": "// FUNCTION: GAMEMD 0x00686570\nvoid Do_Abort(void)\n{\n\t{ extern void Yr_Launch_Log_End(char const * how); Yr_Launch_Log_End(\"abort (abandoned games show no score screen)\"); }   // NATIVE (Rallypoint 0102): the launch log says how the match ended\n",
++   "why": "NATIVE (Rallypoint 0102): log line when a launched match is abandoned through the in-game menu; no effect on the game. The original shows no score screen for an abort either."
+   }
+  ]
+ }
+diff --git a/yr/tests/yr_launch_score.py b/yr/tests/yr_launch_score.py
+--- a/yr/tests/yr_launch_score.py
++++ b/yr/tests/yr_launch_score.py
+@@ -1,11 +1,15 @@
+ #!/usr/bin/env python3
+ # SPDX-License-Identifier: GPL-3.0-or-later
+-"""ctest yr-native-launch-score (Rallypoint 0045): a skirmish started with --launch ends as the
++"""ctest yr-native-launch-score (Rallypoint 0045, 0102): a skirmish started with --launch ends as the
+ launcher contract says (ra2/README.md "The launch file"):
+ 
+   win:  the game won (RA2_NATIVE_FORCE_END) shows the score screen, Continue ends the process with 0.
+   loss: the game lost shows the score screen, Continue ends the process with 0.
+-  abort: Escape, Abort Mission and the question's Abort end the process with 0 and no score screen.
++  abort: Escape, Abort Mission and the question's Abort end the process with 0 and no score screen
++         (as in the original game: Do_Abort shows none, and skirmish has no Surrender).
++
++Each case also checks the engine's end line (0102: `launch: match ended: ...`), the reason the game
++ended for the launcher's engine log.
+ 
+ Each case is a fresh 800x600 windowed process (SDL's dummy video, so no X server is needed) on a
+ 1v1 launch file. Checks: the run reaches game frames (a silent early exit fails); the score screen
+@@ -63,10 +67,10 @@
+ ABORT_SCRIPT = "500 key Escape\ns1+2000 click 715 339\ns2+2000 click 715 239\n"
+ 
+ CASES = {
+-    # name: (extra environment, input script, score screen expected)
+-    'win': ({'RA2_NATIVE_FORCE_END': '300'}, CONTINUE_SCRIPT, True),
+-    'loss': ({'RA2_NATIVE_FORCE_END': '300,lose'}, CONTINUE_SCRIPT, True),
+-    'abort': ({}, ABORT_SCRIPT, False),
++    # name: (extra environment, input script, score screen expected, end line)
++    'win': ({'RA2_NATIVE_FORCE_END': '300'}, CONTINUE_SCRIPT, True, 'launch: match ended: win'),
++    'loss': ({'RA2_NATIVE_FORCE_END': '300,lose'}, CONTINUE_SCRIPT, True, 'launch: match ended: loss'),
++    'abort': ({}, ABORT_SCRIPT, False, 'launch: match ended: abort'),
+ }
+ 
+ 
+@@ -84,7 +88,7 @@
+ 
+ 
+ def run_case(a, name, work):
+-    extra_env, script_text, want_score = CASES[name]
++    extra_env, script_text, want_score, end_line = CASES[name]
+     case_dir = os.path.join(work, name)
+     shutil.rmtree(case_dir, ignore_errors=True)
+     os.makedirs(os.path.join(case_dir, 'w'))
+@@ -124,6 +128,8 @@
+     text = open(log_path, errors='replace').read()
+     if 'launch: frame ' not in text:
+         failures.append('%s: the game never ran (no launch: frame line)' % name)
++    if end_line not in text:
++        failures.append('%s: no end line (%r)' % (name, end_line))
+     shown = dialogs_shown(text)
+     if want_score and 'MultiplayerScore' not in shown:
+         failures.append('%s: the score screen was not shown' % name)
