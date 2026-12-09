@@ -468,6 +468,8 @@ jobs:
           cmake -S . -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DRA2_NATIVE_YR=ON -DRA2_SDL_SOURCE="$RA2_SDL_SOURCE" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build "$b" --target yr-native
+          # SDL must be an import of the bundled dylib: a trap named SDL_Init ("unrecovered SDL_Init reached") ships a game that dies at start.
+          nm -u "$b/yr-native" | grep -q '_SDL_Init$'
           RA2_APP_ID=io.github.ra2native.RA2YR sh packaging/make_app.sh "$b/yr-native" "$b"
       - name: Collect (ad-hoc signed by make_app.sh)
         if: env.BUILD == '1'

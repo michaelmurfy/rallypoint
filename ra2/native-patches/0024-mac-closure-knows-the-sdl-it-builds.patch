@@ -1,0 +1,17 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3a765d6..94e5617 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -221,7 +221,12 @@ if(RA2_NATIVE_YR)
+     set(RA2_NATIVE_CLOSURE_SYSTEM_LIBS "$<TARGET_FILE:SDL3-static>")
+   else()
+     set(ra2_closure_frameworks Foundation AppKit)
++    # Empty means Homebrew's SDL3 (link_closure.py's default). The release build has none and builds its own: without
++    # its exports every SDL call links as a trap ("unrecovered SDL_Init reached" at start).
+     set(RA2_NATIVE_CLOSURE_SYSTEM_LIBS "")
++    if(RA2_SDL_SOURCE)
++      set(RA2_NATIVE_CLOSURE_SYSTEM_LIBS "$<TARGET_FILE:SDL3-shared>")
++    endif()
+   endif()
+   set(ra2_host_frameworks "")
+   if(APPLE OR RA2_LINUX)
