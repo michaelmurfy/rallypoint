@@ -1,0 +1,75 @@
+# macOS: Xcode 16's libc++ is before 20, so the Mac uses the Linux libc++ overlay (tools/libcxx_overlay.py) and MSVC
+# version in the units and the layout check; the layout tool's --libcxx/--overlay are single arguments, so an empty
+# RA2_LIBCXX_ROOT (CI) no longer swallows the next option.
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -57,7 +57,8 @@
+   set(CMAKE_OSX_ARCHITECTURES arm64)
+ endif()
+ find_package(Python3 REQUIRED COMPONENTS Interpreter)
+-if(RA2_LINUX)
++if(RA2_LINUX OR (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
++  # Rallypoint: the Mac too, whose Xcode 16 libc++ is also before 20.
+   # libc++ before 20 would see the VC6 wchar_t (unsigned short) as a second is_integral<unsigned short>: the units search
+   # a copy of that one header first (tools/libcxx_overlay.py); empty for a libc++ that does not need it.
+   execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/libcxx_overlay.py"
+@@ -189,6 +190,9 @@
+     # Rallypoint: as on Linux (below), -fms-compatibility alone leaves the MSVC version at 0, which drops char16_t and
+     # char32_t; Xcode 16's libc++ names them. The Windows target already defaults to MSVC 19, so all three agree.
+     target_compile_options(ra2_dialect INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-fms-compatibility-version=19.30>")
++    if(RA2_LIBCXX_OVERLAY)
++      target_compile_options(ra2_dialect INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-I${RA2_LIBCXX_OVERLAY}>")
++    endif()
+   endif()
+   if(RA2_LINUX)
+     # A function that falls off its end without a return (VC6 left eax as it was) returns as on the Mac, whose clang has
+@@ -230,7 +234,11 @@
+   if(WIN32)
+     set(ra2_original_layouts_target --target windows "--cxx=${CMAKE_CXX_COMPILER}")
+   elseif(RA2_LINUX)
+-    set(ra2_original_layouts_target --target linux --libcxx "${RA2_LIBCXX_ROOT}" --overlay "${RA2_LIBCXX_OVERLAY}")
++    # One argument each (--x=value): an empty value as its own argument is dropped from the command, and the tool then
++    # read the next option as the value (CI, where RA2_LIBCXX_ROOT is empty).
++    set(ra2_original_layouts_target --target linux "--libcxx=${RA2_LIBCXX_ROOT}" "--overlay=${RA2_LIBCXX_OVERLAY}")
++  elseif(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    set(ra2_original_layouts_target "--overlay=${RA2_LIBCXX_OVERLAY}")
+   endif()
+   if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+     # One iOS app bundle: TARGET's executable named EXE in EXE.app, bundle id ID, home-screen name NAME, the icon
+diff --git a/tools/original_layouts.py b/tools/original_layouts.py
+--- a/tools/original_layouts.py
++++ b/tools/original_layouts.py
+@@ -570,7 +570,8 @@
+         return ([CXX[triple], '-include', str(YR_SDK / 'yr_win_first.h')] + TRIPLES[triple] + YR_DEFINES + inc + DIALECT +
+                 YR_WARNINGS + ['-include', str(PRELUDE), '-include', str(YR_SDK / 'yr_prelude.h'),
+                                '-isystem', str(gen / 'mingw'), str(unit)])
+-    return ([CXX[triple]] + TRIPLES[triple] + YR_DEFINES + inc + DIALECT + YR_WARNINGS +
++    # Rallypoint: the Mac's units as CMakeLists.txt builds them (the MSVC version and the libc++ overlay, as on Linux).
++    return ([CXX[triple]] + TRIPLES[triple] + YR_DEFINES + ['-fms-compatibility-version=19.30'] + LINUX_OVERLAY + inc + DIALECT + YR_WARNINGS +
+             ['-include', str(PRELUDE), '-include', str(YR_SDK / 'yr_prelude.h'), '-idirafter', str(gen / 'mingw'), str(unit)])
+ 
+ 
+@@ -747,9 +748,9 @@
+     GAME = args.game
+     if GAME == 'yr' and args.types == TYPES:
+         args.types = YR_TYPES
++    LINUX_OVERLAY[:] = ['-I', args.overlay] if args.overlay else []   # Rallypoint: the Mac's too (arm64)
+     if args.target == 'linux':
+         NATIVE = 'linux'
+-        LINUX_OVERLAY[:] = ['-I', args.overlay] if args.overlay else []
+         LINUX_LIBCXX[:] = ['-nostdinc++', '-isystem', args.libcxx + '/include/c++/v1'] if args.libcxx else ['-stdlib=libc++']
+     if args.target == 'windows':
+         NATIVE = 'win64'
+diff --git a/ra2/ra2.cmake b/ra2/ra2.cmake
+--- a/ra2/ra2.cmake
++++ b/ra2/ra2.cmake
+@@ -52,7 +52,7 @@
+   set(RB_SDL3 SDL3::SDL3)
+   set(rb_closure_sys --target linux "--nm=${CMAKE_NM}" --system-libs "$<TARGET_FILE:SDL3-static>" ${RA2_LIBCXX_ARCHIVES})
+   set(rb_probe_target --target linux)
+-  set(rb_layouts_target --target linux --libcxx "${RA2_LIBCXX_ROOT}" --overlay "${RA2_LIBCXX_OVERLAY}")
++  set(rb_layouts_target --target linux "--libcxx=${RA2_LIBCXX_ROOT}" "--overlay=${RA2_LIBCXX_OVERLAY}")
+ else()
+   set(RB_IOS OFF)
+   set(RB_SDL3 SDL3::SDL3)
