@@ -1,0 +1,203 @@
+diff --git a/yr/tests/yr_launch_score.py b/yr/tests/yr_launch_score.py
+new file mode 100644
+index 0000000..660149a
+--- /dev/null
++++ b/yr/tests/yr_launch_score.py
+@@ -0,0 +1,164 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""ctest yr-native-launch-score (Rallypoint 0045): a skirmish started with --launch ends as the
++launcher contract says (ra2/README.md "The launch file"):
++
++  win:  the game won (RA2_NATIVE_FORCE_END) shows the score screen, Continue ends the process with 0.
++  loss: the game lost shows the score screen, Continue ends the process with 0.
++  abort: Escape, Abort Mission and the question's Abort end the process with 0 and no score screen.
++
++Each case is a fresh 800x600 windowed process (SDL's dummy video, so no X server is needed) on a
++1v1 launch file. Checks: the run reaches game frames (a silent early exit fails); the score screen
++("GUI:MultiplayerScore") is shown for a win and a loss and not for an abort; the process exits 0
++by itself (a run that has to be stopped fails).
++Skipped (77) without the installed game (RA2 with Yuri's Revenge: gamemd.exe in --data-dir).
++
++  yr_launch_score.py --binary <yr-native> --data-dir <game folder> --work <dir>
++      [--wine-prefix <dir> [--wine <wine>]]: the Windows build under Wine (lane YW: yr_wine.py)
++"""
++import argparse
++import os
++import re
++import shutil
++import subprocess
++import sys
++
++sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tests'))
++import game_process  # noqa: E402  (tests: the game's process group, lane C19)
++import yr_wine  # noqa: E402  (the Windows build under Wine, lane YW: yr_wine.py)
++
++LAUNCH_INI = """\
++[Game]
++Mode=skirmish
++Map=DunePatr.MAP
++LocalPlayer=0
++Credits=10000
++GameSpeed=1
++Crates=yes
++SuperWeapons=yes
++AlliesAllowed=yes
++AutoRepair=yes
++
++[Player0]
++Type=human
++Name=Me
++Country=Americans
++Color=0
++Start=1
++Team=none
++
++[Player1]
++Type=ai
++AI=easy
++Country=Russians
++Color=1
++Start=2
++Team=none
++"""
++
++# The score screen's Continue (its button 1745 at 644,535 156x42); the in-game menu's Abort
++# Mission (715,339, yr_zoom_abort.py) and the question's Abort (715,239). In a launched game the
++# score screen is the first dialog; the menu and its question are the first two.
++CONTINUE_SCRIPT = "s1+3000 click 720 556\n"
++ABORT_SCRIPT = "500 key Escape\ns1+2000 click 715 339\ns2+2000 click 715 239\n"
++
++CASES = {
++    # name: (extra environment, input script, score screen expected)
++    'win': ({'RA2_NATIVE_FORCE_END': '300'}, CONTINUE_SCRIPT, True),
++    'loss': ({'RA2_NATIVE_FORCE_END': '300,lose'}, CONTINUE_SCRIPT, True),
++    'abort': ({}, ABORT_SCRIPT, False),
++}
++
++
++def dialogs_shown(text):
++    """Each "dialog shown #n" block lists its controls; name each dialog by its title static."""
++    titles = []
++    for line in text.splitlines():
++        if line.startswith('dialog shown #'):
++            titles.append(None)
++        elif titles and titles[-1] is None:
++            m = re.search(r'"GUI:(MultiplayerScore)"', line)
++            if m and ' 1684 ' in line:
++                titles[-1] = m.group(1)
++    return [t for t in titles if t]
++
++
++def run_case(a, name, work):
++    extra_env, script_text, want_score = CASES[name]
++    case_dir = os.path.join(work, name)
++    shutil.rmtree(case_dir, ignore_errors=True)
++    os.makedirs(os.path.join(case_dir, 'w'))
++    ini = os.path.join(case_dir, 'skirmish.ini')
++    with open(ini, 'w') as f:
++        f.write(LAUNCH_INI)
++    script = os.path.join(case_dir, 'input.script')
++    with open(script, 'w') as f:
++        f.write(script_text)
++    env = dict(os.environ, RA2_NATIVE_DIALOG_LOG='1', RA2_NATIVE_MSG_LOG='0',
++               RA2_NATIVE_MOVIE_SKIP='1', RA2_NATIVE_IGNORE_FOCUS='1',
++               RA2_NATIVE_INPUT_SCRIPT=script, **extra_env)
++    cmd = [a.binary, '--data', a.data_dir, '--launch', ini,
++           '--write-dir', os.path.join(case_dir, 'w'),
++           '--width', '800', '--height', '600', '--windowed']
++    prefix = yr_wine.open_prefix(a)
++    if prefix == yr_wine.SKIP:
++        return 77, []
++    if not prefix:
++        env['SDL_VIDEODRIVER'] = 'dummy'   # no X server needed (the menu tests use xvfb)
++    cmd, env = yr_wine.wrap(prefix, cmd, env)
++    failures = []
++    log_path = os.path.join(case_dir, 'run.log')
++    try:
++        with open(log_path, 'w') as log:
++            try:
++                proc = game_process.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT,
++                                        timeout=a.seconds)
++            except subprocess.TimeoutExpired:
++                failures.append('%s: the process did not exit within %d s' % (name, a.seconds))
++                proc = None
++            else:
++                if proc.returncode != 0:
++                    failures.append('%s: exit %s, expected 0' % (name, proc.returncode))
++    finally:
++        yr_wine.close(prefix)
++    text = open(log_path, errors='replace').read()
++    if 'launch: frame ' not in text:
++        failures.append('%s: the game never ran (no launch: frame line)' % name)
++    shown = dialogs_shown(text)
++    if want_score and 'MultiplayerScore' not in shown:
++        failures.append('%s: the score screen was not shown' % name)
++    if not want_score and 'MultiplayerScore' in shown:
++        failures.append('%s: an abandoned game must not show the score screen' % name)
++    return (1 if failures else 0), failures
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument('--binary', required=True)
++    ap.add_argument('--data-dir', default='')
++    ap.add_argument('--work', required=True)
++    yr_wine.add_arguments(ap)
++    ap.add_argument('--seconds', type=int, default=240)
++    ap.add_argument('--case', choices=sorted(CASES), default=None)
++    a = ap.parse_args()
++    if not a.data_dir or not os.path.exists(os.path.join(a.data_dir, 'gamemd.exe')):
++        print('skipped: no Yuri\'s Revenge install (gamemd.exe) in --data-dir')
++        return 77
++    shutil.rmtree(a.work, ignore_errors=True)
++    os.makedirs(a.work)
++    names = [a.case] if a.case else sorted(CASES)
++    failures = []
++    for name in names:
++        code, case_failures = run_case(a, name, a.work)
++        if code == 77:
++            return 77
++        failures.extend(case_failures)
++        print('%s: %s' % (name, 'FAIL' if case_failures else 'OK'))
++    for f in failures:
++        print('FAIL: ' + f)
++    print('%s (%s)' % ('FAIL' if failures else 'OK', a.work))
++    return 1 if failures else 0
++
++
++if __name__ == '__main__':
++    sys.exit(main())
+diff --git a/yr/yr.cmake b/yr/yr.cmake
+index 9f0a328..2052492 100644
+--- a/yr/yr.cmake
++++ b/yr/yr.cmake
+@@ -213,6 +231,13 @@ if(WIN32)
+            --work "${CMAKE_CURRENT_BINARY_DIR}/yr-skirmish-score"
+            --wine-prefix "${CMAKE_CURRENT_BINARY_DIR}/wine/yr-score" --wine "${RA2_NATIVE_WINE}")
+   set_tests_properties(yr-native-skirmish-score PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
++  # yr-native-launch-score on the Windows build (Rallypoint 0045): the launch contract's end of game
++  # (yr/tests/yr_launch_score.py) with yr-native.exe under Wine.
++  add_test(NAME yr-native-launch-score COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/yr/tests/yr_launch_score.py"
++           --binary $<TARGET_FILE:yr-native> --data-dir "${RA2_NATIVE_YR_DATA_DIR}"
++           --work "${CMAKE_CURRENT_BINARY_DIR}/yr-launch-score"
++           --wine-prefix "${CMAKE_CURRENT_BINARY_DIR}/wine/yr-launch-score" --wine "${RA2_NATIVE_WINE}")
++  set_tests_properties(yr-native-launch-score PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+   add_test(NAME yr-native-combat COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/yr/tests/yr_combat.py"
+            --binary $<TARGET_FILE:yr-native> --data-dir "${RA2_NATIVE_YR_DATA_DIR}"
+            --work "${CMAKE_CURRENT_BINARY_DIR}/yr-combat"
+@@ -292,6 +329,14 @@ add_test(NAME yr-native-skirmish-score COMMAND "${Python3_EXECUTABLE}" -B "${CMA
+          --work "${CMAKE_CURRENT_BINARY_DIR}/yr-skirmish-score")
+ set_tests_properties(yr-native-skirmish-score PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360)
+ 
++# ctest yr-native-launch-score (Rallypoint 0045): a --launch skirmish won, lost (the score screen,
++# Continue, the process ends 0) and aborted (no score screen, ends 0): the launcher contract's end
++# of game (yr/tests/yr_launch_score.py); same conditions as the smoke test.
++add_test(NAME yr-native-launch-score COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/yr/tests/yr_launch_score.py"
++         --binary $<TARGET_FILE:yr-native> --data-dir "${RA2_NATIVE_YR_DATA_DIR}"
++         --work "${CMAKE_CURRENT_BINARY_DIR}/yr-launch-score")
++set_tests_properties(yr-native-launch-score PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
++
+ # ctest yr-native-skirmish-long (lane Y6): ten minutes of a skirmish against three hard computer
+ # opponents (the write folder's RA2MD.INI sets the setup) without a trap or a fault
+ # (yr/tests/yr_skirmish_long.py); same conditions as the smoke test.
