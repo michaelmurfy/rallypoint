@@ -1,0 +1,16 @@
+# macOS: the MSVC compatibility version Linux already sets (0001), so Xcode 16's libc++ sees char16_t and char32_t.
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -185,6 +185,11 @@
+     # TechnoClass::VoiceDeploy at an MCV's deploy click, "Red Alert 2 stopped" on codex1's PC).
+     target_compile_options(ra2_dialect INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-fno-strict-return>")
+   endif()
++  if(APPLE)
++    # Rallypoint: as on Linux (below), -fms-compatibility alone leaves the MSVC version at 0, which drops char16_t and
++    # char32_t; Xcode 16's libc++ names them. The Windows target already defaults to MSVC 19, so all three agree.
++    target_compile_options(ra2_dialect INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-fms-compatibility-version=19.30>")
++  endif()
+   if(RA2_LINUX)
+     # A function that falls off its end without a return (VC6 left eax as it was) returns as on the Mac, whose clang has
+     # -fno-strict-return by default; clang on Linux would put a trap there.
