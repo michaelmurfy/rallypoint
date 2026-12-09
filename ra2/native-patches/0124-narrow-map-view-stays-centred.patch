@@ -1,0 +1,17 @@
+diff --git a/yr/fixups.json b/yr/fixups.json
+index e907216..2d60134 100644
+--- a/yr/fixups.json
++++ b/yr/fixups.json
+@@ -1625,6 +1625,12 @@
+    "new": "void Yr_View_Asked(int x, int y);   // NATIVE (lane N20): glue/yr_map_zoom.cpp\n// FUNCTION: GAMEMD 0x006D6000\n",
+    "why": "Native addition (lane N20, Map zoom below 1x, Red Alert 2's lane C16 carried to Yuri's Revenge; not original behaviour): the declaration for the row above."
+   },
++  {
++   "file": "src/tactical.cpp",
++   "old": "\tint ymax = ymin + 30 * (2 * Map.LocalRect.Height + 9) / 2 - TacticalRect.Height;\n",
++   "new": "\tint ymax = ymin + 30 * (2 * Map.LocalRect.Height + 9) / 2 - TacticalRect.Height;\n\tif (xmax < xmin) xmin = xmax = (xmin + xmax) / 2;   /* NATIVE (Rallypoint 0124): the view is wider than the map: centred */\n\tif (ymax < ymin) ymin = ymax = (ymin + ymax) / 2;   /* NATIVE (Rallypoint 0124): taller than the map: centred */\n",
++   "why": "NATIVE (Rallypoint 0124, user report 2026-12-10: on a 3440x1440 screen a narrow map jumped around while panning; a fix of an original bug, as CnCNet's yrpp-spawner Bugfixes.ClampTacticalPos and OpenTS do it): Tactical::Clamp_To_Tactical_Rect 0x006D8640 turns its limits upside down when the view (3272x1408 there) is wider or taller than the map's LocalSize, so every Set_Tactical_Position put that axis at one map edge or the other (a trackpad pan flipped it each step) and Scroll_Dir read _newdir out of range. That axis now stays on the map's centre. A map larger than the view is clamped as before."
++  },
+   {
+    "file": "src/conquer.cpp",
+    "old": "\t\twhile (SpecialDialog != SDLG_NONE) {\n",
