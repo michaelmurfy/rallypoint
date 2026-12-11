@@ -1151,6 +1151,20 @@ fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::Sta
         (true, _) => return Err("You are not in a room (see the Online tab)".into()),
         (false, _) => vec![],
     };
+    // An official map the loaded game does not ship (a Shockwave map under Zero Hour): unpack it from whichever installed game does,
+    // so it plays like any other map on this mod. The copy is temporary: hidden from the map list, deleted at the next launch.
+    if let Ok(d) = maps_dir(&app) { maporg::purge_unpacked(&d); }
+    if let Some(name) = skirmish_map.as_deref().filter(|m| maporg::is_safe_name(m)) {
+        let have = maps_dir(&app).map(|d| d.join(name).is_dir()).unwrap_or(false) || official_dirs(&app, &game_dir, mod_folders.clone()).is_ok_and(|d| maporg::is_official(&d, name));
+        if !have {
+            for m in &cat {
+                let dir = mods_dir(&app)?.join(&m.path);
+                if dir.is_dir() && maporg::extract_official(&[dir], name, &maps_dir(&app)?)? {
+                    break;
+                }
+            }
+        }
+    }
     let skirmish_env = launch::skirmish_env(skirmish_map.as_deref(), skirmish_ai, skirmish_difficulty.as_deref(), skirmish_start, skirmish_speed, skirmish_cash, |name| maps_dir(&app).map(|d| d.join(name).is_dir()).unwrap_or(false) || official_dirs(&app, &game_dir, mod_folders.clone()).is_ok_and(|d| maporg::is_official(&d, name)))?;
     let opts = launch::LaunchOptions {
         log: engine_log(&app).ok(),

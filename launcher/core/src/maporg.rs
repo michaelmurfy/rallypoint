@@ -52,7 +52,7 @@ fn map_dirs(root: &Path) -> Vec<(String, PathBuf)> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) && is_map_dir(&e.path()))
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !e.path().join(UNPACKED).exists() && is_map_dir(&e.path()))
         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
         .collect();
     v.sort_by_key(|(n, _)| n.to_lowercase());
@@ -190,6 +190,35 @@ pub fn official_view(dirs: &[PathBuf], name: &str) -> Result<mapview::MapView, S
     let map = generals::read(&f.big, &f.map, MAX_MAP).map_err(|e| e.to_string())?;
     let tga = f.tga.as_ref().and_then(|(big, t)| generals::read(big, t, 16 << 20).ok());
     Ok(mapview::render(&f.name, Some(&map), tga.as_deref(), (map.len() as u64 + f.tga.as_ref().map_or(0, |(_, t)| t.size as u64)) / 1024))
+}
+
+/// Marks a folder that `extract_official` made: a temporary copy, hidden from the map list and removed by `purge_unpacked`.
+const UNPACKED: &str = ".rallypoint-unpacked";
+
+/// Remove the temporary copies of official maps (the game that used them has ended or is about to be replaced by the next launch).
+pub fn purge_unpacked(maps_dir: &Path) {
+    for e in std::fs::read_dir(maps_dir).into_iter().flatten().flatten() {
+        if e.path().join(UNPACKED).exists() {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Put an official map's files (`maps\<folder>\*` of whichever of `dirs` ships it) into `maps_dir/<folder>`, so the game finds it
+/// as an ordinary map whatever mod is loaded. Returns false when none of `dirs` has it.
+pub fn extract_official(dirs: &[PathBuf], name: &str, maps_dir: &Path) -> Result<bool, String> {
+    let Some(f) = found(dirs).into_iter().find(|f| f.name.eq_ignore_ascii_case(name)) else { return Ok(false) };
+    let prefix = format!("maps\\{}\\", f.map.name.split('\\').nth(1).unwrap_or("").to_lowercase());
+    let out = maps_dir.join(&f.name);
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    std::fs::write(out.join(UNPACKED), b"").map_err(|e| e.to_string())?;
+    for e in generals::list(&f.big).map_err(|e| e.to_string())? {
+        let Some(file) = e.name.strip_prefix(&prefix) else { continue };
+        let file = e.path.rsplit('\\').next().filter(|_| !file.contains('\\')).filter(|n| is_safe_name(n));
+        let Some(file) = file else { continue };
+        std::fs::write(out.join(file), generals::read(&f.big, &e, MAX_MAP).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    }
+    Ok(true)
 }
 
 fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -362,6 +391,21 @@ mod tests {
         std::fs::write(sw.join("Maps.big"), big(&[("Maps\\Alpine Assault\\Alpine Assault.map", &map)])).unwrap();
         assert!(!official_view(&[zh.clone()], "Alpine Assault").unwrap().rgba.is_empty());
         assert!(!official_view(&[zh, sw], "Alpine Assault").unwrap().rgba.is_empty(), "the mod's map, the game's picture");
+    }
+
+    #[test]
+    fn an_official_map_is_unpacked_as_a_plain_map_folder() {
+        let dir = temp("extract");
+        let map = crate::mapview::tests::tiny_map();
+        std::fs::write(dir.join("Maps.big"), big(&[("Maps\\Iron Dragon\\Iron Dragon.map", &map), ("Maps\\Iron Dragon\\map.ini", b"i"), ("Maps\\Other\\Other.map", &map)])).unwrap();
+        let out = dir.join("out");
+        assert!(extract_official(&[dir.clone()], "iron dragon", &out).unwrap());
+        assert_eq!(std::fs::read(out.join("Iron Dragon").join("map.ini")).unwrap(), b"i");
+        assert!(out.join("Iron Dragon").join("Iron Dragon.map").is_file() && !out.join("Other").exists());
+        assert!(!extract_official(&[dir.clone()], "Nowhere", &out).unwrap());
+        assert!(list(&out, &dir.join("lib")).is_empty()); // not listed as the player's own map
+        purge_unpacked(&out);
+        assert!(!out.join("Iron Dragon").exists());
     }
 
     #[test]
