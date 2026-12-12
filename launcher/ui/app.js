@@ -781,7 +781,6 @@ function openMapViewer(entries, start, onChange, from) {
   }
   const play = h("button", { class: "btn primary big playbtn", onclick: async () => {
     const m = entries[i];
-    if (m.official && !m.games.includes(selectedGame().id)) { note.textContent = `${m.name} comes with ${gameNames(m).join(" and ")}. Choose it under "Play with".`; return; }
     play.disabled = true;
     try {
       // a switched-off map is not in the game's folder: switch it on first
@@ -830,8 +829,6 @@ function openMapViewer(entries, start, onChange, from) {
 
   async function show() {
     const m = entries[i], mine = ++token;
-    // an official map belongs to its game(s): play it with one of them
-    if (m.official && !m.games.includes(selectedGame().id)) { prefs.set({ game: m.games[0] }); notifyMods(); drawGames(); }
     listed.checked = m.enabled;
     listedRow.hidden = !!m.official;
     sendBtn.hidden = !!m.official;
