@@ -73,6 +73,9 @@ function musicElement() {
 /** The analyser graph, made on the first play (a user gesture, so the audio context may start). */
 function musicGraph() {
   if (music.ctx) { if (music.ctx.state === "suspended") music.ctx.resume().catch(() => {}); return; }
+  // Linux: WebKitGTK's hand-over from a media element into Web Audio skips and crackles (CachyOS, PipeWire), so the
+  // element plays straight through GStreamer there and the visualisers rest.
+  if (store.cfg.os === "linux") return;
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) return;
   try {
