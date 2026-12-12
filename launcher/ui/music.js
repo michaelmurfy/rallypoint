@@ -5,9 +5,10 @@
 //
 // One <audio> element for the whole launcher, so playback carries on across pages. Its sound goes through a Web Audio
 // analyser that feeds every visualiser on screen from one animation loop, which runs only while one is visible.
+// (On Linux the element plays straight through GStreamer and the visualisers read a decoded copy of the track instead.)
 
 const music = {
-  audio: null, ctx: null, analyser: null, freq: null, wave: null,
+  audio: null, ctx: null, analyser: null, freq: null, wave: null, pcm: null,
   key: "", tracks: [], loading: null, error: "", index: -1, url: "", fetching: false,
   shuffle: false, repeat: "all", // "off" | "all" | "one"
   volume: 0.7, muted: false, gain: null,
@@ -74,7 +75,7 @@ function musicElement() {
 function musicGraph() {
   if (music.ctx) { if (music.ctx.state === "suspended") music.ctx.resume().catch(() => {}); return; }
   // Linux: WebKitGTK's hand-over from a media element into Web Audio skips and crackles (CachyOS, PipeWire), so the
-  // element plays straight through GStreamer there and the visualisers rest.
+  // element plays straight through GStreamer and the visualisers read a decoded copy of the track (`musicDecode`).
   if (store.cfg.os === "linux") return;
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) return;
@@ -90,6 +91,90 @@ function musicGraph() {
     Object.assign(music, { ctx, analyser: an, gain, freq: new Uint8Array(an.frequencyBinCount), wave: new Uint8Array(an.fftSize) });
     musicApplyVolume();
   } catch { /* no visualiser, the music still plays */ }
+}
+
+let musicDecodeCtx = null;
+/** Linux: decode a fetched track for the visualisers (the element still plays the bytes themselves). Decoding alone
+ *  never touches the audio output, so it stays clean where the media-element bridge crackles; when it fails the
+ *  visualisers rest and the music still plays. */
+function musicDecode(bytes, track) {
+  music.pcm = null;
+  try {
+    const Ctx = window.OfflineAudioContext || window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!musicDecodeCtx) musicDecodeCtx = window.OfflineAudioContext ? new Ctx(1, 44100, 44100) : new Ctx();
+    // decodeAudioData detaches its input, so hand it a copy; the bytes still make the blob for the element.
+    const input = bytes instanceof ArrayBuffer ? bytes.slice(0) : Uint8Array.from(bytes).buffer;
+    musicDecodeCtx.decodeAudioData(input).then((buf) => {
+      if (musicNow() !== track || !buf || !buf.length) return;
+      const left = buf.getChannelData(0), data = new Float32Array(buf.length);
+      if (buf.numberOfChannels > 1) {
+        const right = buf.getChannelData(1);
+        for (let i = 0; i < buf.length; i++) data[i] = (left[i] + right[i]) / 2;
+      } else data.set(left);
+      music.pcm = { rate: buf.sampleRate, data };
+    }, () => {});
+  } catch { /* no visualiser, the music still plays */ }
+}
+
+/** Linux: fill the analyser arrays from the decoded track at the element's position, so every visualiser moves while
+ *  the element plays straight through GStreamer. Sizes match the analyser's (fftSize 2048). */
+const PCM_FFT = 2048;
+const pcmRe = new Float64Array(PCM_FFT), pcmIm = new Float64Array(PCM_FFT);
+function musicPcmFrame() {
+  if (!music.freq) { music.freq = new Uint8Array(PCM_FFT / 2); music.wave = new Uint8Array(PCM_FFT); }
+  if (!musicPlaying()) { music.freq.fill(0); music.wave.fill(128); return; } // paused: the bars fall back to rest
+  const pcm = music.pcm, a = music.audio;
+  const pos = Math.floor((a && isFinite(a.currentTime) ? a.currentTime : 0) * pcm.rate);
+  pcmWave(pcm.data, pos, music.wave);
+  pcmSpectrum(pcm.data, pos, music.freq);
+}
+
+/** The waveform around `pos`, as 0..255 bytes like `getByteTimeDomainData`. */
+function pcmWave(data, pos, out) {
+  const half = out.length / 2;
+  for (let i = 0; i < out.length; i++) {
+    const s = pos - half + i;
+    const v = s >= 0 && s < data.length ? data[s] : 0;
+    out[i] = Math.max(0, Math.min(255, Math.round((v * 0.5 + 0.5) * 255)));
+  }
+}
+
+/** A 2048-point Hann-windowed spectrum ending at `pos`, as 0..255 bytes on the analyser's decibel scale. */
+function pcmSpectrum(data, pos, out) {
+  const N = PCM_FFT;
+  for (let i = 0; i < N; i++) {
+    const s = pos - N + i;
+    pcmRe[i] = (s >= 0 && s < data.length ? data[s] : 0) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
+    pcmIm[i] = 0;
+  }
+  for (let i = 1, j = 0; i < N; i++) {
+    let bit = N >> 1;
+    for (; j & bit; bit >>= 1) j &= ~bit;
+    j |= bit;
+    if (i < j) {
+      const tr = pcmRe[i]; pcmRe[i] = pcmRe[j]; pcmRe[j] = tr;
+      const ti = pcmIm[i]; pcmIm[i] = pcmIm[j]; pcmIm[j] = ti;
+    }
+  }
+  for (let len = 2; len <= N; len <<= 1) {
+    const ang = (-2 * Math.PI) / len, wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < N; i += len) {
+      let cwr = 1, cwi = 0;
+      for (let j = 0; j < len / 2; j++) {
+        const ur = pcmRe[i + j], ui = pcmIm[i + j];
+        const vr = pcmRe[i + j + len / 2] * cwr - pcmIm[i + j + len / 2] * cwi;
+        const vi = pcmRe[i + j + len / 2] * cwi + pcmIm[i + j + len / 2] * cwr;
+        pcmRe[i + j] = ur + vr; pcmIm[i + j] = ui + vi;
+        pcmRe[i + j + len / 2] = ur - vr; pcmIm[i + j + len / 2] = ui - vi;
+        const nwr = cwr * wr - cwi * wi; cwi = cwr * wi + cwi * wr; cwr = nwr;
+      }
+    }
+  }
+  for (let k = 0; k < out.length; k++) {
+    const mag = Math.sqrt(pcmRe[k] * pcmRe[k] + pcmIm[k] * pcmIm[k]) / N;
+    out[k] = Math.max(0, Math.min(255, Math.round(((20 * Math.log10(mag + 1e-7) + 100) / 70) * 255)));
+  }
 }
 
 /** Volume 0..1 and mute, remembered. A short ramp, so a mute does not click. */
@@ -115,6 +200,7 @@ async function musicPlay(i) {
     const args = { ...musicArgs(), id: t.id };
     const bytes = await invoke("music_audio", args);
     if (musicNow() !== t) return; // another track was picked meanwhile
+    if (store.cfg.os === "linux") musicDecode(bytes, t);
     const blob = new Blob([bytes], { type: t.id.endsWith(".mp3") ? "audio/mpeg" : "audio/wav" });
     if (music.url) URL.revokeObjectURL(music.url);
     music.url = URL.createObjectURL(blob);
@@ -159,7 +245,7 @@ function musicPause() { if (music.audio && !music.audio.paused) music.audio.paus
 function musicStop() {
   if (music.audio) { music.audio.pause(); music.audio.removeAttribute("src"); music.audio.load(); }
   if (music.url) URL.revokeObjectURL(music.url);
-  Object.assign(music, { url: "", index: -1, key: "", tracks: [], error: "" });
+  Object.assign(music, { url: "", index: -1, key: "", tracks: [], error: "", pcm: null });
   musicNotify();
 }
 
@@ -176,8 +262,9 @@ function musicFrame() {
   music.raf = 0;
   for (const item of [...music.canvases]) if (!item.canvas.isConnected) music.canvases.delete(item);
   if (!music.canvases.size) return;
-  const live = music.analyser && musicPlaying();
+  const live = (music.analyser || music.pcm) && musicPlaying();
   if (music.analyser) { music.analyser.getByteFrequencyData(music.freq); music.analyser.getByteTimeDomainData(music.wave); }
+  else if (music.pcm) musicPcmFrame();
   const css = getComputedStyle(document.documentElement);
   const colors = { hue: css.getPropertyValue("--c-music").trim() || "#3dd6c6", line: css.getPropertyValue("--line").trim(), text: css.getPropertyValue("--text").trim() };
   const t = performance.now() / 1000;
@@ -203,8 +290,8 @@ function musicFrame() {
 /** `n` bands on a log scale from 40 Hz to 14 kHz, 0..1, smoothed so they rise fast and fall slowly. */
 function musicBands(n, key = "main") {
   const out = new Array(n).fill(0);
-  if (music.freq && music.ctx) {
-    const nyq = music.ctx.sampleRate / 2, bins = music.freq.length, lo = Math.log(40), hi = Math.log(14000);
+  if (music.freq && (music.ctx || music.pcm)) {
+    const nyq = (music.ctx ? music.ctx.sampleRate : music.pcm.rate) / 2, bins = music.freq.length, lo = Math.log(40), hi = Math.log(14000);
     for (let i = 0; i < n; i++) {
       const a = Math.max(1, Math.floor(Math.exp(lo + (hi - lo) * (i / n)) / nyq * bins));
       const b = Math.max(a + 1, Math.floor(Math.exp(lo + (hi - lo) * ((i + 1) / n)) / nyq * bins));
