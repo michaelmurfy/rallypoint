@@ -26,10 +26,10 @@ const musicPlaying = () => !!music.audio && !music.audio.paused && !music.audio.
 const musicTime = (s) => (isFinite(s) && s >= 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "0:00");
 function musicNotify() { music.listeners.forEach((f) => f()); }
 
-/** What the track list depends on: the game, its folder and (Zero Hour) the mods it is played with. */
+/** What the track list depends on: the game and its folder (Zero Hour lists every installed mod). */
 function musicArgs() {
   const ra2 = isRa2();
-  return { game: ra2 ? "ra2" : "generals", gameDir: ra2 ? store.cfg.ra2.game_dir : store.cfg.game_dir, modFolders: ra2 ? null : launchFolders() };
+  return { game: ra2 ? "ra2" : "generals", gameDir: ra2 ? store.cfg.ra2.game_dir : store.cfg.game_dir };
 }
 
 /** The track list for the game on screen, read once per game, folder and mod set. */

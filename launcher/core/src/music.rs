@@ -77,16 +77,21 @@ fn missing_gst(dirs: &[PathBuf], mp3: bool) -> Option<&'static str> {
     }
 }
 
-/// Every MP3 under `Data\Audio\Tracks` in the archives of `dirs` (lowest priority first: the original Generals, Zero
-/// Hour, then mods). A file a later folder also has is the later folder's, as in the game. Listed with the newest
+/// Every MP3 under `Data\Audio\Tracks` in the archives of `dirs` (the original Generals, Zero Hour, then each mod), each
+/// folder on its own: a mod that replaces `USA_01` adds its version beside the original instead of hiding it (a track with the
+/// same name and size as an earlier folder's is the same file and is listed once). Ids are `<folder>|<archive path>`. Listed with the newest
 /// folder first (a mod, then Zero Hour, then Generals), battle themes by faction, then victory and defeat, cinematics
 /// and credits; clips under `MIN_TRACK` are not listed. `names` is each mod folder's name in the catalog (the heading of
 /// its tracks), else the folder's own name made readable. The game's data has no song titles (`Music.ini` names are `Game_USA_01`, the MP3 tags are empty), so
 /// the titles are the soundtrack's (`SOUNDTRACK`), with what each file is for as the note.
 pub fn zh_tracks(dirs: &[PathBuf], names: &HashMap<String, String>) -> Result<Vec<Track>, String> {
     let mut found: Vec<(usize, Track)> = Vec::new();
+    let mut seen: std::collections::HashSet<(String, u32)> = Default::default();
+    let mut dup = Vec::new();
     for (rank, dir) in dirs.iter().enumerate() {
         let album = zh_album(dir, names);
+        let folder = folder_name(dir);
+        dup.clear();
         for a in crate::generals::archives(dir) {
             let Ok(entries) = crate::generals::list(&a) else { continue };
             for e in entries.into_iter().filter(|e| is_zh_track(&e.name) && e.size >= MIN_TRACK) {
@@ -95,14 +100,20 @@ pub fn zh_tracks(dirs: &[PathBuf], names: &HashMap<String, String>) -> Result<Ve
                 if stem.to_ascii_lowercase().starts_with("silence") {
                     continue;
                 }
-                found.retain(|(_, t)| t.id != e.name);
+                let id = format!("{folder}|{}", e.name);
+                found.retain(|(_, t)| t.id != id);
+                if seen.contains(&(e.name.clone(), e.size)) {
+                    continue;
+                }
+                dup.push((e.name.clone(), e.size));
                 let (title, note) = match SOUNDTRACK.iter().find(|(f, _)| f.eq_ignore_ascii_case(stem)) {
                     Some((_, t)) => (t.to_string(), zh_title(stem)),
                     None => (zh_title(stem), String::new()),
                 };
-                found.push((rank, Track { id: e.name, title, album: album.clone(), note }));
+                found.push((rank, Track { id, title, album: album.clone(), note }));
             }
         }
+        seen.extend(dup.drain(..));
     }
     if found.is_empty() {
         return Err("No music found in the game's archives".into());
@@ -111,12 +122,17 @@ pub fn zh_tracks(dirs: &[PathBuf], names: &HashMap<String, String>) -> Result<Ve
     Ok(found.into_iter().map(|(_, t)| t).collect())
 }
 
-/// The MP3 `id` (an archive path from `zh_tracks`) from the folder with the highest priority that has it.
+fn folder_name(dir: &Path) -> String {
+    dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The MP3 `id` (`<folder>|<archive path>`, from `zh_tracks`) from that folder.
 pub fn zh_audio(dirs: &[PathBuf], id: &str) -> Result<Vec<u8>, String> {
+    let (folder, id) = id.split_once('|').ok_or("not a music track")?;
     if !is_zh_track(id) {
         return Err("not a music track".into());
     }
-    for dir in dirs.iter().rev() {
+    for dir in dirs.iter().rev().filter(|d| folder_name(d) == folder) {
         for a in crate::generals::archives(dir).into_iter().rev() {
             let Ok(entries) = crate::generals::list(&a) else { continue };
             if let Some(e) = entries.iter().find(|e| e.name == id) {
@@ -154,7 +170,7 @@ fn zh_album(dir: &Path, names: &HashMap<String, String>) -> String {
     } else if dir.join("INI.big").is_file() {
         "Generals".into()
     } else {
-        let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let folder = folder_name(dir);
         names.get(&folder).cloned().unwrap_or_else(|| pretty(&folder))
     }
 }
@@ -556,15 +572,18 @@ mod tests {
             std::fs::write(d.join(ini), crate::generals::test_big(&[])).unwrap();
         }
         let song = |tag: &[u8]| [tag, &vec![0u8; MIN_TRACK as usize][..]].concat();
-        let (old, credits, silence, new, gla) = (song(b"old"), song(b"c"), song(b"s"), song(b"new"), song(b"g"));
+        let (old, credits, silence, new, gla) = (song(b"old"), song(b"c"), song(b"s"), song(b"newer"), song(b"g"));
         std::fs::write(g.join("Music.big"), crate::generals::test_big(&[("Data\\Audio\\Tracks\\USA_01.mp3", &old), ("Data\\Audio\\Tracks\\End_Credits.mp3", &credits), ("Data\\Audio\\Tracks\\Silence60.mp3", &silence), ("Data\\Audio\\Tracks\\End_USA.mp3", b"clip")])).unwrap();
         std::fs::write(z.join("MusicZH.big"), crate::generals::test_big(&[("Data\\Audio\\Tracks\\USA_01.mp3", &new), ("Data\\Audio\\Tracks\\GLA_10.mp3", &gla)])).unwrap();
         let dirs = vec![g, z];
         let tracks = zh_tracks(&dirs, &HashMap::new()).unwrap();
         let got: Vec<(&str, &str, &str)> = tracks.iter().map(|t| (t.album.as_str(), t.title.as_str(), t.note.as_str())).collect();
-        assert_eq!(got, vec![("Zero Hour", "Fight For Peace", "USA 1"), ("Zero Hour", "Resistance", "GLA 10"), ("Generals", "Credits", "")]);
-        assert!(zh_audio(&dirs, "data\\audio\\tracks\\usa_01.mp3").unwrap().starts_with(b"new"));
-        assert!(zh_audio(&dirs, "data\\ini\\music.ini").is_err());
+        assert_eq!(got, vec![("Zero Hour", "Fight For Peace", "USA 1"), ("Zero Hour", "Resistance", "GLA 10"), ("Generals", "Fight For Peace", "USA 1"), ("Generals", "Credits", "")]);
+        // a replaced track keeps both versions, each read from its own folder
+        assert!(zh_audio(&dirs, &tracks[0].id).unwrap().starts_with(b"newer"));
+        assert!(zh_audio(&dirs, &tracks[2].id).unwrap().starts_with(b"old"));
+        assert!(zh_audio(&dirs, "z|data\\ini\\music.ini").is_err());
+        assert!(zh_audio(&dirs, "data\\audio\\tracks\\usa_01.mp3").is_err());
         std::fs::remove_dir_all(&t).ok();
     }
 
