@@ -900,11 +900,23 @@ fn official_dirs(app: &tauri::AppHandle, game_dir: &Path, mod_folders: Option<Ve
     Ok(dirs)
 }
 
-/// The soundtrack of the game on screen, read from the player's own files: Zero Hour with the original Generals and the
-/// selected mods, or Red Alert 2 with Yuri's Revenge.
+/// Zero Hour's music folders: the original Generals, Zero Hour and every installed mod, whether or not it is selected.
+fn music_dirs(app: &tauri::AppHandle, game_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut dirs = official_dirs(app, game_dir, None)?;
+    for m in catalog()? {
+        let d = mods_dir(app)?.join(&m.path);
+        if d.is_dir() {
+            dirs.push(d);
+        }
+    }
+    Ok(dirs)
+}
+
+/// The soundtrack of the game on screen, read from the player's own files: Zero Hour with the original Generals and every
+/// installed mod, or Red Alert 2 with Yuri's Revenge.
 #[tauri::command]
-async fn music_tracks(app: tauri::AppHandle, game: String, game_dir: PathBuf, mod_folders: Option<Vec<String>>) -> Result<Vec<music::Track>, String> {
-    let dirs = if game == "ra2" { Vec::new() } else { official_dirs(&app, &game_dir, mod_folders)? };
+async fn music_tracks(app: tauri::AppHandle, game: String, game_dir: PathBuf) -> Result<Vec<music::Track>, String> {
+    let dirs = if game == "ra2" { Vec::new() } else { music_dirs(&app, &game_dir)? };
     let names = catalog()?.into_iter().map(|m| (m.path, m.name)).collect();
     tauri::async_runtime::spawn_blocking(move || if game == "ra2" { music::ra2_tracks(&game_dir) } else { music::zh_tracks(&dirs, &names) })
         .await
@@ -913,10 +925,10 @@ async fn music_tracks(app: tauri::AppHandle, game: String, game_dir: PathBuf, mo
 
 /// One track's audio as raw bytes (an `ArrayBuffer` on the page): MP3 for Zero Hour, 16-bit WAV for Red Alert 2.
 #[tauri::command]
-async fn music_audio(app: tauri::AppHandle, game: String, game_dir: PathBuf, mod_folders: Option<Vec<String>>, id: String) -> Result<tauri::ipc::Response, String> {
+async fn music_audio(app: tauri::AppHandle, game: String, game_dir: PathBuf, id: String) -> Result<tauri::ipc::Response, String> {
     // Linux: without GStreamer's audio output the web view aborts and takes the launcher with it.
     music::playback_check(game != "ra2")?;
-    let dirs = if game == "ra2" { Vec::new() } else { official_dirs(&app, &game_dir, mod_folders)? };
+    let dirs = if game == "ra2" { Vec::new() } else { music_dirs(&app, &game_dir)? };
     let bytes = tauri::async_runtime::spawn_blocking(move || if game == "ra2" { music::ra2_audio(&game_dir, &id) } else { music::zh_audio(&dirs, &id) })
         .await
         .map_err(|e| e.to_string())??;
