@@ -738,7 +738,7 @@ jobs:
           path: ~/.cargo/bin/cargo-tauri*
           key: tauri-cli-2.12.4-${{ runner.os }}
       - if: steps.tauri-cli.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-binstall
       - if: steps.tauri-cli.outputs.cache-hit != 'true'
