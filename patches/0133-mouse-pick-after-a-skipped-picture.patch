@@ -1,0 +1,25 @@
+In a big game the cursor flickered between the right one and the ground's (move, plain arrow) with the pointer held still, and clicks on units and buildings often missed (Linux report at 11520x2160, Enhanced renderer, maps with water reflections). A loop without a picture (0115, the late simulation catching up) still rendered the water reflection, whose visibility pass marks nearly every object hidden until the main pass puts it back; with no main pass, the mouse pick that follows saw no units or buildings. The reflection and projected shadow textures only feed the picture, so a loop without one now leaves them out (a little faster as well). View only.
+
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+index 16da36a..7d4cffd 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DDisplay.cpp
+@@ -2156,12 +2156,16 @@ AGAIN:
+                                            //-LORENZEN
+ 
+ 
+-			if (TheWaterRenderObj && (TheGlobalData->m_waterType == 2 || TheWaterRenderObj->wantsMirrorUpdate()))
++			// Rallypoint: these textures only feed this loop's picture, so a loop without one (GameEngine.cpp planNextFrame)
++			// leaves them out. The reflection's visibility pass also marks nearly every object hidden until the main pass
++			// runs, so after a loop without a picture the mouse pick missed whatever was under the cursor.
++			const Bool pictureSkipped = TheFramePacer->isPictureSkipped();
++			if (!pictureSkipped && TheWaterRenderObj && (TheGlobalData->m_waterType == 2 || TheWaterRenderObj->wantsMirrorUpdate()))
+ 				TheWaterRenderObj->updateRenderTargetTextures(primaryW3DView->get3DCamera());	//do a render into each texture
+ 
+ 			//Can't render into textures while rendering to screen so these textures need to be updated
+ 			//before we enter main rendering loop.
+-			if (TheW3DProjectedShadowManager)
++			if (!pictureSkipped && TheW3DProjectedShadowManager)
+ 				TheW3DProjectedShadowManager->updateRenderTargetTextures();
+ 		}
+ 
