@@ -13,6 +13,12 @@
 
 **Zero Hour: any official map, on any mod.** A map that ships with another game (a Shockwave map, say) now plays on whatever you have loaded. The launcher unpacks it for the game and removes the copy at the next launch, so your Maps list stays yours.
 
+**Also in this release:**
+
+- **Clicks land in big games.** In long, busy games the cursor could flicker to the plain arrow and a click would miss the unit under it. It now picks the right thing every time.
+- **Music list covers every mod.** The player lists the tracks of each mod you have installed, not only the selected ones.
+- **Linux music plays cleanly.** No more skips and crackle. The visualisers still move.
+
 Classic Red Alert 2 without Yuri's Revenge is not in this build. Red Alert 2 has been played a lot on Linux and under wine, much less on a real Mac or Windows PC, so if something looks off, **the Debug logs button** in Settings bundles everything needed for a report.
 
 ## Rallypoint 1.2.1
