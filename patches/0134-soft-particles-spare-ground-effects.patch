@@ -1,0 +1,234 @@
+Soft particles fade over at most the particle's own radius; ground aligned particles are not faded
+
+The Enhanced renderer faded every particle draw over a fixed 14 world units (18 on macOS) where it met geometry, so
+ground effects vanished: radiation and toxin pools are flat particles about 1 unit above the ground (left at about 10%),
+and the blinking lights of China mines are small flares at the ground. VkGfx_SoftDraws now takes the fade distance
+instead of a bool: half the largest particle's size, capped by the old distance. Ground aligned point groups are still
+particle draws but are not faded. Picture only, no simulation change.
+
+diff --git a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp
+index d5336f8..e68acdb 100644
+--- a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp
++++ b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp
+@@ -41,7 +41,7 @@ namespace
+ // ---- log ------------------------------------------------------------------------------------------------------------------
+ 
+ static VkGfx_Settings g_cfg;
+-static bool g_softDraw = false;		// the draws being issued are particles (see VkGfx_SoftDraws)
++static float g_softDraw = 0.0f;		// the draws being issued are particles, faded over at most this many world units (see VkGfx_SoftDraws)
+ 
+ void Log(const char* fmt, ...)
+ {
+@@ -2038,7 +2038,7 @@ private:
+ 		}
+ 		if (soft)
+ 		{
+-			u.softA[0] = m_matrix[3][10]; u.softA[1] = m_matrix[3][14]; u.softA[2] = g_postCfg.softParticles;
++			u.softA[0] = m_matrix[3][10]; u.softA[1] = m_matrix[3][14]; u.softA[2] = std::min(g_postCfg.softParticles, g_softDraw);
+ 			// additive style blends fade the colour, multiplying ones (dark smoke: zero, source colour) fade towards white, the others the alpha
+ 			const DWORD sb = m_renderStates[D3DRS_SRCBLEND], db = m_renderStates[D3DRS_DESTBLEND];
+ 			u.softA[3] = sb == 2 ? 2.0f : (sb == 1 ? (db == 3 ? 3.0f : 2.0f) : 1.0f);
+@@ -2392,8 +2392,8 @@ void VkGfx_BeginScene3D(float sunX, float sunY, float sunZ)
+ }
+ bool VkGfx_ShadowMapsActive() { return g_sh.on && B.postOn && B.ready; }
+ void VkGfx_SuppressSceneDraws(bool s) { g_sh.suppress = s; }
+-void VkGfx_SoftDraws(bool soft) { g_softDraw = soft; }
+-bool VkGfx_SoftDrawsActive() { return g_softDraw; }
++void VkGfx_SoftDraws(float fade) { g_softDraw = fade; }
++float VkGfx_SoftDrawsActive() { return g_softDraw; }
+ void VkGfx_EndScene3D()
+ {
+ 	if (!B.ready || !B.postOn || B.stage != 0) return;
+@@ -2408,8 +2408,8 @@ void MetalFx_Configure(int post, int bloom, int ao, int aoHalf, int fxaa, int li
+ void MetalFx_ConfigureLook(float bloomStrength, int colorLook, float sharpen, float vignette, int softParticles, int smokeShading);
+ void MetalFx_BeginScene3D(float sunX, float sunY, float sunZ);
+ void MetalFx_EndScene3D(void);
+-void MetalFx_SoftDraws(int soft);
+-int  MetalFx_SoftDrawsActive(void);
++void MetalFx_SoftDraws(float fade);
++float MetalFx_SoftDrawsActive(void);
+ void MetalFx_ScorchRelief(float strength);
+ void MetalFx_ClearDynamicLights(void);
+ void MetalFx_AddDynamicLight(const float pos[3], const float color[3], float range);
+@@ -2429,8 +2429,8 @@ IDirect3D8* WINAPI VkGfx_Direct3DCreate8(UINT) { return nullptr; }
+ void VkGfx_BeginScene3D(float x, float y, float z) { MetalFx_BeginScene3D(x, y, z); }
+ bool VkGfx_ShadowMapsActive() { return false; }
+ void VkGfx_SuppressSceneDraws(bool) {}
+-void VkGfx_SoftDraws(bool soft) { MetalFx_SoftDraws(soft ? 1 : 0); }
+-bool VkGfx_SoftDrawsActive() { return MetalFx_SoftDrawsActive() != 0; }
++void VkGfx_SoftDraws(float fade) { MetalFx_SoftDraws(fade); }
++float VkGfx_SoftDrawsActive() { return MetalFx_SoftDrawsActive(); }
+ void VkGfx_EndScene3D() { MetalFx_EndScene3D(); }
+ void VkGfx_SetSceneLighting(const float*, const float*) {}
+ void VkGfx_SetGameTime(float) {}
+@@ -2451,8 +2451,8 @@ IDirect3D8* WINAPI VkGfx_Direct3DCreate8(UINT) { return nullptr; }
+ void VkGfx_BeginScene3D(float, float, float) {}
+ bool VkGfx_ShadowMapsActive() { return false; }
+ void VkGfx_SuppressSceneDraws(bool) {}
+-void VkGfx_SoftDraws(bool) {}
+-bool VkGfx_SoftDrawsActive() { return false; }
++void VkGfx_SoftDraws(float) {}
++float VkGfx_SoftDrawsActive() { return 0.0f; }
+ void VkGfx_EndScene3D() {}
+ void VkGfx_SetSceneLighting(const float*, const float*) {}
+ void VkGfx_SetGameTime(float) {}
+diff --git a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.h b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.h
+index bbf0c2d..60464de 100644
+--- a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.h
++++ b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.h
+@@ -45,8 +45,8 @@ bool VkGfx_Requested();
+ IDirect3D8* WINAPI VkGfx_Direct3DCreate8(UINT sdkVersion);
+ void VkGfx_BeginScene3D(float sunX, float sunY, float sunZ);
+ bool VkGfx_ShadowMapsActive();
+-void VkGfx_SoftDraws(bool soft);			// following draws are particles: the native renderer fades them where they meet geometry
+-bool VkGfx_SoftDrawsActive();
++void VkGfx_SoftDraws(float fade);			// following draws are particles (0 = they are not): the native renderer fades them over at most `fade` world units where they meet geometry
++float VkGfx_SoftDrawsActive();
+ void VkGfx_SuppressSceneDraws(bool suppress);		// the engine's own shadow draws to the back buffer are dropped while set
+ void VkGfx_EndScene3D();
+ void VkGfx_SetSceneLighting(const float ambient[3], const float diffuse[3]);		// the map's light colours (for the colour of the haze)
+diff --git a/Core/Libraries/Source/WWVegas/WW3D2/pointgr.cpp b/Core/Libraries/Source/WWVegas/WW3D2/pointgr.cpp
+index 20e59f8..1a9c60d 100644
+--- a/Core/Libraries/Source/WWVegas/WW3D2/pointgr.cpp
++++ b/Core/Libraries/Source/WWVegas/WW3D2/pointgr.cpp
+@@ -90,6 +90,18 @@
+ #include "sortingrenderer.h"
+ #include "gfx_vulkan.h"
+ 
++// How far the Enhanced renderer fades these particles where they meet geometry (VkGfx_SoftDraws): at most the radius of
++// the largest one, since a fixed distance erased small flares near the ground such as the lights of mines. Ground aligned
++// particles (radiation and toxin pools) lie flat on the ground on purpose: still particle draws, but not faded at all.
++static float Soft_Particle_Fade(bool billboard, const float *sizes, float default_size, int count)
++{
++	const float no_fade = 0.001f;
++	if (!billboard) return no_fade;
++	float size = sizes ? 0.0f : default_size;
++	for (int i = 0; sizes && i < count; ++i) if (sizes[i] > size) size = sizes[i];
++	return 0.5f * size > no_fade ? 0.5f * size : no_fade;
++}
++
+ // Upgraded to DX8 2/2/01 HY
+ 
+ // static data members
+@@ -979,7 +991,7 @@ void PointGroupClass::Render(RenderInfoClass &rinfo)
+ 		DX8Wrapper::Set_Index_Buffer (indexbuffer, 0);
+ 		DX8Wrapper::Set_Vertex_Buffer (PointVerts);
+ 
+-		VkGfx_SoftDraws(true);		// particles: faded near geometry by the native Vulkan renderer
++		VkGfx_SoftDraws(Soft_Particle_Fade(Billboard, current_size, DefaultPointSize, PointCount));		// particles: faded near geometry by the Enhanced renderer
+ 		if ( sort )
+ 		{
+ 				SortingRendererClass::Insert_Triangles (0, delta / verticesperprimitive, 0, delta);
+@@ -988,7 +1000,7 @@ void PointGroupClass::Render(RenderInfoClass &rinfo)
+ 		{
+ 			DX8Wrapper::Draw_Triangles (0, delta / verticesperprimitive, 0, delta);
+ 		}
+-		VkGfx_SoftDraws(false);
++		VkGfx_SoftDraws(0.0f);
+ 
+ 		current+=delta;
+ 	}
+@@ -1898,12 +1910,12 @@ void PointGroupClass::RenderVolumeParticle(RenderInfoClass &rinfo, unsigned int
+ 			/// @todo lorenzen sez: precompute these params, above
+ 
+ 
+-			VkGfx_SoftDraws(true);
++			VkGfx_SoftDraws(Soft_Particle_Fade(Billboard, current_size, DefaultPointSize, PointCount));
+ 			if ( sort )
+ 					SortingRendererClass::Insert_Triangles (0, delta / verticesperprimitive, 0, delta);
+ 			else
+ 				DX8Wrapper::Draw_Triangles (0, delta / verticesperprimitive, 0, delta);
+-			VkGfx_SoftDraws(false);
++			VkGfx_SoftDraws(0.0f);
+ 
+ 
+ 			current+=delta;
+diff --git a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/sortingrenderer.cpp b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/sortingrenderer.cpp
+index bcb0468..03e0136 100644
+--- a/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/sortingrenderer.cpp
++++ b/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/sortingrenderer.cpp
+@@ -165,7 +165,7 @@ public:
+ 	unsigned short polygon_count;			// Polygon count to process (3 indices = one polygon)
+ 	unsigned short min_vertex_index;		// First index used in the vb
+ 	unsigned short vertex_count;			// Number of vertices used in vb
+-	bool soft;						// particle draw: the native Vulkan renderer fades it near geometry
++	float soft;						// particle draw: the native Vulkan renderer fades it near geometry, over at most this many world units
+ };
+ 
+ static DLListClass<SortingNodeStruct> sorted_list;
+@@ -585,7 +585,7 @@ void SortingRendererClass::Flush_Sorting_Pool()
+ 			state->min_vertex_index,
+ 			state->vertex_count);
+ 	}
+-	VkGfx_SoftDraws(false);
++	VkGfx_SoftDraws(0.0f);
+ 
+ 	// Release all references and return nodes back to the clean list for the frame...
+ 	for (node_id=0;node_id<overlapping_node_count;++node_id) {
+@@ -622,7 +622,7 @@ void SortingRendererClass::Flush()
+ 			DX8Wrapper::Set_Render_State(state->sorting_state);
+ 			VkGfx_SoftDraws(state->soft);
+ 			DX8Wrapper::Draw_Triangles(state->start_index,state->polygon_count,state->min_vertex_index,state->vertex_count);
+-			VkGfx_SoftDraws(false);
++			VkGfx_SoftDraws(0.0f);
+ 			DX8Wrapper::Release_Render_State();
+ 			Release_Refs(state);
+ 			clean_list.Add_Head(state);
+diff --git a/cmake/dx8_stub/metal_backend.h b/cmake/dx8_stub/metal_backend.h
+index 4b441e2..f9892f0 100644
+--- a/cmake/dx8_stub/metal_backend.h
++++ b/cmake/dx8_stub/metal_backend.h
+@@ -348,8 +348,8 @@ int  MetalFx_Active(void);
+ void MetalFx_Configure(int post, int bloom, int ao, int aoHalf, int fxaa, int lights, float lightStrength);
+ void MetalFx_BeginScene3D(float sunX, float sunY, float sunZ);
+ void MetalFx_EndScene3D(void);
+-void MetalFx_SoftDraws(int soft);
+-int  MetalFx_SoftDrawsActive(void);
++void MetalFx_SoftDraws(float fade);
++float MetalFx_SoftDrawsActive(void);
+ void MetalFx_ScorchRelief(float strength);
+ void MetalFx_ClearDynamicLights(void);
+ void MetalFx_AddDynamicLight(const float pos[3], const float color[3], float range);
+diff --git a/cmake/dx8_stub/metal_fx.inl b/cmake/dx8_stub/metal_fx.inl
+index 4a2f77a..8e7967c 100644
+--- a/cmake/dx8_stub/metal_fx.inl
++++ b/cmake/dx8_stub/metal_fx.inl
+@@ -300,6 +300,7 @@ struct MetalFxState {
+     float projA = 0.0f, projB = 0.0f; // view depth from depth buffer: z = B / (d - A)
+     float sun[3] = { 0.5f, -0.4f, 0.75f };
+     bool soft = false, depthCopied = false;
++    float softFade = 0.0f;               // the particle draws' own limit on the fade distance (VkGfx_SoftDraws)
+     float scorchRelief = 0.0f;
+     float lightPos[kFxMaxLights][4], lightCol[kFxMaxLights][4];
+     int numLights = 0;
+@@ -591,7 +592,7 @@ static void FxBeforeDraw(MetalContext* ctx, const MetalDrawCall* dc, FSParams& f
+     }
+     // only blended draws that do not write depth (as in the Vulkan renderer): an opaque, alpha tested particle is left alone
+     if (g_fx.soft && g_fx.post && g_fx.softParticles && g_fx.depthCopied && g_fx.projB != 0.0f && dc->blendEnable && !dc->zWriteEnable && dc->zEnable) {
+-        fp.fx[1] = 18.0f;                    // fade distance in world units
++        fp.fx[1] = fminf(18.0f, g_fx.softFade);      // fade distance in world units
+         // how the fade is applied depends on the blend (D3DBLEND: 1 zero, 2 one, 3 source colour): additive draws fade their colour,
+         // multiplying ones (dark smoke) fade towards white, the rest fade their alpha and take the smoke shading
+         fp.fx[2] = dc->srcBlend == 2 ? 2.0f : (dc->srcBlend == 1 ? (dc->destBlend == 3 ? 3.0f : 2.0f) : 1.0f);
+@@ -659,10 +660,10 @@ extern "C" void MetalFx_EndScene3D(void)
+     @autoreleasepool { if (g_fx.scene) FxRunPost(ctx); }
+ }
+ 
+-extern "C" void MetalFx_SoftDraws(int soft)
++extern "C" void MetalFx_SoftDraws(float soft)
+ {
+     MetalContext* ctx = g_activeMetalCtx;
+-    g_fx.soft = soft != 0;
++    g_fx.soft = soft > 0.0f; g_fx.softFade = soft;
+     if (!ctx || !g_fx.soft || !g_fx.inScene || g_fx.depthCopied || !g_fx.post || !g_fx.softParticles || !g_fx.depthCopy) return;
+     // the first particle draw of the scene: a copy of the depth buffer so far, which the particles read
+     if (!ctx->enc || !ctx->cmd || !ctx->depthTex) return;
+@@ -677,7 +678,7 @@ extern "C" void MetalFx_SoftDraws(int soft)
+     if (!s_logged++) fprintf(stderr, "[fx] soft particles: depth copied for the first particle draw\n");
+ }
+ 
+-extern "C" int MetalFx_SoftDrawsActive(void) { return g_fx.soft ? 1 : 0; }
++extern "C" float MetalFx_SoftDrawsActive(void) { return g_fx.soft ? g_fx.softFade : 0.0f; }
+ extern "C" void MetalFx_ScorchRelief(float strength) { g_fx.scorchRelief = strength; }
+ extern "C" void MetalFx_ClearDynamicLights(void) { g_fx.numLights = 0; }
+ 
