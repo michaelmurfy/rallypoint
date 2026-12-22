@@ -61,7 +61,7 @@ function musicElement() {
   a.muted = music.muted;
   a.addEventListener("ended", () => (music.repeat === "one" ? musicPlay(music.index) : musicNext(true)));
   for (const ev of ["play", "pause", "loadedmetadata"]) a.addEventListener(ev, musicNotify);
-  a.addEventListener("error", () => { if (a.src) { toast("That track could not be played", "bad"); musicNotify(); } });
+  a.addEventListener("error", () => { if (music.url) { toast("That track could not be played", "bad"); musicNotify(); } });
   if ("mediaSession" in navigator) {
     const ms = navigator.mediaSession;
     const on = (action, fn) => { try { ms.setActionHandler(action, fn); } catch { /* not supported here */ } };
@@ -74,8 +74,8 @@ function musicElement() {
 /** The analyser graph, made on the first play (a user gesture, so the audio context may start). */
 function musicGraph() {
   if (music.ctx) { if (music.ctx.state === "suspended") music.ctx.resume().catch(() => {}); return; }
-  // Linux: WebKitGTK's hand-over from a media element into Web Audio skips and crackles (CachyOS, PipeWire), so the
-  // element plays straight through GStreamer and the visualisers read a decoded copy of the track (`musicDecode`).
+  // Linux: WebKitGTK's Web Audio output buffers only about 15 ms and drops out on a busy machine (the element has 110),
+  // so the element plays straight through GStreamer and the visualisers read a decoded copy of the track (`musicDecode`).
   if (store.cfg.os === "linux") return;
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) return;
@@ -190,6 +190,14 @@ function musicApplyVolume() {
   else { a.volume = music.volume; a.muted = music.muted; }
 }
 
+/** Linux: a track as a `data:` URL. WebKitGTK streams a blob through a 2 MB ring buffer and reads it back wrong, so any
+ *  bigger track jumped about and crackled; GStreamer reads a `data:` URL straight from memory. */
+const musicDataUrl = (blob) => new Promise((ok, fail) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result); r.onerror = () => fail(r.error);
+  r.readAsDataURL(blob);
+});
+
 async function musicPlay(i) {
   const t = music.tracks[i];
   if (!t || music.fetching) return;
@@ -202,9 +210,10 @@ async function musicPlay(i) {
     if (musicNow() !== t) return; // another track was picked meanwhile
     if (store.cfg.os === "linux") musicDecode(bytes, t);
     const blob = new Blob([bytes], { type: t.id.endsWith(".mp3") ? "audio/mpeg" : "audio/wav" });
+    const url = store.cfg.os === "linux" ? await musicDataUrl(blob) : URL.createObjectURL(blob);
+    if (musicNow() !== t) return; // stopped while it was being read
     if (music.url) URL.revokeObjectURL(music.url);
-    music.url = URL.createObjectURL(blob);
-    a.src = music.url;
+    a.src = music.url = url;
     await a.play();
     if ("mediaSession" in navigator && window.MediaMetadata) {
       navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, album: t.album, artist: GAME_INFO[isRa2() ? "ra2" : "generals"].name });
@@ -218,7 +227,8 @@ async function musicPlay(i) {
 
 function musicToggle() {
   const a = musicElement();
-  if (music.index < 0 || !a.src) { musicLoad().then(() => music.tracks.length && musicPlay(music.shuffle ? musicRandom() : 0)); return; }
+  // `music.url`, not `a.src`: reading that back parses the whole URL, megabytes on Linux.
+  if (music.index < 0 || !music.url) { musicLoad().then(() => music.tracks.length && musicPlay(music.shuffle ? musicRandom() : 0)); return; }
   musicGraph();
   if (a.paused) a.play().catch(() => {}); else a.pause();
 }
@@ -410,7 +420,7 @@ function musicPage() {
   const seek = h("input", { type: "range", class: "mseek", min: "0", max: "1000", value: "0", "aria-label": "Position in the track" });
   let seeking = false;
   seek.addEventListener("input", () => { seeking = true; const a = music.audio; if (a && a.duration) cur.textContent = musicTime(seek.value / 1000 * a.duration); });
-  seek.addEventListener("change", () => { const a = music.audio; if (a && a.duration) a.currentTime = seek.value / 1000 * a.duration; seeking = false; });
+  seek.addEventListener("change", () => { const a = music.audio; if (a && isFinite(a.duration)) a.currentTime = seek.value / 1000 * a.duration; seeking = false; });
 
   const playBtn = h("button", { class: "mplay", type: "button", onclick: () => musicToggle() });
   const shuffleBtn = musicIconBtn("shuffle", "Shuffle", () => { music.shuffle = !music.shuffle; musicSave("shuffle", music.shuffle); musicNotify(); });
@@ -453,7 +463,7 @@ function musicPage() {
   }
 
   function draw() {
-    const t = musicNow(), a = music.audio, playing = musicPlaying();
+    const t = musicNow(), playing = musicPlaying();
     const albums = new Set(music.tracks.map((x) => x.album)).size;
     count.textContent = music.tracks.length ? `${music.tracks.length} tracks${albums > 1 ? ` from ${albums} albums` : ""}, from your own game files.` : "The soundtrack, from your own game files.";
     album.textContent = t ? [t.album, t.note].filter(Boolean).join(" \u00b7 ") : music.tracks.length ? "Ready" : "";
@@ -469,7 +479,6 @@ function musicPage() {
     fill(muteBtn, icon(music.muted || music.volume === 0 ? "volmute" : "volume"));
     muteBtn.title = muteBtn.ariaLabel = music.muted ? "Unmute" : "Mute";
     player.classList.toggle("playing", playing);
-    dur.textContent = musicTime(a && a.duration);
     if (music.loading) body.replaceChildren(h("div", { class: "card" }, skeletonLines(6)));
     else if (music.error) body.replaceChildren(callout("bad", music.error, h("button", { class: "btn small", onclick: () => { music.key = ""; musicLoad(); } }, "Try again")));
     else if (!musicArgs().gameDir) body.replaceChildren(h("div", { class: "card" }, emptyState("music", "No game files yet", "The music comes from your own copy of the game.", h("button", { class: "btn", onclick: () => go("settings") }, "Find game files"))));
@@ -477,6 +486,7 @@ function musicPage() {
   }
   function tick() {
     const a = music.audio;
+    dur.textContent = musicTime(a && a.duration); // here, not in draw(): WebKitGTK may only know it a moment after the start
     if (a && !seeking) { cur.textContent = musicTime(a.currentTime); seek.value = a.duration ? String(Math.round(a.currentTime / a.duration * 1000)) : "0"; }
     seek.style.setProperty("--p", `${seek.value / 10}%`);
   }
@@ -510,7 +520,7 @@ function musicMini() {
   const pos = () => { const a = music.audio; bar.style.setProperty("--p", a && a.duration ? `${(a.currentTime / a.duration) * 100}%` : "0%"); };
   function draw() {
     const t = musicNow(), playing = musicPlaying();
-    const show = !!t && !!music.audio && !!music.audio.src;
+    const show = !!t && !!music.url;
     if (show && el.hidden) { el.hidden = false; el.classList.add("arriving"); setTimeout(() => el.classList.remove("arriving"), 260); }
     if (!show) el.hidden = true;
     if (show && !stopVis) { stopVis = musicCanvas(canvas, () => "mini"); timer = setInterval(pos, 500); }
