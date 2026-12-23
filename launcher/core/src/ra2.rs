@@ -19,10 +19,10 @@ pub const ENHANCEMENTS_ENV: &str = "RA2_NATIVE_ENHANCEMENTS";
 /// Environment variable for the presentation settings, `Key=value;Key=value`. Kept for the native port's graphics lane.
 pub const GFX_ENV: &str = "RA2_GFX";
 
-/// Values the launcher may store for `ui_scale` (0 = Automatic, from the screen height).
+/// Values the launcher may store for `ui_scale` (0 = Automatic: nothing is sent and the engine goes by the screen height, patch 0125).
 pub const UI_SCALE_CHOICES: &[u32] = &[1, 2, 3];
-/// Values for `world_zoom` in percent (0 = Automatic: the screen's own pixels).
-pub const WORLD_ZOOM_CHOICES: &[u32] = &[150, 200];
+/// Values for `world_zoom` in percent (0 = Automatic, as above; 100 = the screen's own pixels, however small they are).
+pub const WORLD_ZOOM_CHOICES: &[u32] = &[100, 150, 200];
 
 /// Checks width/height (0×0 = the display's own size, resolved by the engine to its native pixels),
 /// the interface size and the world zoom. A half-set size is refused: the engine reads both or neither.
@@ -54,29 +54,27 @@ pub struct Ra2Gfx {
     pub scale: String,
     /// 0..2: a soft copy over the nearest/integer picture.
     pub smooth: u8,
-    /// "", "scale2x" or "off": the sprite upscaler ("" = the 2x anti-aliased one).
-    pub sprites: String,
     /// 0..2: glow on very bright things (lasers, superweapons).
     pub bloom: u8,
     /// 0..2: darker corners.
     pub vignette: u8,
     /// "", "warm", "cool" or "vivid".
     pub grade: String,
-    /// The mouse wheel glides to its zoom.
-    pub zoom_smooth: bool,
-    /// Zoom out further and in closer.
-    pub zoom_wide: bool,
+    /// 0, 2 or 3: vehicles, aircraft and voxel turrets at that many times the detail. Costs processor time per unit.
+    pub hd_vehicles: u8,
+    /// The mouse wheel or a trackpad pinch zooms the map in play.
+    pub wheel_zoom: bool,
 }
 
 impl Ra2Gfx {
     pub fn validate(&self) -> Result<(), String> {
         let ok = |v: &str, allowed: &[&str]| v.is_empty() || allowed.contains(&v);
         if !ok(&self.scale, &["nearest", "integer", "bilinear", "sharp"])
-            || !ok(&self.sprites, &["scale2x", "off"])
             || !ok(&self.grade, &["warm", "cool", "vivid"])
             || self.smooth > 2
             || self.bloom > 2
             || self.vignette > 2
+            || ![0, 2, 3].contains(&self.hd_vehicles)
         {
             return Err("Unknown graphics setting".into());
         }
@@ -92,9 +90,6 @@ impl Ra2Gfx {
         if self.smooth > 0 {
             v.push(format!("Smooth={}", self.smooth));
         }
-        if !self.sprites.is_empty() {
-            v.push(format!("Sprites={}", self.sprites));
-        }
         if self.bloom > 0 {
             v.push(format!("Bloom={}", self.bloom));
         }
@@ -103,12 +98,6 @@ impl Ra2Gfx {
         }
         if !self.grade.is_empty() {
             v.push(format!("Grade={}", self.grade));
-        }
-        if self.zoom_smooth {
-            v.push("ZoomSmooth=1".into());
-        }
-        if self.zoom_wide {
-            v.push("ZoomRange=wide".into());
         }
         (!v.is_empty()).then(|| v.join(";"))
     }
@@ -268,20 +257,23 @@ mod tests {
         let g = Ra2Gfx {
             scale: "sharp".into(),
             smooth: 0,
-            sprites: "scale2x".into(),
             bloom: 1,
             vignette: 2,
             grade: "warm".into(),
-            zoom_smooth: true,
-            zoom_wide: true,
+            hd_vehicles: 2,
+            wheel_zoom: true,
         };
         assert!(g.validate().is_ok());
         assert_eq!(
             g.env_value().as_deref(),
-            Some("Scale=sharp;Sprites=scale2x;Bloom=1;Vignette=2;Grade=warm;ZoomSmooth=1;ZoomRange=wide")
+            Some("Scale=sharp;Bloom=1;Vignette=2;Grade=warm")
         );
         assert!(Ra2Gfx { scale: "x;Bloom=2".into(), ..Default::default() }.validate().is_err());
         assert!(Ra2Gfx { bloom: 3, ..Default::default() }.validate().is_err());
+        assert!(Ra2Gfx { hd_vehicles: 1, ..Default::default() }.validate().is_err());
+        // settings of the engine before this one are dropped, not an error
+        let old: Ra2Config = serde_json::from_str("{\"gfx\":{\"bloom\":1,\"sprites\":\"off\",\"zoom_smooth\":true,\"zoom_wide\":true}}").unwrap();
+        assert_eq!(old.gfx, Ra2Gfx { bloom: 1, ..Default::default() });
         // an old config file without the field loads as the defaults
         let c: Ra2Config = serde_json::from_str("{\"windowed\":true}").unwrap();
         assert_eq!(c.gfx, Ra2Gfx::default());

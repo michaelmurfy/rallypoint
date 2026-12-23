@@ -1,0 +1,121 @@
+diff --git a/platform/sdl/enhancements.cpp b/platform/sdl/enhancements.cpp
+index 7d1ca28..ae9cd8b 100644
+--- a/platform/sdl/enhancements.cpp
++++ b/platform/sdl/enhancements.cpp
+@@ -119,6 +119,7 @@ bool mod_restarts = true;               // the app starts again for a new mod (n
+ bool mod_row() { return mod_list != nullptr; }
+ void (*store_set)(const char *key, const char *value) = nullptr;
+ bool loaded = false;
++bool sizes_chosen = false;   // Rallypoint patch 0125: the launcher asked for an interface size or a map zoom of its own
+ 
+ const Row *find_row(const std::string &key)
+ {
+@@ -136,6 +137,10 @@ const std::string &default_value(const Row &r)
+     static const std::string on = "on";
+     if (std::string(r.key) == "zoomgestures") return on;
+ #endif
++    // Rallypoint patch 0125: menus and loading screens fill the display's height (an 800x600 panel is a stamp on a
++    // 1440 or 2160 line display). The Original preset still turns it off.
++    static const std::string fit = "fit";
++    if (std::string(r.key) == "menufill") return fit;
+     return r.values[0];
+ }
+ 
+@@ -181,6 +186,7 @@ void load()
+             std::string item = s.substr(at, end - at);
+             size_t eq = item.find('=');
+             if (eq != std::string::npos) set_value(current, item.substr(0, eq), item.substr(eq + 1));
++            if (item.compare(0, 7, "uisize=") == 0 || item.compare(0, 8, "mapzoom=") == 0) sizes_chosen = true;
+             at = end + 1;
+         }
+         store_set = nullptr;
+@@ -442,6 +448,10 @@ int ra2_enh_hd_vehicles(void)
+ // are independent, each relative to the picture's base scale.
+ namespace {
+ constexpr int kSidebarMinHeight = 360;     // three cameo rows below the radar and tabs (tried at 384: plays)
++// Rallypoint patch 0125: a strip has 60 build buttons (SelectButton[ID * 60 + slot]), 30 rows of two. A sidebar of more
++// than 1801 rows makes a 31st, whose buttons are the next strip's: the button list loops and the game dies while loading
++// (every 2160 line display). 1800 rows are the most; a taller screen shows them larger, as an interface size does.
++constexpr int kSidebarMaxHeight = 1800;
+ int sidebar_for = 0, sidebar_rows = 0;     // the last screen height asked about and the answer
+ }
+ // Whether the sidebar's bottom buttons (the two cameo scroll buttons, 27 rows tall) lie inside
+@@ -517,8 +527,17 @@ extern "C" int ra2_enh_sidebar_rows_for(int screen_height)
+         while (h < screen_height && !ra2_enh_sidebar_buttons_inside(h)) h += 2;   // a few rows less enlarged
+         if (h > screen_height) h = screen_height;
+     }
++    if (h > kSidebarMaxHeight) {
++        h = kSidebarMaxHeight;
++        while (!ra2_enh_sidebar_buttons_inside(h)) h -= 2;
++    }
+     return h;
+ }
++extern "C" int ra2_enh_sizes_chosen(void)
++{
++    load();
++    return sizes_chosen;
++}
+ extern "C" int ra2_enh_sidebar_height(int screen_height)
+ {
+     int h = ra2_enh_sidebar_rows_for(screen_height);
+diff --git a/platform/sdl/host.cpp b/platform/sdl/host.cpp
+index 5cfbc99..d20a46b 100644
+--- a/platform/sdl/host.cpp
++++ b/platform/sdl/host.cpp
+@@ -3115,7 +3115,7 @@ void ra2_host_set_menu_fill(int mode)
+     bool on = mode == 1, fit = mode == 2;
+     if (on != menu_fill_on || fit != menu_scale_fit)
+         fprintf(stderr, "host: menu fill %s\n", on ? "blurred backdrop" : fit ? "scale to fit" : "off");
+-    menu_fill_on = on;
++    menu_fill_on = on || fit;   // Rallypoint patch 0125: scaled to fit, the sides show the blurred menu too, not black
+     menu_scale_fit = fit;
+     layout_dirty = true;
+     redraw();
+diff --git a/platform/sdl/main.cpp b/platform/sdl/main.cpp
+index 79c6322..09bc402 100644
+--- a/platform/sdl/main.cpp
++++ b/platform/sdl/main.cpp
+@@ -160,6 +160,8 @@ void enhancement_set(const char *key, const char *value)
+ #ifdef RA2_NATIVE_GAME
+ #include <string>
+ extern "C" int ra2_enh_sidebar_height(int screen_height);   // platform/sdl/enhancements.cpp
++extern "C" int ra2_enh_sidebar_rows_for(int screen_height);
++extern "C" int ra2_enh_sizes_chosen(void);
+ void ra2_enhancements_store(std::string (*get)(const char *), void (*set)(const char *, const char *));
+ void ra2_enhancements_mods(std::vector<std::string> (*list)(), const char *running, void (*switch_to)(const char *),
+                            bool restarts);
+@@ -726,14 +728,33 @@ int main(int argc, char **argv)
+             }
+         }
+         if (dw > 0 && dh > 0) {
++            fprintf(stderr, "display: no size passed: the primary display's %dx%d\n", dw, dh);
++            // Rallypoint patch 0125: on a display of many small pixels (1700 lines or more: 4K, 5K, a MacBook's) the
++            // game's screen is a half (third, quarter) of the display each way and every pixel is shown as a whole
++            // block, so the units, the sidebar, the command bar and the text are as large as on a 1080 line display.
++            // Not when the player chose an interface size or a map zoom: those are of the display's own pixels.
++            int f = dh / 1080 > 1 ? dh / 1080 : dh >= 1700 ? 2 : 1;
++            if (f > 1 && launch_fullscreen == 1 && !ra2_enh_sizes_chosen()) {
++                dw = dw / f & ~7;
++                dh = dh / f & ~1;
++                fprintf(stderr, "display: shown %d times larger: the game's screen is %dx%d\n", f, dw, dh);
++            }
+             launch_width = dw;
+             launch_height = dh;
+             ra2_launch_options(nullptr, nullptr, nullptr, dw, dh, launch_fullscreen, launch_no_audio ? 1 : 0);
+-            fprintf(stderr, "display: no size passed: the primary display's %dx%d\n", dw, dh);
+         } else {
+             fprintf(stderr, "display: no size passed and the display's size is unknown: the INI's resolution stands\n");
+         }
+     }
++    // Rallypoint patch 0125: a sidebar shown larger than the map takes more of the width (as the touch app's start above);
++    // without giving it back the whole picture shrank and had black bars above and below.
++    if ((launch_mode && launch_file || plain_start) && launch_width > 0 && launch_height > 0) {
++        int sidebar = ra2_enh_sidebar_rows_for(launch_height);
++        if (sidebar > 0 && sidebar < launch_height) {
++            int narrower = (int)(launch_width - 168 * ((double)launch_height / sidebar - 1) + 0.5) & ~7;
++            launch_width = narrower < 800 ? 800 : narrower;
++        }
++    }
+     // --width/--height: the game's own resolution setting (RA2MD.INI [Video], read from the write folder first).
+     if ((launch_mode && launch_file || plain_start) && launch_width > 0 && launch_height > 0 && write_dir)
+         app::set_ini_resolution(write_dir, data, launch_width, launch_height);

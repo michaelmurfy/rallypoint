@@ -126,6 +126,8 @@ pub const EFFECTS: &[(&str, &[&str], &str, bool)] = &[
     ("Vignette", &["yes", "no"], "no", true),
     ("SoftParticles", &["yes", "no"], "yes", true),
     ("SmokeShading", &["yes", "no"], "yes", true),
+    // engine patch 0135, both renderers
+    ("SurfaceRelief", &["yes", "no"], "yes", true),
 ];
 
 /// Every effect setting this platform shows, with the player's value or the default (what the Settings page lists).
@@ -152,6 +154,7 @@ pub const PRESETS: &[(&str, &[(&str, &str)])] = &[
             ("CloudShadows", "no"),
             ("WaterReflections", "no"),
             ("SmokeShading", "no"),
+            ("SurfaceRelief", "no"),
         ],
     ),
     ("balanced", &[]),
