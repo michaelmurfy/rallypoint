@@ -44,7 +44,7 @@
     "linux": {
       "deb": {
         "depends": ["libx11-6", "libfreetype6", "libvulkan1", "libasound2t64 | libasound2", "gstreamer1.0-plugins-good"],
-        "recommends": ["mesa-vulkan-drivers", "zip"]
+        "recommends": ["mesa-vulkan-drivers", "zip", "wine"]
       },
       "rpm": {
         "depends": ["libX11", "freetype", "vulkan-loader", "mesa-vulkan-drivers", "alsa-lib", "zip", "gstreamer1-plugins-good"]

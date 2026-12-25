@@ -1,0 +1,99 @@
+# NOTICE: WorldBuilder Qt front end
+
+Status: DRAFT, written before any code is imported (plan step S1). This is not legal advice. The review behind it is `TERMS.md` in this folder. UNVERIFIED marks what was not checked against a primary source. TODO marks what a later step or an answer from the user must fill in.
+
+Rallypoint's native WorldBuilder is derived from the Qt front end of the contraZH project. This file records where the code comes from and under which terms it is conveyed. It travels with every bundle that contains the editor (see `BUNDLE-LICENSES.md`).
+
+## 1. Origin
+
+| | |
+|---|---|
+| Project | contraZH, https://github.com/triatomic/contraZH ("Command and Conquer: Generals - Zero Hour - Modding Extensions") |
+| Commit reviewed | `47b7fb8` (full hash `47b7fb8d5cf8be191f5665cbd1896912ebbc307f`). The clone has one squashed commit |
+| Authors | **triatomic** (the only git author of the squashed clone), **Adriane** ("Deathscythe", named in the editor's title string and in `ChangeLog - Adriane.txt`), and contributors. Per-author attribution is UNVERIFIED: the Qt files carry no copyright headers and the history is squashed |
+| Parts taken | `GeneralsMD/Code/Tools/WorldBuilder/qt/` and the `src/WBQt*` bridge files, as listed in the patch header of the import (S2). Not taken: `res/*.bmp` and `res/*.ico`, the community branding and Discord link, the MCP bridge (`Core/Tools/WorldBuilderMcp`, `tools/worldbuilder_mcp`). See `PLAN.md` section 1 and `TERMS.md` sections 2.3 and 2.4 |
+| Upstream chain | contraZH is a fork of Andreas-W/GeneralsGameCode_Modding (https://github.com/Andreas-W/GeneralsGameCode_Modding), a fork of TheSuperHackers/GeneralsGameCode (https://github.com/TheSuperHackers/GeneralsGameCode), which builds on Electronic Arts' GPL release (https://github.com/electronicarts/CnC_Generals_Zero_Hour) |
+| Also see | the macOS port by dvcdsys and the other projects credited in the root `README.md` ("Credits and legal") |
+
+Source files keep their existing headers: the EA GPL header in `src/WBQtMapGenBridge.cpp`, and the Digia BSD-3 header in each `qt/3rdparty/qtwinmigrate/*` file. `TheSuperHackers @...` tags in copied code stay as they are. Files without a header are not given an invented copyright line. The origin is recorded in the patch header and here.
+
+## 2. License of the contraZH code
+
+GPL-3.0 with Electronic Arts' additional terms under GPL section 7. This is the same text as `engine/LICENSE.md` and `patches/LICENSE.md` in this repository: `diff` of contraZH's `LICENSE.md` at `47b7fb8` against `engine/LICENSE.md` shows no difference (TERMS section 1).
+
+The additional terms in short (the license file is authoritative):
+
+- No use of EA's trademarks or publicity rights to name or promote a modified version. No claim of affiliation with EA.
+- Any propagation or conveyance, of source or binary, must include EA's copyright notice and these terms.
+- Modified versions must be marked as modified and not presented as the original.
+- Indemnity of EA if you convey the program and take on contractual liability toward recipients.
+- EA's "as is" disclaimer supplements GPL sections 15 and 16.
+
+Open point (PLAN Q1): most files under `qt/` and 40 of 41 `src/WBQt*Bridge*.cpp` files have no license header. Rallypoint treats them as conveyed under contraZH's repository license (GPL-3.0 with EA's terms). The authors have not confirmed this. The question to them is drafted in `ISSUE-contrazh.md` (not posted). TODO: record their answer here.
+
+The patches that import and change this code are GPL-3.0 with EA's terms, not MIT (`patches/LICENSE.md`).
+
+## 3. Qt
+
+The editor uses the Qt toolkit (Qt Core, Gui, Widgets). Qt is a trademark of The Qt Company. Rallypoint is not endorsed by or affiliated with The Qt Company.
+
+- Qt is used under the **GNU Lesser General Public License version 3 (LGPLv3)**. Qt Base is also offered under GPL and commercial terms; Rallypoint relies on LGPLv3. This comes from Qt's published terms and was not re-checked on the day of writing (UNVERIFIED): https://www.qt.io/licensing and https://doc.qt.io/qt-5/licenses-used-in-qt.html.
+- Versions (policy in `PLAN.md` decision B, pending PLAN Q3):
+  - Qt 5.15.2: the Windows x86 reference build of the editor.
+  - Qt 6, floor 6.4: the native Linux and macOS editor. TODO: name the exact version when S3 pins it and add its source link here.
+- Qt is linked dynamically (`PLAN.md` decision C, PLAN Q2 pending). A user can replace the Qt libraries with their own build. If static linking is chosen instead, this section must also say how a user can relink, and list the notices of the libraries Qt bundles (zlib, libpng, freetype, harfbuzz, pcre2).
+- **Source offer.** The corresponding source of Qt 5.15.2 is at https://download.qt.io/archive/qt/5.15/5.15.2/ . The `qtbase` module is https://download.qt.io/archive/qt/5.15/5.15.2/submodules/qtbase-everywhere-src-5.15.2.tar.xz . That URL answered HTTP 200 when this file was written. The `official_releases` path for the same version answered 404, so do not use it. Rallypoint applies no patches to Qt. TODO: if that changes, publish the patches in this repository. TODO: mirror the tarball and its SHA-256 (TERMS section 3) so the link cannot rot.
+- **License texts.** They are not reproduced here and must not be typed from memory. TODO (S16, with the bundle change): take `LICENSE.LGPL3` and `LICENSE.GPL3` from the Qt source tarball above, put them in `third-party/qt/`, and ship them in every bundle that carries Qt.
+- Notices for third-party code inside Qt are listed at https://doc.qt.io/qt-5/licenses-used-in-qt.html . TODO: add the ones that apply once the exact Qt build and its features are fixed.
+
+## 4. qtwinmigrate (BSD-3-Clause)
+
+`qt/3rdparty/qtwinmigrate/` (`qmfcapp.*`, `qwinhost.*`, `qwinwidget.*`) comes from the Qt Solutions component qtwinmigrate, https://github.com/qtproject/qt-solutions (qtwinmigrate/src). It is BSD-3-Clause, not LGPL. It serves the Windows MFC-hosted editor and the Qt 6 port is expected to remove it (S3). Any bundle that contains it must reproduce the text below. contraZH's file says only `qmfcapp.*` is verbatim; local edits in `qwinhost.*` and `qwinwidget.*` are UNVERIFIED.
+
+The text below is copied from `qt/3rdparty/qtwinmigrate/LICENSE` of contraZH at `47b7fb8`:
+
+```text
+qmfcapp.h / qmfcapp.cpp are vendored verbatim from the Qt Solutions
+"qtwinmigrate" component (https://github.com/qtproject/qt-solutions,
+qtwinmigrate/src), which merges the MFC and Qt event loops.
+
+SPDX-License-Identifier: BSD-3-Clause
+Copyright (C) 2013 Digia Plc and/or its subsidiary(-ies).
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation
+    and/or other materials provided with the distribution.
+  * Neither the name of Digia Plc and its Subsidiary(-ies) nor the names of its
+    contributors may be used to endorse or promote products derived from this
+    software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```
+
+## 5. stb
+
+`stb_image_write.h` and `stb_image_resize.h` (under `Core/GameEngine/Include/GameNetwork/GenOnline/Vendor/stb_image/` in contraZH) are by Sean Barrett and others, dual-licensed as public domain or MIT (the choice is at the end of each file). contraZH's `QT-BUILD.md` says the PNG tracing overlay uses `stb_image` (the read side). UNVERIFIED: `stb_image.h` itself and its license block were not located in the review. TODO: when the files are imported, copy the license block from the end of each stb header into this section.
+
+## 6. Not endorsed
+
+Rallypoint and its WorldBuilder are not endorsed by or affiliated with Electronic Arts, the contraZH authors, the TheSuperHackers project or The Qt Company. *Command & Conquer*, *Generals*, *Zero Hour* and *Red Alert* are trademarks of EA. "WorldBuilder" is the name of EA's tool. Modified versions are marked as modified (GPL section 5(a) and EA's terms).
+
+## 7. To add when it applies
+
+- OpenAL Soft (LGPL-2.0-or-later) is used by contraZH's 64-bit build through vcpkg. It matters only if the whole 64-bit editor is ported. It is not part of this port.
+- The shaders linked into the contraZH exe (including `Trees.vso`): provenance UNVERIFIED (TERMS section 5).

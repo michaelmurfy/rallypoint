@@ -328,6 +328,7 @@ Rallypoint is built on other people's work. Every line of source a release is bu
 - [TheSuperHackers/GeneralsGameCode](https://github.com/TheSuperHackers/GeneralsGameCode), the community engine it grew into.
 - The macOS port by **dvcdsys** ([GeneralsGameCode-macOS](https://github.com/dvcdsys/GeneralsGameCode-macOS)), which `engine/` is a copy of.
 - [ModernGeneralsZH](https://github.com/JaChriCaeTob/ModernGeneralsZH) by JaChriCaeTob: the 64-bit Windows build and the Enhanced (Vulkan) renderer.
+- Map editor front end (planned, not yet in a release): from [contraZH](https://github.com/triatomic/contraZH) (commit `47b7fb8`) by triatomic, Adriane (Deathscythe) and contributors, GPL-3.0 with EA's additional terms. It uses [Qt](https://www.qt.io) under LGPLv3 (Qt 5.15.2 source: <https://download.qt.io/archive/qt/5.15/5.15.2/>) and qtwinmigrate (BSD-3-Clause, Digia). Details in [`docs/worldbuilder-qt/NOTICE`](docs/worldbuilder-qt/NOTICE).
 - Bundled with it: [DXVK](https://github.com/doitsujin/dxvk) (zlib), [miniaudio](https://github.com/mackron/miniaudio) (public domain), the [Vulkan headers](https://github.com/KhronosGroup/Vulkan-Headers) (Apache-2.0 or MIT), FFmpeg (LGPL, from vcpkg), [FreeType](https://freetype.org/) and the [DejaVu Sans](https://dejavu-fonts.github.io/) font (`fonts/LICENSE`). `third-party/README.md` lists each piece.
 
 **Red Alert 2 and Yuri's Revenge engine** (`ra2/native/`, `ra2/native-patches/`, `ra2/third-party/`): GPL-3.0-or-later.

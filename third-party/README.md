@@ -14,6 +14,7 @@ points the engine's CMake at these folders (`RTS_THIRD_PARTY_DIR`).
 | `miles` | TheSuperHackers/miles-sdk-stub `6e32700d7ba4b4713a03bf1f5ffc3b0ac8d17264` | GPL-3.0 (`LICENSE`): a stub, not Miles |
 | `miniaudio` | mackron/miniaudio `9634bedb5b5a2ca38c1ee7108a9358a4e233f14d` (0.11.25), `miniaudio.h` only | public domain / MIT-0 |
 | `dxvk` | doitsujin/dxvk 3.1.1, 64-bit `d3d8.dll` and `d3d9.dll` only (see `dxvk/README.md`) | zlib |
+| `qt` (not vendored yet, planned) | Qt 5.15.2 for the Windows x86 reference build of the WorldBuilder; Qt 6 (floor 6.4, exact version set in plan step S3) for the native Linux and macOS editor. Linked dynamically; Qt is not copied into this repository. Source: <https://download.qt.io/archive/qt/5.15/5.15.2/> (Qt 6 link: TODO). Texts to be added as `qt/LICENSE.LGPL3` and `qt/LICENSE.GPL3`, taken from the Qt source tarball (TODO, S16) | LGPLv3 (also offered as GPL and commercial). See `docs/worldbuilder-qt/NOTICE` |
 
 Not vendored, because they are not source we can reasonably carry: the vcpkg baseline and its ports (FFmpeg and
 friends, fetched by the 64-bit Windows job), pinned GitHub Actions, and tools the launcher downloads at run time

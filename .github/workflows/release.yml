@@ -722,6 +722,17 @@ jobs:
           path: launcher/src-tauri/ra2engine
       - if: runner.os != 'Windows'
         run: find launcher/src-tauri/ra2engine -type f \( -name yr-native -o -path '*/Contents/MacOS/*' \) -exec chmod 755 {} +
+      # The map editor is a Windows MFC program; Linux runs it under Wine from engine/editor (engine::editor).
+      - if: runner.os == 'Linux'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-windows
+          path: editor-windows
+      - if: runner.os == 'Linux'
+        run: |
+          mkdir -p launcher/src-tauri/engine/editor
+          cp editor-windows/WorldBuilderZH.exe editor-windows/msvcp140*.dll editor-windows/vcruntime140*.dll editor-windows/mfc*.dll launcher/src-tauri/engine/editor/
+          ls launcher/src-tauri/engine/editor
       # Artifacts lose the executable bit; the deb and rpm take the file mode from here.
       - if: runner.os == 'Linux'
         run: |
@@ -790,6 +801,7 @@ jobs:
           fi
           [ -f "$res/assets/Art/Textures/exscorch01.dds" ] || { echo "::error::the Enhanced renderer's assets folder is not among the bundled resources"; exit 1; }
           [ "$RUNNER_OS" != Linux ] || [ -f "$res/fonts/DejaVuSans.ttf" ] || { echo "::error::the menu font is not among the bundled resources"; exit 1; }
+          [ "$RUNNER_OS" != Linux ] || [ -f target/release/engine/editor/WorldBuilderZH.exe ] || { echo "::error::the map editor (engine/editor/WorldBuilderZH.exe) is not among the bundled resources"; exit 1; }
           case "$RUNNER_OS" in Windows) ra2=YRNative.exe ;; macOS) ra2=RA2.app/Contents/MacOS/RA2 ;; *) ra2=yr-native ;; esac
           [ -f "target/release/ra2engine/$ra2" ] || { echo "::error::the Red Alert 2 engine (ra2engine/$ra2) is not among the bundled resources"; exit 1; }
       - name: Collect installers

@@ -297,22 +297,49 @@ pub fn command(engine: &Path, game_dir: &Path, o: &LaunchOptions) -> Command {
 
 /// The map editor: started in the game folder like the engine, with the selected mod's layers (`mod_path`, the folder
 /// `mods::stack` made, or a single archive) and the base game, which the editor reads through the same variables.
-pub fn editor_command(editor: &Path, game_dir: &Path, base_game: Option<&Path>, mod_path: Option<&str>, map: Option<&Path>) -> Command {
-    let mut c = Command::new(editor);
+/// With `wine` (Linux) the Windows editor runs under it, and every path the editor reads is given as a Wine `Z:` path.
+/// Without it a native editor gets plain paths; on Linux it also gets `QT_QPA_PLATFORM=xcb` (Xwayland on Wayland) and, when
+/// the bundle has `lib/` beside it, `LD_LIBRARY_PATH` with that folder in front of what the launcher was started with.
+pub fn editor_command(editor: &Path, game_dir: &Path, base_game: Option<&Path>, mod_path: Option<&str>, map: Option<&Path>, wine: Option<&Path>) -> Command {
+    let dos = |p: &Path| if wine.is_some() { std::ffi::OsString::from(format!("Z:{}", p.to_string_lossy().replace('/', "\\"))) } else { p.as_os_str().to_owned() };
+    let mut c = match wine {
+        Some(w) => {
+            let mut c = Command::new(w);
+            c.arg(editor);
+            c
+        }
+        None => Command::new(editor),
+    };
     quiet(&mut c).current_dir(game_dir);
     // The editor reads the standard MFC command line: a map file opens in it.
     if let Some(m) = map {
-        c.arg(m);
+        c.arg(dos(m));
     }
-    c.env("GEN_ZH_PATH", game_dir);
+    c.env("GEN_ZH_PATH", dos(game_dir));
     if let Some(b) = base_game {
-        c.env("GEN_GENERALS_PATH", b);
+        c.env("GEN_GENERALS_PATH", dos(b));
     }
     if let Some(m) = mod_path {
         let single = [".big", ".gib"].iter().any(|e| m.to_ascii_lowercase().ends_with(e));
-        c.env(if single { "GEN_MOD" } else { "GEN_MOD_DIR" }, m);
+        c.env(if single { "GEN_MOD" } else { "GEN_MOD_DIR" }, dos(Path::new(m)));
+    }
+    if wine.is_none() && cfg!(target_os = "linux") {
+        c.env("QT_QPA_PLATFORM", "xcb");
+        if let Some(lib) = crate::engine::editor_lib(editor) {
+            c.env("LD_LIBRARY_PATH", ld_library_path(&lib, std::env::var_os("LD_LIBRARY_PATH").as_deref()));
+        }
     }
     c
+}
+
+/// `lib` in front of the existing `LD_LIBRARY_PATH` (if any and not empty).
+fn ld_library_path(lib: &Path, existing: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    let mut v = std::ffi::OsString::from(lib);
+    if let Some(e) = existing.filter(|e| !e.is_empty()) {
+        v.push(":");
+        v.push(e);
+    }
+    v
 }
 
 /// Fresh log file with a first line saying how the engine was started (never the room password or serial).
@@ -354,12 +381,61 @@ mod tests {
     #[test]
     fn the_editor_gets_the_game_folder_and_the_mod() {
         let env = |c: &Command| c.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect::<Vec<_>>();
-        let e = env(&editor_command(Path::new("/e/WorldBuilderZH.exe"), Path::new("/games/zh"), Some(Path::new("/games/g")), Some("/m/.run"), Some(Path::new("/maps/A/A.map"))));
-        assert_eq!(editor_command(Path::new("/e"), Path::new("/g"), None, None, Some(Path::new("/maps/A/A.map"))).get_args().collect::<Vec<_>>(), ["/maps/A/A.map"]);
+        let e = env(&editor_command(Path::new("/e/WorldBuilderZH.exe"), Path::new("/games/zh"), Some(Path::new("/games/g")), Some("/m/.run"), Some(Path::new("/maps/A/A.map")), None));
+        assert_eq!(editor_command(Path::new("/e"), Path::new("/g"), None, None, Some(Path::new("/maps/A/A.map")), None).get_args().collect::<Vec<_>>(), ["/maps/A/A.map"]);
         assert!(e.contains(&("GEN_ZH_PATH".into(), Some("/games/zh".into()))) && e.contains(&("GEN_GENERALS_PATH".into(), Some("/games/g".into()))));
         assert!(e.contains(&("GEN_MOD_DIR".into(), Some("/m/.run".into()))));
-        let one = env(&editor_command(Path::new("/e/w.exe"), Path::new("/g"), None, Some("/m/Mod.GIB"), None));
+        let one = env(&editor_command(Path::new("/e/w.exe"), Path::new("/g"), None, Some("/m/Mod.GIB"), None, None));
         assert!(one.iter().any(|(k, _)| k == "GEN_MOD") && !one.iter().any(|(k, _)| k == "GEN_MOD_DIR" || k == "GEN_GENERALS_PATH"));
+    }
+
+    #[test]
+    fn under_wine_the_editor_gets_dos_paths() {
+        let c = editor_command(Path::new("/e/WorldBuilderZH.exe"), Path::new("/games/zh"), None, Some("/m/.run"), Some(Path::new("/maps/A/A.map")), Some(Path::new("/usr/bin/wine")));
+        assert_eq!(c.get_program(), "/usr/bin/wine");
+        assert_eq!(c.get_args().collect::<Vec<_>>(), ["/e/WorldBuilderZH.exe", "Z:\\maps\\A\\A.map"]);
+        let env: Vec<_> = c.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
+        assert!(env.contains(&("GEN_ZH_PATH".into(), Some("Z:\\games\\zh".into()))) && env.contains(&("GEN_MOD_DIR".into(), Some("Z:\\m\\.run".into()))));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_native_editor_gets_plain_paths_and_the_bundled_qt() {
+        let t = std::env::temp_dir().join(format!("gen-ned-{}", std::process::id()));
+        let dir = t.join("engine/editor");
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        let exe = dir.join("worldbuilderzh");
+        let c = editor_command(&exe, Path::new("/games/zh"), Some(Path::new("/games/g")), Some("/m/.run"), Some(Path::new("/maps/A/A.map")), None);
+        assert_eq!(c.get_program(), exe.as_os_str());
+        assert_eq!(c.get_args().collect::<Vec<_>>(), ["/maps/A/A.map"]);
+        assert_eq!(c.get_current_dir(), Some(Path::new("/games/zh")));
+        let env: Vec<_> = c.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
+        for (k, v) in [("GEN_ZH_PATH", "/games/zh"), ("GEN_GENERALS_PATH", "/games/g"), ("GEN_MOD_DIR", "/m/.run"), ("QT_QPA_PLATFORM", "xcb")] {
+            assert!(env.contains(&(k.into(), Some(v.into()))), "{k}");
+        }
+        let ld = env.iter().find(|(k, _)| k == "LD_LIBRARY_PATH").and_then(|(_, v)| v.clone()).unwrap();
+        let lib = dir.join("lib").to_string_lossy().into_owned();
+        assert!(ld == lib || ld.starts_with(&format!("{lib}:")));
+        assert!(!env.iter().any(|(_, v)| v.as_deref().is_some_and(|v| v.starts_with("Z:"))));
+        // no bundled Qt: no LD_LIBRARY_PATH
+        std::fs::remove_dir(dir.join("lib")).unwrap();
+        let c = editor_command(&exe, Path::new("/g"), None, None, None, None);
+        assert!(c.get_envs().any(|(k, _)| k == "QT_QPA_PLATFORM") && !c.get_envs().any(|(k, _)| k == "LD_LIBRARY_PATH"));
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
+    fn the_bundled_qt_comes_first_on_the_library_path() {
+        let lib = Path::new("/r/engine/editor/lib");
+        assert_eq!(ld_library_path(lib, None), "/r/engine/editor/lib");
+        assert_eq!(ld_library_path(lib, Some(std::ffi::OsStr::new(""))), "/r/engine/editor/lib");
+        assert_eq!(ld_library_path(lib, Some(std::ffi::OsStr::new("/usr/x"))), "/r/engine/editor/lib:/usr/x");
+    }
+
+    #[test]
+    fn a_wine_editor_gets_no_qt_environment() {
+        let c = editor_command(Path::new("/e/WorldBuilderZH.exe"), Path::new("/g"), None, None, None, Some(Path::new("/usr/bin/wine")));
+        assert!(!c.get_envs().any(|(k, _)| k == "QT_QPA_PLATFORM" || k == "LD_LIBRARY_PATH"));
     }
 
     #[test]
