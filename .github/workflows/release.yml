@@ -368,6 +368,75 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
 
+  # Reference build of the contraZH Qt WorldBuilder (patch 0138, docs/worldbuilder-qt). 64-bit: MSVC x64 and Qt 5.15.2
+  # msvc2019_64 (the "64-bit build" of contraZH's docs/QT-BUILD.md; the win64 preset is ours, from patch 0079). The editor is
+  # only run on Windows; Wine is for building and development, never for running it. It is not part of a release: nothing
+  # needs it, and it ships nowhere. continue-on-error because the import is not complete yet (docs/worldbuilder-qt/IMPORT-DIFF.md,
+  # "Open items"): the job stays red until the contraZH-only features the bridges call are imported. Look at the log, not the check mark.
+  editor-windows-qt5:
+    name: Editor (Windows x64, Qt 5.15.2, reference)
+    concurrency: editor-windows-qt5-${{ github.sha }}
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    continue-on-error: true
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      QT_VERSION: 5.15.2
+      QT_ARCH: win64_msvc2019_64
+      QT_DIR: C:/Qt/5.15.2/msvc2019_64
+      AQTINSTALL_VERSION: 3.3.0 # pinned; the wheel on PyPI has sha256 e88dbd87226f276fdd5d05347a44578d390d93a7f176e9476fbda0a7c9635f69
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh patches/apply.sh
+        shell: bash
+      - name: Visual Studio x64 environment
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio with the C++ tools was not found" }
+          $bat = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          cmd /c "`"$bat`" x64 > nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { Add-Content -Path $env:GITHUB_ENV -Value "$($Matches[1])=$($Matches[2])" -Encoding utf8 }
+          }
+      # Qt 5.15.2 from Qt's own download servers through aqtinstall (which checks the archives against Qt's checksums).
+      - name: Install Qt
+        shell: pwsh
+        run: |
+          python -m pip install "aqtinstall==$env:AQTINSTALL_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw "pip install aqtinstall failed" }
+          python -m aqt install-qt windows desktop $env:QT_VERSION $env:QT_ARCH -O C:\Qt
+          if ($LASTEXITCODE -ne 0) { throw "aqt install-qt failed" }
+          if (-not (Test-Path "$env:QT_DIR/bin/qmake.exe")) { throw "Qt was not installed under $env:QT_DIR" }
+      - name: Configure and build
+        working-directory: engine
+        shell: pwsh
+        run: |
+          cmake --preset win64 -DRTS_BUILD_ZEROHOUR=ON -DRTS_BUILD_GENERALS=OFF -DRTS_BUILD_CORE_TOOLS=OFF -DRTS_BUILD_ZEROHOUR_TOOLS=OFF -DRTS_BUILD_WORLDBUILDER=ON -DRTS_ENABLE_WORLDBUILDER_QT=ON -DRTS_BUILD_CORE_EXTRAS=OFF -DRTS_BUILD_ZEROHOUR_EXTRAS=OFF -DRTS_BUILD_OPTION_FFMPEG=OFF -DRTS_DEBUG_LOGGING=ON -DRTS_DEBUG_CRASHING=OFF -DRTS_DEBUG_STACKTRACE=OFF -DRTS_DEBUG_PROFILE=OFF "-DCMAKE_PREFIX_PATH=$env:QT_DIR"
+          if ($LASTEXITCODE -ne 0) { throw "configure failed" }
+          cmake --build --preset win64 --target z_worldbuilder
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+      # windeployqt ran as a post-build step, so the exe and the Qt DLLs and plugins sit together.
+      - name: Collect
+        shell: pwsh
+        run: |
+          $wb = Get-ChildItem engine/build/win64 -Recurse -Filter WorldBuilderZH_Qt.exe | Select-Object -First 1
+          if (-not $wb) { throw "WorldBuilderZH_Qt.exe was not built" }
+          New-Item -ItemType Directory -Force -Path out/editor | Out-Null
+          Copy-Item "$($wb.DirectoryName)\*" out/editor -Recurse -Verbose
+          # The MFC editor runs on the MFC DLLs of the same toolset (see the x86 job).
+          $mfc = Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory -Filter 'Microsoft.VC*.MFC' | Select-Object -First 1
+          if (-not $mfc) { throw "no x64 MFC redistributable under $env:VCToolsRedistDir" }
+          Get-ChildItem $mfc.FullName -Filter *.dll | Copy-Item -Destination out/editor -Verbose
+          Get-ChildItem out/editor | Format-Table Name, Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: editor-windows-qt5-x64
+          path: out/editor
+          if-no-files-found: error
+          retention-days: 30
+
   # The Linux engine (patches 0106 to 0109): its own Vulkan backend, X11 window, FreeType menu text. Built on
   # Ubuntu 24.04, so the packages need glibc 2.39 or newer (Debian 13, Ubuntu 24.04, Fedora 40, CachyOS).
   engine-linux:

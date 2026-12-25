@@ -29,7 +29,7 @@ The additional terms in short (the license file is authoritative):
 - Indemnity of EA if you convey the program and take on contractual liability toward recipients.
 - EA's "as is" disclaimer supplements GPL sections 15 and 16.
 
-Open point (PLAN Q1): most files under `qt/` and 40 of 41 `src/WBQt*Bridge*.cpp` files have no license header. Rallypoint treats them as conveyed under contraZH's repository license (GPL-3.0 with EA's terms). The authors have not confirmed this. The question to them is drafted in `ISSUE-contrazh.md` (not posted). TODO: record their answer here.
+Open point (PLAN Q1): most files under `qt/` and 40 of 41 `src/WBQt*Bridge*.cpp` files have no license header. Rallypoint treats them as conveyed under contraZH's repository license (GPL-3.0 with EA's terms). The authors have not confirmed this. The question to them is drafted in `ISSUE-contrazh.md` (not posted). Decision (PLAN Q1, taken by the repository owner): do not wait for the authors; proceed on the repository-level license. Patch `patches/0138-worldbuilder-qt-import.patch` keeps every existing header and adds `// Origin: contraZH 47b7fb8, GPL-3.0 with EA additional terms` as the first line of each imported `.cpp` and `.h` file that had no license header (197 files; `qt/3rdparty/qtwinmigrate` is left as it is), and names the origin and commit in its own header. TODO: record the authors' answer here if they give one.
 
 The patches that import and change this code are GPL-3.0 with EA's terms, not MIT (`patches/LICENSE.md`).
 
