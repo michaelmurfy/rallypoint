@@ -401,12 +401,76 @@ index 0000000..adddaa8
 +
 +MapCompare mapCompare(const MapFile &a, const MapFile &b);
 +const char *mapVerdictName(MapVerdict v);
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/maptool/run_corpus.sh b/GeneralsMD/Code/Tools/WorldBuilder/maptool/run_corpus.sh
+new file mode 100755
+index 0000000..6af6083
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/maptool/run_corpus.sh
+@@ -0,0 +1,58 @@
++#!/bin/sh
++# Rallypoint: S14 corpus runner (GPL-3.0 with EA additional terms).
++#
++# usage: run_corpus.sh <wb_maptool> <out dir> <list file> [jobs]
++#   list file: one line per map, "<set><TAB><path to .map>" (set is a label such as retail or user)
++#   GEN_ZH_PATH must name a Zero Hour folder. The folder is only read. Every job gets its own scratch GEN_USER_DATA under <out dir>.
++# Per map: <out dir>/saved/<n>/<name>.map (the saved copy), <out dir>/logs/<n>.log, and a line in <out dir>/results.tsv:
++#   n  set  verdict  exit-code  classes  path
++# verdict is identical, benign, real, load-failed, save-failed, unreadable or crash. At the end a summary table is printed
++# and written to <out dir>/summary.txt.
++
++set -u
++
++if [ "${1:-}" = "--one" ]; then
++	# internal: run_corpus.sh --one <tool> <out> <n> <set> <path>
++	tool=$2; out=$3; n=$4; set_=$5; path=$6
++	name=$(basename "$path")
++	ud="$out/ud/$n"
++	mkdir -p "$ud" "$out/saved/$n" "$out/logs"
++	GEN_USER_DATA="$ud/" timeout 300 "$tool" roundtrip "$path" "$out/saved/$n/$name" > "$out/logs/$n.log" 2>&1
++	rc=$?
++	res=$(grep -a '^RESULT' "$out/logs/$n.log" | tail -1)
++	verdict=$(printf '%s' "$res" | cut -f2)
++	classes=$(printf '%s' "$res" | cut -f4)
++	if [ -z "$verdict" ]; then verdict=crash; fi
++	printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$set_" "$verdict" "$rc" "$classes" "$path" > "$out/logs/$n.res"
++	rm -rf "$ud"
++	exit 0
++fi
++
++tool=$1; out=$2; list=$3; jobs=${4:-8}
++self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
++rm -rf "$out/logs" "$out/saved" "$out/ud" "$out/results.tsv"
++mkdir -p "$out/logs"
++n=0
++: > "$out/jobs.txt"
++while IFS="$(printf '\t')" read -r set_ path; do
++	[ -n "$path" ] || continue
++	n=$((n + 1))
++	printf '%s\0%s\0%s\0%s\0%s\0%s\0' "$tool" "$out" "$n" "$set_" "$path" "" >> "$out/jobs.txt"
++done < "$list"
++# xargs -0 with 6 arguments per call: tool out n set path (the sixth, empty, is dropped by the shell wrapper)
++xargs -0 -n 6 -P "$jobs" sh -c 'sh "$0" --one "$1" "$2" "$3" "$4" "$5"' "$self" < "$out/jobs.txt"
++
++cat "$out"/logs/*.res | sort -n > "$out/results.tsv"
++{
++	echo "corpus: $list"
++	for s in $(cut -f2 "$out/results.tsv" | sort -u) all; do
++		if [ "$s" = all ]; then f="$out/results.tsv"; else f=$(mktemp); awk -F'\t' -v s="$s" '$2==s' "$out/results.tsv" > "$f"; fi
++		total=$(wc -l < "$f")
++		c() { awk -F'\t' -v v="$1" '$3==v' "$f" | wc -l; }
++		printf '%-8s N=%d identical=%d benign=%d real=%d load-failed=%d save-failed=%d unreadable=%d crash=%d\n' "$s" "$total" \
++			"$(c identical)" "$(c benign)" "$(c real)" "$(c load-failed)" "$(c save-failed)" "$(c unreadable)" "$(c crash)"
++		[ "$s" = all ] || rm -f "$f"
++	done
++	echo "difference classes (maps per class, from compare):"
++	cut -f5 "$out/results.tsv" | tr ',' '\n' | grep -v '^$' | sort | uniq -c | sort -rn
++} | tee "$out/summary.txt"
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/maptool/wb_maptool.cpp b/GeneralsMD/Code/Tools/WorldBuilder/maptool/wb_maptool.cpp
 new file mode 100644
-index 0000000..af6cba9
+index 0000000..201c067
 --- /dev/null
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/maptool/wb_maptool.cpp
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,212 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm)
 +**	Copyright 2025 Electronic Arts Inc.
@@ -431,6 +495,7 @@ index 0000000..af6cba9
 +//   wb_maptool roundtrip X.map out.map  load, save, then compare X.map with out.map chunk by chunk
 +//   wb_maptool compare a.map b.map      compare two files chunk by chunk (no engine start-up)
 +//   wb_maptool dump X.map               print the chunk list of a file (no engine start-up)
++//   wb_maptool hex X.map Chunk [child]  hex dump of a chunk body, or of child number N of an ObjectsList (no engine start-up)
 +//
 +// load and roundtrip need GEN_ZH_PATH (a Zero Hour folder) and should have GEN_USER_DATA set to a scratch folder.
 +// Exit codes: 0 identical or benign, 1 real difference, 2 the map could not be read or written, 64 usage.
@@ -445,6 +510,7 @@ index 0000000..af6cba9
 +#include "Common/MapObject.h"
 +#include "GameLogic/PolygonTrigger.h"
 +#include "GameLogic/SidesList.h"
++#include "W3DDevice/GameClient/W3DShadow.h"
 +#include "mapchunks.h"
 +#include <cstdio>
 +#include <filesystem>
@@ -457,7 +523,8 @@ index 0000000..af6cba9
 +		"usage: wb_maptool load X.map [--dump]\n"
 +		"       wb_maptool roundtrip X.map out.map\n"
 +		"       wb_maptool compare a.map b.map\n"
-+		"       wb_maptool dump X.map\n");
++		"       wb_maptool dump X.map\n"
++		"       wb_maptool hex X.map Chunk [child]\n");
 +	return 64;
 +}
 +
@@ -503,6 +570,13 @@ index 0000000..af6cba9
 +	// Select the pointer tool while no document is active: PointerTool::activate asks the active document for a 3D view,
 +	// and a headless document has none. readMap calls selectPointerTool again, which then does nothing.
 +	WbApp::instance()->selectPointerTool();
++	// The map's shadow color lives in TheW3DShadowManager (WorldHeightMap's GlobalLighting parser sets it, the GlobalLighting
++	// writer reads it). The editor's 3D view creates the manager; without one the color is lost on a round trip.
++	bool ownShadowManager = false;
++	if (!TheW3DShadowManager) {
++		TheW3DShadowManager = new W3DShadowManager();
++		ownShadowManager = true;
++	}
 +	{
 +		WbDocument doc;
 +		WbDocument::setActiveDoc(&doc);
@@ -526,6 +600,9 @@ index 0000000..af6cba9
 +		}
 +		WbDocument::setActiveDoc(nullptr);
 +	}
++	// Not deleted: its destructor releases render resources that were never created. The process ends right after.
++	(void)ownShadowManager;
++	TheW3DShadowManager = nullptr;
 +	app.shutdown();
 +	return rc;
 +}
@@ -564,6 +641,28 @@ index 0000000..af6cba9
 +		if (!ok) std::fprintf(stderr, "%s: %s\n", argv[2], f.error.c_str());
 +		if (!f.data.empty()) mapPrintSummary(f, true);
 +		return ok ? 0 : 2;
++	}
++	if (cmd == "hex") {
++		if (argc < 4) return usage();
++		MapFile f;
++		if (!mapReadFile(argv[2], f)) { std::fprintf(stderr, "%s: %s\n", argv[2], f.error.c_str()); return 2; }
++		for (auto &c : f.chunks) {
++			if (c.name != argv[3]) continue;
++			const MapChunk *t = &c;
++			if (argc > 4) {
++				size_t k = (size_t)std::atoi(argv[4]);
++				if (k >= c.children.size()) { std::fprintf(stderr, "no child %zu\n", k); return 2; }
++				t = &c.children[k];
++			}
++			for (uint32_t i = 0; i < t->size; i += 16) {
++				std::printf("%06x ", i);
++				for (uint32_t j = i; j < i + 16 && j < t->size; ++j) std::printf(" %02x", f.data[t->dataOffset + j]);
++				std::printf("\n");
++			}
++			return 0;
++		}
++		std::fprintf(stderr, "no chunk %s\n", argv[3]);
++		return 2;
 +	}
 +	if (cmd == "compare") {
 +		if (argc < 4) return usage();
