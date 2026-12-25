@@ -1306,12 +1306,7 @@ fn launch_editor(app: tauri::AppHandle, running: tauri::State<Editor>, game_dir:
     }
     let mod_path = mods::stack(&mods_dir(&app)?, &ordered, mods::RUN_EDITOR)?.map(|p| p.to_string_lossy().to_string());
     let base_game = steam::base_game_for(&steam::detect(), &assets::generals_dir(&base(&app)?));
-    // On Linux the native editor runs as is; the Windows editor (fallback) runs under Wine, in its own prefix beside the launcher's data.
-    let wine = if cfg!(windows) || engine::is_native_editor(&editor) { None } else { engine::wine() };
-    let mut cmd = launch::editor_command(&editor, &game_dir, base_game.as_deref(), mod_path.as_deref(), map_file.as_deref(), wine.as_deref());
-    if wine.is_some() {
-        cmd.env("WINEPREFIX", base(&app)?.join("wine")).env("WINEDEBUG", "-all");
-    }
+    let mut cmd = launch::editor_command(&editor, &game_dir, base_game.as_deref(), mod_path.as_deref(), map_file.as_deref());
     *slot = Some(cmd.spawn().map_err(|e| format!("{}: {e}", editor.display()))?);
     Ok(())
 }
