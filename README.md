@@ -113,7 +113,7 @@ Rallypoint plays Red Alert 2 and Yuri's Revenge on a native port of the original
 - **Maps:** your game's maps and your own, with a preview, player count and start positions.
 - **Online:** Red Alert 2 rooms use the same encrypted relay server as Zero Hour (see [Play online](#play-online)). Players meet in the launcher's own lobby, pick sides and colours, and the host starts the game. Everyone needs the same Rallypoint version.
 - **Send a map:** see [Maps](#maps). It works for both games.
-- **Graphics:** *Settings → Graphics* has the scaling filter, glow, dark corners and a colour look, plus interface size and map zoom. Every option is off by default and only changes the picture.
+- **Graphics:** *Settings → Graphics* has the scaling filter, glow, dark corners and a colour look, plus interface size, map zoom, wheel zoom and sharper vehicles. 4K and Retina screens are doubled automatically. Every option is off by default and only changes the picture.
 
 ## Mods
 

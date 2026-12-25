@@ -2357,7 +2357,7 @@ const EFFECT_TEXT = {
   AnisotropicFiltering: ["Texture filtering", "Ground textures stay sharp at a low angle.", { 0: "Off", 4: "4x", 8: "8x", 16: "16x" }],
   CloudShadows: ["Cloud shadows", "Moving cloud shadows on the ground."],
   CloudShadowStrength: ["Cloud shadow strength", "Needs Cloud shadows.", { subtle: "Subtle", normal: "Normal", strong: "Strong" }],
-  Clouds: ["Clouds", "Visible clouds when you zoom far out."],
+  Clouds: ["Clouds", "Visible clouds when you zoom far out. Needs Camera distance set to Very far."],
   UpdatedWater: ["Updated water", "Waves, depth colour and foam."],
   WaterReflections: ["Water reflections", "The scene mirrored in the water."],
   Shockwaves: ["Explosion shockwaves", "A heat ripple rings out from big explosions."],
@@ -2368,6 +2368,7 @@ const EFFECT_TEXT = {
   Vignette: ["Vignette", "Darker corners."],
   SoftParticles: ["Soft particles", "No hard line where smoke meets the ground."],
   SmokeShading: ["Smoke shading", "Smoke columns get depth."],
+  SurfaceRelief: ["Surface relief", "The ground catches the sun on its own detail. So do buildings and units, with per-pixel lighting on."],
 };
 const EFFECT_PRESETS = [["performance", "Performance"], ["balanced", "Balanced (default)"], ["cinematic", "Cinematic"]];
 const betaTag = () => h("span", { class: "pill warn beta" }, "Beta");
@@ -2377,13 +2378,13 @@ const EFFECT_GROUPS = [
   ["Light and glow", ["Bloom", "BloomStrength", "DynamicLights", "PixelLighting", "AmbientOcclusion", "AmbientOcclusionQuality"]],
   ["Shadows and sky", ["SoftShadows", "ShadowQuality", "CloudShadows", "CloudShadowStrength", "Clouds"]],
   ["Smoke and explosions", ["SoftParticles", "SmokeShading", "Shockwaves", "ScorchRelief"]],
-  ["Water and ground", ["UpdatedWater", "WaterReflections", "AnisotropicFiltering"]],
+  ["Water and ground", ["SurfaceRelief", "UpdatedWater", "WaterReflections", "AnisotropicFiltering"]],
 ];
 /** An effect that does nothing while another one is off (so its row is dimmed until that one is on). */
 const EFFECT_NEEDS = {
   Bloom: "PostProcessing", AmbientOcclusion: "PostProcessing", AntiAliasingFXAA: "PostProcessing", Sharpen: "PostProcessing", ColorLook: "PostProcessing",
   Vignette: "PostProcessing", DynamicLights: "PostProcessing", BloomStrength: "Bloom", AmbientOcclusionQuality: "AmbientOcclusion",
-  ShadowQuality: "SoftShadows", CloudShadowStrength: "CloudShadows", WaterReflections: "UpdatedWater", SmokeShading: "SoftParticles",
+  ShadowQuality: "SoftShadows", CloudShadowStrength: "CloudShadows", WaterReflections: "UpdatedWater", SmokeShading: "SoftParticles", SurfaceRelief: "PostProcessing",
 };
 /** The Enhanced renderer's effects: a preset, then every effect by what it changes. Saved one by one; they apply at the next start. */
 function effectsPanel(fb) {
@@ -2677,7 +2678,7 @@ const RA2_TEAMS = [[-1, "No team"], [0, "Team A"], [1, "Team B"], [2, "Team C"],
 // Engine Options combobox (main.cpp) plus common desktop sizes; filter against the screen in ra2ResolutionPick.
 const RA2_WINDOW_PRESETS = [[640, 480], [800, 600], [1024, 768], [1280, 720], [1600, 900], [1920, 1080], [2560, 1440], [3840, 2160]];
 const RA2_UI_SCALES = [[0, "Automatic"], [1, "Small"], [2, "Medium"], [3, "Large"]];
-const RA2_WORLD_ZOOMS = [[0, "Automatic"], [150, "Bigger (150%)"], [200, "Biggest (200%)"]];
+const RA2_WORLD_ZOOMS = [[0, "Automatic"], [100, "Original pixels (100%)"], [150, "Bigger (150%)"], [200, "Biggest (200%)"]];
 const ra2Speed = () => (RA2_SPEEDS.some(([v]) => v === prefs.get().ra2Speed) ? prefs.get().ra2Speed : 2);
 const ra2Credits = () => (RA2_CREDITS.includes(prefs.get().ra2Credits) ? prefs.get().ra2Credits : 10000);
 const ra2Flag = (key, fallback = true) => (typeof prefs.get()[key] === "boolean" ? prefs.get()[key] : fallback);
@@ -3401,16 +3402,16 @@ function ra2DisplayFields(fb) {
   return h("div", { class: "settings" },
     setting("Window size", "", res),
     setting("Windowed", "", h("label", { class: "switch" }, win)),
-    setting("Interface size", "Sidebar, menus and text.", ui),
+    setting("Interface size", "The sidebar in play. Automatic doubles everything on 4K and Retina screens.", ui),
     setting("World zoom", "Bigger if units look too small.", zoom));
 }
 
 const RA2_SCALE_FILTERS = [["", "Automatic"], ["sharp", "Sharp smooth"], ["bilinear", "Smooth"], ["nearest", "Hard pixels"], ["integer", "Whole sizes only"]];
-const RA2_SPRITE_UPSCALERS = [["", "Smoothed edges"], ["scale2x", "Scale2x"], ["off", "Original pixels"]];
+const RA2_HD_VEHICLES = [[0, "Off"], [2, "Double"], [3, "Triple"]];
 const RA2_LEVELS = [[0, "Off"], [1, "Subtle"], [2, "Strong"]];
 const RA2_GRADES = [["", "Standard"], ["warm", "Warm"], ["cool", "Cool"], ["vivid", "Vivid"]];
 
-/** Settings > Graphics: how the picture is scaled, sprite smoothing, zoom and the optional effects. Picture only. */
+/** Settings > Graphics: how the picture is scaled, HD vehicles, wheel zoom and the optional effects. Picture only. */
 function ra2GraphicsCard() {
   const fb = liveStatus();
   const g = store.cfg.ra2.gfx || (store.cfg.ra2.gfx = {});
@@ -3418,8 +3419,8 @@ function ra2GraphicsCard() {
     Object.assign(g, patch);
     try {
       await invoke("ra2_set_gfx", { gfx: {
-        scale: g.scale || "", smooth: g.smooth || 0, sprites: g.sprites || "", bloom: g.bloom || 0, vignette: g.vignette || 0,
-        grade: g.grade || "", zoom_smooth: !!g.zoom_smooth, zoom_wide: !!g.zoom_wide } });
+        scale: g.scale || "", smooth: g.smooth || 0, bloom: g.bloom || 0, vignette: g.vignette || 0,
+        grade: g.grade || "", hd_vehicles: g.hd_vehicles || 0, wheel_zoom: !!g.wheel_zoom } });
       fb.ok("Saved. Applies from the next game.");
     } catch (e) { fb.bad(errText(e)); }
   };
@@ -3432,9 +3433,8 @@ function ra2GraphicsCard() {
     h("div", { class: "settings" },
       setting("Scaling", "How the picture fits your screen.", pick("Scaling", RA2_SCALE_FILTERS, g.scale || "", (v) => save({ scale: v }))),
       setting("Soften hard pixels", "Only with Hard pixels or Whole sizes only.", lvl("smooth", "Soften hard pixels")),
-      setting("Sprite smoothing", "Units and buildings. The game's anti-aliasing.", pick("Sprite smoothing", RA2_SPRITE_UPSCALERS, g.sprites || "", (v) => save({ sprites: v }))),
-      setting("Smooth zoom", "The wheel zooms around the pointer.", sw("zoom_smooth", "Smooth zoom")),
-      setting("Wider zoom range", "Far out can cost frame rate.", sw("zoom_wide", "Wider zoom range")),
+      setting("HD vehicles", "More detail on tanks, ships and aircraft. Best on a 4K screen. Big armies need a fast processor.", pick("HD vehicles", RA2_HD_VEHICLES, g.hd_vehicles || 0, (v) => save({ hd_vehicles: +v }))),
+      setting("Wheel zoom", "The mouse wheel or a trackpad pinch zooms the map in play.", sw("wheel_zoom", "Wheel zoom")),
       setting("Glow", "Lasers, explosions and superweapons.", lvl("bloom", "Glow")),
       setting("Dark corners", "", lvl("vignette", "Dark corners")),
       setting("Colour look", "The sidebar keeps its colours.", pick("Colour look", RA2_GRADES, g.grade || "", (v) => save({ grade: v })))));

@@ -1,0 +1,320 @@
+Rallypoint: high resolution and ultrawide displays, picture only (no simulation change). Nothing changes up to 1080 lines, apart from the backdrop.
+- health bars, pips, veterancy and status icons, group numbers, the drag-select box and the radar's view box grow with the display's height (they were a fixed number of pixels: hair thin at 4K)
+- edge and key scrolling covers the same part of the screen per second at 4K as at 1080p (it was half as fast)
+- 4:3 menu and loading backdrops keep their shape on wide displays, over a dark enlarged copy at the sides
+- Linux: the game's cursor is drawn at 2x from 1620 lines
+diff --git a/Core/GameEngine/Include/Common/WideScreen.h b/Core/GameEngine/Include/Common/WideScreen.h
+index d29a43d..565d650 100644
+--- a/Core/GameEngine/Include/Common/WideScreen.h
++++ b/Core/GameEngine/Include/Common/WideScreen.h
+@@ -29,2 +29,9 @@ inline ViewPlane viewPlane(int viewW, int viewH, int displayH)
+ 
++// What the retail code sizes in plain pixels (health bars, veterancy and ammo markers, line widths, scroll steps) keeps
++// the size it has on a 1080 line display when there are more lines: at 2160 every such pixel is two.
++inline float pixelScale(int displayH)
++{
++	return enabled() && displayH > 1080 ? (float)displayH / 1080.0f : 1.0f;
++}
++
+ struct UiScale { float x, y; int xOffset; };
+diff --git a/Core/GameEngine/Source/GameClient/Input/Mouse.cpp b/Core/GameEngine/Source/GameClient/Input/Mouse.cpp
+index fe7a540..25d513b 100644
+--- a/Core/GameEngine/Source/GameClient/Input/Mouse.cpp
++++ b/Core/GameEngine/Source/GameClient/Input/Mouse.cpp
+@@ -35,2 +35,3 @@
+ #include "Common/GlobalData.h"
++#include "Common/WideScreen.h"
+ #include "Common/INI.h"
+@@ -1152,3 +1153,4 @@ void Mouse::drawTooltip()
+ 		m_tooltipDisplayString->getSize(&width,&height);
+-		xPos = m_currMouse.pos.x + 20;
++		const Int cursorWidth = 20 * WideScreen::pixelScale(TheDisplay->getHeight());
++		xPos = m_currMouse.pos.x + cursorWidth;
+ 		yPos = m_currMouse.pos.y;// + 20;
+@@ -1158,3 +1160,3 @@ void Mouse::drawTooltip()
+ 			//xPos = m_maxX - width;
+-			xPos -= 20 + width;
++			xPos -= cursorWidth + width;
+ 		}
+diff --git a/Core/GameEngineDevice/Source/W3DDevice/Common/System/W3DRadar.cpp b/Core/GameEngineDevice/Source/W3DDevice/Common/System/W3DRadar.cpp
+index 53a5299..3b87e18 100644
+--- a/Core/GameEngineDevice/Source/W3DDevice/Common/System/W3DRadar.cpp
++++ b/Core/GameEngineDevice/Source/W3DDevice/Common/System/W3DRadar.cpp
+@@ -36,2 +36,3 @@
+ #include "Common/Player.h"
++#include "Common/WideScreen.h"
+ #include "Common/PlayerList.h"
+@@ -287,3 +288,3 @@ void W3DRadar::drawViewBox( Int pixelX, Int pixelY, Int width, Int height )
+ 	ICoord2D clipStart, clipEnd;
+-	Real lineWidth = 1.0f;
++	Real lineWidth = WideScreen::pixelScale(TheDisplay->getHeight());
+ 	Color topColor = GameMakeColor( 225, 225, 0, 255 );
+@@ -373,3 +374,3 @@ void W3DRadar::drawSingleBeaconEvent( Int pixelX, Int pixelY, Int width, Int hei
+ 	Color startColor, endColor;
+-	Real lineWidth = 1.0f;
++	Real lineWidth = WideScreen::pixelScale(TheDisplay->getHeight());
+ 	UnsignedInt currentFrame = TheGameLogic->getFrame();
+@@ -472,3 +473,3 @@ void W3DRadar::drawSingleGenericEvent( Int pixelX, Int pixelY, Int width, Int he
+ 	Color startColor, endColor;
+-	Real lineWidth = 1.0f;
++	Real lineWidth = WideScreen::pixelScale(TheDisplay->getHeight());
+ 	UnsignedInt currentFrame = TheGameLogic->getFrame();
+diff --git a/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DView.cpp b/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DView.cpp
+index 827199d..76b59da 100644
+--- a/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DView.cpp
++++ b/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DView.cpp
+@@ -2206,3 +2206,5 @@ void W3DView::scrollBy( const Coord2D *delta )
+ 	{
+-		constexpr const Real SCROLL_RESOLUTION = 250.0f;
++		// The step is in pixels, and a pixel is less ground on a display with more lines: without the scale a 2160 line
++		// display scrolls at half the speed of a 1080 line one.
++		const Real SCROLL_RESOLUTION = 250.0f * WideScreen::pixelScale(TheDisplay->getHeight());
+ 
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameClient/Drawable.cpp b/GeneralsMD/Code/GameEngine/Source/GameClient/Drawable.cpp
+index 40abef6..ea0bc68 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameClient/Drawable.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameClient/Drawable.cpp
+@@ -47,2 +47,3 @@
+ #include "Common/Player.h"
++#include "Common/WideScreen.h"
+ #include "Common/PlayerList.h"
+@@ -331,2 +332,5 @@ void Drawable::saturateRGB(RGBColor& color, Real factor)
+ 
++// The markers drawn over units are sized in pixels: larger on displays with more lines (WideScreen::pixelScale).
++static Real overlayScale() { return WideScreen::pixelScale(TheDisplay->getHeight()); }
++
+ 
+@@ -2688,3 +2692,3 @@ static Bool computeHealthRegion( const Drawable *draw, IRegion2D& region )
+ 	//Real widthScale = 1.3f / zoom;
+-	Real widthScale = 1.0f / zoom;
++	Real widthScale = overlayScale() / zoom;
+ 	//Real heightScale = 0.8f / zoom;
+@@ -2697,3 +2701,3 @@ static Bool computeHealthRegion( const Drawable *draw, IRegion2D& region )
+ 	//healthBoxHeight = max(3.0f, healthBoxHeight);
+-	healthBoxHeight = 3.0f;
++	healthBoxHeight = REAL_TO_INT(3.0f * overlayScale() + 0.5f);
+ 
+@@ -2835,4 +2839,4 @@ void Drawable::drawEmoticon( const IRegion2D *healthBarRegion )
+ 			//Int barHeight = healthBarRegion.hi.y - healthBarRegion.lo.y;
+-			Int frameWidth = getIconInfo()->m_icon[ ICON_EMOTICON ]->getCurrentFrameWidth();
+-			Int frameHeight = getIconInfo()->m_icon[ ICON_EMOTICON ]->getCurrentFrameHeight();
++			Int frameWidth = getIconInfo()->m_icon[ ICON_EMOTICON ]->getCurrentFrameWidth() * overlayScale();
++			Int frameHeight = getIconInfo()->m_icon[ ICON_EMOTICON ]->getCurrentFrameHeight() * overlayScale();
+ 
+@@ -2884,3 +2888,3 @@ void Drawable::drawAmmo( const IRegion2D *healthBarRegion )
+ #else
+-	Real scale = 1.0f;
++	Real scale = overlayScale();
+ #endif
+@@ -2889,3 +2893,3 @@ void Drawable::drawAmmo( const IRegion2D *healthBarRegion )
+ 	Int boxHeight = REAL_TO_INT(s_emptyAmmo->getImageHeight() * scale);
+-	const Int SPACING = 1;
++	const Int SPACING = REAL_TO_INT(scale + 0.5f);
+ 	//Int totalWidth = (boxWidth+SPACING)*numTotal;
+@@ -2952,3 +2956,3 @@ void Drawable::drawContained( const IRegion2D *healthBarRegion )
+ #else
+-	Real scale = 1.0f;
++	Real scale = overlayScale();
+ #endif
+@@ -2956,3 +2960,3 @@ void Drawable::drawContained( const IRegion2D *healthBarRegion )
+ 	Int boxHeight = REAL_TO_INT(s_emptyContainer->getImageHeight() * scale);
+-	const Int SPACING = 1;
++	const Int SPACING = REAL_TO_INT(scale + 0.5f);
+ 	//Int totalWidth = (boxWidth+SPACING)*numTotal;
+@@ -3007,4 +3011,4 @@ void Drawable::drawBattlePlans( const IRegion2D *healthBarRegion )
+ 			//Int barHeight = healthBarRegion.hi.y - healthBarRegion.lo.y;
+-			Int frameWidth = getIconInfo()->m_icon[ ICON_BATTLEPLAN_BOMBARD ]->getCurrentFrameWidth();
+-			Int frameHeight = getIconInfo()->m_icon[ ICON_BATTLEPLAN_BOMBARD ]->getCurrentFrameHeight();
++			Int frameWidth = getIconInfo()->m_icon[ ICON_BATTLEPLAN_BOMBARD ]->getCurrentFrameWidth() * overlayScale();
++			Int frameHeight = getIconInfo()->m_icon[ ICON_BATTLEPLAN_BOMBARD ]->getCurrentFrameHeight() * overlayScale();
+ 
+@@ -3035,4 +3039,4 @@ void Drawable::drawBattlePlans( const IRegion2D *healthBarRegion )
+ 			// draw the icon
+-			Int frameWidth = getIconInfo()->m_icon[ ICON_BATTLEPLAN_HOLDTHELINE ]->getCurrentFrameWidth();
+-			Int frameHeight = getIconInfo()->m_icon[ ICON_BATTLEPLAN_HOLDTHELINE ]->getCurrentFrameHeight();
++			Int frameWidth = getIconInfo()->m_icon[ ICON_BATTLEPLAN_HOLDTHELINE ]->getCurrentFrameWidth() * overlayScale();
++			Int frameHeight = getIconInfo()->m_icon[ ICON_BATTLEPLAN_HOLDTHELINE ]->getCurrentFrameHeight() * overlayScale();
+ 
+@@ -3063,4 +3067,4 @@ void Drawable::drawBattlePlans( const IRegion2D *healthBarRegion )
+ 			// draw the icon
+-			Int frameWidth = getIconInfo()->m_icon[ ICON_BATTLEPLAN_SEARCHANDDESTROY ]->getCurrentFrameWidth();
+-			Int frameHeight = getIconInfo()->m_icon[ ICON_BATTLEPLAN_SEARCHANDDESTROY ]->getCurrentFrameHeight();
++			Int frameWidth = getIconInfo()->m_icon[ ICON_BATTLEPLAN_SEARCHANDDESTROY ]->getCurrentFrameWidth() * overlayScale();
++			Int frameHeight = getIconInfo()->m_icon[ ICON_BATTLEPLAN_SEARCHANDDESTROY ]->getCurrentFrameHeight() * overlayScale();
+ 
+@@ -3118,3 +3122,3 @@ void Drawable::drawUIText()
+ 		if (TheDrawGroupInfo->m_usingPixelOffsetX) {
+-			xPos += TheDrawGroupInfo->m_pixelOffsetX;
++			xPos += TheDrawGroupInfo->m_pixelOffsetX * overlayScale();
+ 		} else {
+@@ -3124,3 +3128,3 @@ void Drawable::drawUIText()
+ 		if (TheDrawGroupInfo->m_usingPixelOffsetY) {
+-			yPos += TheDrawGroupInfo->m_pixelOffsetY;
++			yPos += TheDrawGroupInfo->m_pixelOffsetY * overlayScale();
+ 		} else {
+@@ -3153,3 +3157,3 @@ void Drawable::drawUIText()
+ 		Real scale = 1.3f/CLAMP_ICON_ZOOM_FACTOR( TheTacticalView->getZoom() );
+-		screenCenter.x += (healthBoxWidth * scale * 0.5f) + 10 ;
++		screenCenter.x += ((healthBoxWidth * scale * 0.5f) + 10) * overlayScale();
+ 
+@@ -3235,4 +3239,4 @@ void Drawable::drawHealing(const IRegion2D* healthBarRegion)
+ 
+-				Int frameWidth = getIconInfo()->m_icon[ typeIndex ]->getCurrentFrameWidth();
+-				Int frameHeight = getIconInfo()->m_icon[ typeIndex ]->getCurrentFrameHeight();
++				Int frameWidth = getIconInfo()->m_icon[ typeIndex ]->getCurrentFrameWidth() * overlayScale();
++				Int frameHeight = getIconInfo()->m_icon[ typeIndex ]->getCurrentFrameHeight() * overlayScale();
+ 
+@@ -3307,4 +3311,4 @@ void Drawable::drawEnthusiastic(const IRegion2D* healthBarRegion)
+ 
+-			Int frameWidth = getIconInfo()->m_icon[ iconIndex ]->getCurrentFrameWidth() * scale;
+-			Int frameHeight = getIconInfo()->m_icon[ iconIndex ]->getCurrentFrameHeight() * scale;
++			Int frameWidth = getIconInfo()->m_icon[ iconIndex ]->getCurrentFrameWidth() * overlayScale() * scale;
++			Int frameHeight = getIconInfo()->m_icon[ iconIndex ]->getCurrentFrameHeight() * overlayScale() * scale;
+ 
+@@ -3360,4 +3364,4 @@ void Drawable::drawDemoralized(const IRegion2D* healthBarRegion)
+ 
+-				Int frameWidth = getIconInfo()->m_icon[ ICON_DEMORALIZED ]->getCurrentFrameWidth();
+-				Int frameHeight = getIconInfo()->m_icon[ ICON_DEMORALIZED ]->getCurrentFrameHeight();
++				Int frameWidth = getIconInfo()->m_icon[ ICON_DEMORALIZED ]->getCurrentFrameWidth() * overlayScale();
++				Int frameHeight = getIconInfo()->m_icon[ ICON_DEMORALIZED ]->getCurrentFrameHeight() * overlayScale();
+ 
+@@ -3417,4 +3421,4 @@ void Drawable::drawBombed(const IRegion2D* healthBarRegion)
+ 
+-				Int frameWidth = getIconInfo()->m_icon[ ICON_CARBOMB ]->getCurrentFrameWidth();
+-				Int frameHeight = getIconInfo()->m_icon[ ICON_CARBOMB ]->getCurrentFrameHeight();
++				Int frameWidth = getIconInfo()->m_icon[ ICON_CARBOMB ]->getCurrentFrameWidth() * overlayScale();
++				Int frameHeight = getIconInfo()->m_icon[ ICON_CARBOMB ]->getCurrentFrameHeight() * overlayScale();
+ 
+@@ -3428,3 +3432,3 @@ void Drawable::drawBombed(const IRegion2D* healthBarRegion)
+ 				screen.x = REAL_TO_INT( healthBarRegion->lo.x + (barWidth * 0.5f) - (frameWidth * 0.5f) );
+-				screen.y = REAL_TO_INT( healthBarRegion->lo.y + barHeight * 0.5f ) + BOMB_ICON_EXTRA_OFFSET;
++				screen.y = REAL_TO_INT( healthBarRegion->lo.y + barHeight * 0.5f ) + BOMB_ICON_EXTRA_OFFSET * overlayScale();
+ 
+@@ -3494,4 +3498,4 @@ void Drawable::drawBombed(const IRegion2D* healthBarRegion)
+ 
+-						Int frameWidth = getIconInfo()->m_icon[ ICON_BOMB_TIMED ]->getCurrentFrameWidth();
+-						Int frameHeight = getIconInfo()->m_icon[ ICON_BOMB_TIMED ]->getCurrentFrameHeight();
++						Int frameWidth = getIconInfo()->m_icon[ ICON_BOMB_TIMED ]->getCurrentFrameWidth() * overlayScale();
++						Int frameHeight = getIconInfo()->m_icon[ ICON_BOMB_TIMED ]->getCurrentFrameHeight() * overlayScale();
+ 
+@@ -3505,3 +3509,3 @@ void Drawable::drawBombed(const IRegion2D* healthBarRegion)
+ 						screen.x = REAL_TO_INT( healthBarRegion->lo.x + (barWidth * 0.5f) - (frameWidth * 0.5f) );
+-						screen.y = REAL_TO_INT( healthBarRegion->lo.y + barHeight * 0.5f ) + BOMB_ICON_EXTRA_OFFSET;
++						screen.y = REAL_TO_INT( healthBarRegion->lo.y + barHeight * 0.5f ) + BOMB_ICON_EXTRA_OFFSET * overlayScale();
+ 
+@@ -3533,4 +3537,4 @@ void Drawable::drawBombed(const IRegion2D* healthBarRegion)
+ 
+-						Int frameWidth = getIconInfo()->m_icon[ ICON_BOMB_REMOTE ]->getCurrentFrameWidth();
+-						Int frameHeight = getIconInfo()->m_icon[ ICON_BOMB_REMOTE ]->getCurrentFrameHeight();
++						Int frameWidth = getIconInfo()->m_icon[ ICON_BOMB_REMOTE ]->getCurrentFrameWidth() * overlayScale();
++						Int frameHeight = getIconInfo()->m_icon[ ICON_BOMB_REMOTE ]->getCurrentFrameHeight() * overlayScale();
+ 
+@@ -3545,3 +3549,3 @@ void Drawable::drawBombed(const IRegion2D* healthBarRegion)
+ 						screen.x = REAL_TO_INT( healthBarRegion->lo.x + (barWidth * 0.5f) - (frameWidth * 0.5f) );
+-						screen.y = REAL_TO_INT( healthBarRegion->lo.y + barHeight * 0.5f ) + BOMB_ICON_EXTRA_OFFSET;
++						screen.y = REAL_TO_INT( healthBarRegion->lo.y + barHeight * 0.5f ) + BOMB_ICON_EXTRA_OFFSET * overlayScale();
+ 
+@@ -3599,4 +3603,4 @@ void Drawable::drawDisabled(const IRegion2D* healthBarRegion)
+ 
+-			Int frameWidth = getIconInfo()->m_icon[ ICON_DISABLED ]->getCurrentFrameWidth();
+-			Int frameHeight = getIconInfo()->m_icon[ ICON_DISABLED ]->getCurrentFrameHeight();
++			Int frameWidth = getIconInfo()->m_icon[ ICON_DISABLED ]->getCurrentFrameWidth() * overlayScale();
++			Int frameHeight = getIconInfo()->m_icon[ ICON_DISABLED ]->getCurrentFrameHeight() * overlayScale();
+ 
+@@ -3750,3 +3754,3 @@ void Drawable::drawVeterancy( const IRegion2D *healthBarRegion )
+ #else
+-	Real objScale = 1.0f;
++	Real objScale = overlayScale();
+ #endif
+@@ -3772,3 +3776,3 @@ void Drawable::drawVeterancy( const IRegion2D *healthBarRegion )
+ 
+-	screenCenter.x += healthBoxWidth * scale * 0.5f;
++	screenCenter.x += healthBoxWidth * overlayScale() * scale * 0.5f;
+ 
+@@ -3887,3 +3891,3 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
+ 		Real healthBoxHeight = max(3, healthBarRegion->hi.y - healthBarRegion->lo.y);
+-		Real healthBoxOutlineSize = 1.0f;
++		Real healthBoxOutlineSize = REAL_TO_INT(overlayScale() + 0.5f);
+ 
+@@ -3894,4 +3898,4 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
+ 		// draw a filled bar for the health
+-		TheDisplay->drawFillRect( healthBarRegion->lo.x + 1, healthBarRegion->lo.y + 1,
+-															(healthBoxWidth - 2) * healthRatio, healthBoxHeight - 2,
++		TheDisplay->drawFillRect( healthBarRegion->lo.x + healthBoxOutlineSize, healthBarRegion->lo.y + healthBoxOutlineSize,
++															(healthBoxWidth - 2 * healthBoxOutlineSize) * healthRatio, healthBoxHeight - 2 * healthBoxOutlineSize,
+ 															color );
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameWindow.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameWindow.cpp
+index 4a179a6..a1e4ee8 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameWindow.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/GUI/W3DGameWindow.cpp
+@@ -54,2 +54,3 @@
+ #include "W3DDevice/GameClient/W3DDisplay.h"
++#include "Common/WideScreen.h"
+ 
+@@ -330,2 +331,28 @@ void W3DGameWinDefaultDraw( GameWindow *window, WinInstanceData *instData )
+ 			end.y = start.y + size.y;
++			// A 4:3 backdrop over the whole of a wide display was stretched sideways (to twice its width at 32:9). It keeps
++			// its shape in the centre, where the menu's own windows are, over a dark enlarged copy that fills the sides.
++			const Int displayW = TheDisplay->getWidth(), displayH = TheDisplay->getHeight();
++			Real aspect = image->getImageHeight() > 0 ? (Real)image->getImageWidth() / image->getImageHeight() : 0.0f;
++			if( aspect < 4.0f / 3.0f )
++				aspect = 4.0f / 3.0f;	// square texture art is meant to be shown at 4:3
++			const Int width = REAL_TO_INT( displayH * aspect );
++			if( WideScreen::enabled() && start.x <= 0 && start.y <= 0 && end.x >= displayW && end.y >= displayH && width + 8 < displayW )
++			{
++				const Int side = (displayW - width) / 2;
++				// The menu's frame lines are a see-through picture over the backdrop: nothing of their own at the sides.
++				if( image->getName().compareNoCase( "MainMenuRuler" ) != 0 )
++				{
++					const Int over = REAL_TO_INT( (displayW / aspect - displayH) * 0.5f );
++					for( Int s = 0; s < 2; ++s )
++					{
++						IRegion2D strip = { { s ? side + width : 0, 0 }, { s ? displayW : side, displayH } };
++						TheDisplay->setClipRegion( &strip );
++						TheWindowManager->winDrawImage( image, 0, -over, displayW, displayH + over );
++						TheDisplay->enableClipping( FALSE );
++						TheWindowManager->winFillRect( GameMakeColor( 0, 0, 0, 170 ), 1.0f, strip.lo.x, 0, strip.hi.x, displayH );
++					}
++				}
++				start.x = side;
++				end.x = start.x + width;
++			}
+ 			TheWindowManager->winDrawImage( image, start.x, start.y, end.x, end.y );
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DInGameUI.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DInGameUI.cpp
+index df48507..1711b1f 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DInGameUI.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DInGameUI.cpp
+@@ -32,2 +32,3 @@
+ #include "Common/GlobalData.h"
++#include "Common/WideScreen.h"
+ #include "Common/ThingTemplate.h"
+@@ -451,3 +452,3 @@ void W3DInGameUI::drawSelectionRegion()
+ {
+-	Real width = 2.0f;
++	Real width = 2.0f * WideScreen::pixelScale(TheDisplay->getHeight());
+ 	UnsignedInt color = 0x9933FF33;  //0xAARRGGBB
+diff --git a/cmake/dx8_stub/linux_cursor.cpp b/cmake/dx8_stub/linux_cursor.cpp
+index 4b50a86..fef15a0 100644
+--- a/cmake/dx8_stub/linux_cursor.cpp
++++ b/cmake/dx8_stub/linux_cursor.cpp
+@@ -274,2 +274,6 @@ void build_xcursor(AniCursor* c, Display* dpy)
+     if (!create || !imgCreate || !load || !destroy || c->seq.empty()) return;
++    // The art is 32 pixels: on a display with many lines (from 1620: a 4K one) every pixel is shown as a block.
++    ::Window root; int gx, gy; unsigned gw = 0, gh = 0, gb, gd;
++    XGetGeometry(dpy, LinuxWindow_Win(), &root, &gx, &gy, &gw, &gh, &gb, &gd);
++    const int n = gh >= 1620 ? (int)(gh + 540) / 1080 : 1;
+     XcImages* set = create((int)c->seq.size(), 0);
+@@ -278,9 +282,9 @@ void build_xcursor(AniCursor* c, Display* dpy)
+         const AniFrame& f = c->frames[(size_t)c->seq[s] % c->frames.size()];
+-        XcImage* im = imgCreate(f.width, f.height);
++        XcImage* im = imgCreate(f.width * n, f.height * n);
+         if (!im) continue;
+-        im->xhot = (uint32_t)f.hotspotX; im->yhot = (uint32_t)f.hotspotY;
++        im->xhot = (uint32_t)(f.hotspotX * n); im->yhot = (uint32_t)(f.hotspotY * n);
+         uint32_t jiffies = s < c->rates.size() ? c->rates[s] : c->defaultJiffies;
+         im->delay = jiffies * 1000 / 60; // ms
+-        for (int i = 0; i < f.width * f.height; ++i) { // premultiplied ARGB
+-            const uint8_t* p = &f.rgba[(size_t)i * 4];
++        for (int i = 0; i < f.width * n * f.height * n; ++i) { // premultiplied ARGB
++            const uint8_t* p = &f.rgba[((size_t)(i / (f.width * n) / n) * f.width + i % (f.width * n) / n) * 4];
+             uint32_t a = p[3];

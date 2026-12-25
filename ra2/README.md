@@ -44,12 +44,12 @@ Command line (any order):
 |---|---|
 | `--data <dir>` or `RA2_INSTALL_DIR` | Folder with the Yuri's Revenge files (`ra2.mix`, `ra2md.mix`, `language.mix`, `multimd.mix`, `gamemd.exe`, ...). |
 | `--launch <file.ini>` | Start the game described in the file (below): no menu, no lobby. Without it the game opens its own main menu (campaigns, loading); the window options and the write folder work the same. |
-| `--width <w> --height <h>` | Window size (the game's own resolution setting). Absent is the display's native pixel size (patch 0121). |
+| `--width <w> --height <h>` | Window size (the game's own resolution setting). Absent is the display's native pixel size (patch 0121), or that divided by 2 to 4 with exact pixel blocks on a fullscreen display of 1700 lines or more when no `uisize` or `mapzoom` is sent (patch 0125). |
 | `--fullscreen` / `--windowed` | Desktop (borderless) fullscreen, or a window. |
 | `--title <text>` or `RA2_WINDOW_TITLE` | Window title. |
 | `--no-audio` | Silent. |
 | `--extract-maps <dir>` | Write every multiplayer map as plain INI under `<dir>` (created if missing) and an `index.json` of `{file, name, source ("MULTIMD.MIX/XMP29U2.MAP", a `.yro` pack, or `loose`), map (the `Map=` value), players}`. No window; the process exits when done. |
-| `RA2_NATIVE_ENHANCEMENTS` | The port's own Enhancements for one run, `key=value,key=value` (`native/platform/sdl/enhancements.cpp`: `uisize`, `mapzoom`, `scaling`, `vsync`, `menufill`, `queuefive`, `controls`, ...). The launcher sets `uisize` (Settings > Display > Interface size: small 1, medium 1.5, large 2) and `mapzoom` (World zoom: 1.5 or 2). |
+| `RA2_NATIVE_ENHANCEMENTS` | The port's own Enhancements for one run, `key=value,key=value` (`native/platform/sdl/enhancements.cpp`: `uisize`, `mapzoom`, `scaling`, `vsync`, `menufill`, `queuefive`, `controls`, ...). The launcher sets `uisize` (Settings > Display > Interface size: small 1, medium 1.5, large 2) `mapzoom` (World zoom: 1, 1.5 or 2), `hdvehicles` (2 or 3) and `zoomgestures=on` (wheel zoom). |
 | `RA2_GFX` | Picture settings of Settings > Graphics, passed through for the graphics work on the port. |
 
 The port's own logs are in `$XDG_STATE_HOME/RA2Native/Logs` (Linux), `%LOCALAPPDATA%\RA2Native\Logs` (Windows) and

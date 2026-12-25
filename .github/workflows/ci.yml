@@ -100,6 +100,12 @@ jobs:
       - name: engine/ has no patches applied
         run: if sh patches/apply.sh | grep 'already applied'; then echo "::error::engine/ has patches applied. Commit only patches/*.patch (restore with git checkout engine && git clean -fd engine)."; exit 1; fi
       - run: sh tests/run.sh
+      # The Metal shader text is otherwise only compiled when the game starts (run.sh has applied the patches).
+      - name: Metal shaders compile
+        if: runner.os == 'macOS'
+        run: |
+          clang++ -std=c++17 -framework Foundation -framework Metal -framework CoreGraphics tests/metal_shaders_test.mm -o /tmp/metal_shaders_test
+          /tmp/metal_shaders_test engine/cmake/dx8_stub/metal_backend.mm engine/cmake/dx8_stub/metal_fx.inl
       - uses: ./.github/actions/mark-passed
         with:
           key: passed-math-${{ matrix.os }}-${{ needs.plan.outputs.math_hash }}

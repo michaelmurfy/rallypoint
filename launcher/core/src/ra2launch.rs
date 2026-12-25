@@ -206,7 +206,7 @@ pub fn native_log_dir() -> Option<PathBuf> {
     }
 }
 
-/// `RA2_NATIVE_ENHANCEMENTS` for the launcher's interface size and world zoom (`platform/sdl/enhancements.cpp`: `uisize`
+/// `RA2_NATIVE_ENHANCEMENTS` for the launcher's interface size, world zoom, HD vehicles and wheel zoom (`platform/sdl/enhancements.cpp`: `uisize`
 /// and `mapzoom` take 1, 1.25, 1.5 or 2). Small/Medium/Large interface are 1, 1.5 and 2; the zoom is the percent itself.
 pub fn enhancements(display: &crate::ra2::Ra2Config) -> Option<String> {
     let mut v: Vec<String> = Vec::new();
@@ -214,9 +214,16 @@ pub fn enhancements(display: &crate::ra2::Ra2Config) -> Option<String> {
         v.push(format!("uisize={s}"));
     }
     match display.world_zoom {
+        100 => v.push("mapzoom=1".into()),
         150 => v.push("mapzoom=1.5".into()),
         200 => v.push("mapzoom=2".into()),
         _ => {}
+    }
+    if display.gfx.hd_vehicles > 0 {
+        v.push(format!("hdvehicles={}", display.gfx.hd_vehicles));
+    }
+    if display.gfx.wheel_zoom {
+        v.push("zoomgestures=on".into());
     }
     (!v.is_empty()).then(|| v.join(","))
 }
@@ -473,6 +480,8 @@ mod tests {
             c.get_envs().find(|(k, _)| *k == OsStr::new(crate::ra2::ENHANCEMENTS_ENV)).map(|(_, v)| v),
             Some(OsStr::new("uisize=1.5,mapzoom=1.5").into())
         );
+        let gfx = crate::ra2::Ra2Gfx { hd_vehicles: 3, wheel_zoom: true, ..Default::default() };
+        assert_eq!(enhancements(&Ra2Config { world_zoom: 100, gfx, ..Default::default() }).as_deref(), Some("mapzoom=1,hdvehicles=3,zoomgestures=on"));
         let native = command(Path::new("e"), Path::new("."), Path::new("x.ini"), &Ra2Config::default());
         let native_args: Vec<_> = native.get_args().collect();
         assert!(!native_args.iter().any(|a| *a == OsStr::new("--width")));
