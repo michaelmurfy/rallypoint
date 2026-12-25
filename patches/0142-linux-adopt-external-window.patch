@@ -1,0 +1,782 @@
+diff --git a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vk_post.inl b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vk_post.inl
+index 408c472..8062eb6 100644
+--- a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vk_post.inl
++++ b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vk_post.inl
+@@ -293,6 +293,14 @@ bool AcquireSwap()
+ {
+ 	if (B.acquired)
+ 		return true;
++	if (B.offscreen)
++	{
++		if (B.swapImages.empty() && !CreateSwapchain())
++			return false;
++		B.imageIndex = (B.imageIndex + 1) % (uint32_t)B.swapImages.size();
++		B.acquired = true; B.semaphoreUsed = true;		// nothing to wait for
++		return true;
++	}
+ 	for (int attempt = 0; attempt < 3; ++attempt)
+ 	{
+ 		if (B.swapchain == VK_NULL_HANDLE && !CreateSwapchain())
+diff --git a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp
+index 9ca17dc..6a6b267 100644
+--- a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp
++++ b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp
+@@ -12,6 +12,7 @@
+ **
+ **	See docs/PORT_NOTES.md for the status and the list of milestones.
+ */
++#include <atomic>
+ #include "WWLib/always.h"
+ #include "gfx_vulkan.h"
+ 
+@@ -31,6 +32,8 @@
+ 
+ #if defined(__linux__)
+ extern "C" int Linux_CreateVulkanSurface(void* hwnd, void* instance, void* getProc, void** surface);
++extern "C" int Linux_IsAdoptedWindow(void* hwnd);
++extern "C" void Linux_RefreshWindowSize(void* hwnd);
+ #endif
+ 
+ using namespace gfxmem;
+@@ -184,6 +187,9 @@ struct Backend
+ 	VkQueue queue = VK_NULL_HANDLE;
+ 	VkSurfaceKHR surface = VK_NULL_HANDLE;
+ 	HWND window = nullptr;
++	bool offscreen = false;		// Rallypoint: no surface and no swapchain, the frame is drawn into images of our own (GENERALS_OFFSCREEN=WxH or VkGfx_SetOffscreen)
++	uint32_t offW = 0, offH = 0;
++	std::vector<Allocation> offAllocs;
+ 
+ 	VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+ 	VkFormat swapFormat = VK_FORMAT_B8G8R8A8_UNORM;
+@@ -429,6 +435,21 @@ void BeginCommandBuffer()
+ bool CreatePostTargets();
+ void DestroyPostTargets();
+ bool AcquireSwap();
++
++// Rallypoint: a window the editor made has no game code to resize the swapchain, so its size is compared with the swapchain's every frame.
++bool AdoptedWindowResized()
++{
++#if defined(VK_USE_PLATFORM_XLIB_KHR)
++	if (B.offscreen || !B.swapchain || !Linux_IsAdoptedWindow(B.window))
++		return false;
++	Linux_RefreshWindowSize(B.window);
++	RECT rc;
++	GetClientRect(B.window, &rc);
++	return rc.right > rc.left && rc.bottom > rc.top && ((uint32_t)(rc.right - rc.left) != B.extent.width || (uint32_t)(rc.bottom - rc.top) != B.extent.height);
++#else
++	return false;
++#endif
++}
+ bool RunPostProcess();
+ bool CreatePostShaders();
+ 
+@@ -444,14 +465,48 @@ void DestroySwapchain()
+ 	B.renderDone.clear();
+ 	for (VkImageView v : B.swapViews) vkDestroyImageView(B.device, v, nullptr);
+ 	B.swapViews.clear();
++	if (B.offscreen)
++	{
++		for (VkImage i : B.swapImages) vkDestroyImage(B.device, i, nullptr);
++		for (Allocation& a : B.offAllocs) Free(a);
++		B.offAllocs.clear();
++	}
+ 	B.swapImages.clear();
+ 	if (B.depthView) { vkDestroyImageView(B.device, B.depthView, nullptr); B.depthView = VK_NULL_HANDLE; }
+ 	if (B.depthImage) { vkDestroyImage(B.device, B.depthImage, nullptr); B.depthImage = VK_NULL_HANDLE; Free(B.depthAlloc); }
+ 	if (B.swapchain) { vkDestroySwapchainKHR(B.device, B.swapchain, nullptr); B.swapchain = VK_NULL_HANDLE; }
+ }
+ 
++bool FinishSwapchain(int presentMode);
++
++// Rallypoint: offscreen mode, three images of the requested size stand in for the swapchain images.
++bool CreateOffscreenTargets()
++{
++	if (B.offW == 0 || B.offH == 0)
++		return false;
++	B.swapFormat = VK_FORMAT_B8G8R8A8_UNORM; B.extent = { B.offW, B.offH };
++	for (int i = 0; i < 3; ++i)
++	{
++		VkImageCreateInfo ci{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
++		ci.imageType = VK_IMAGE_TYPE_2D; ci.format = B.swapFormat; ci.extent = { B.offW, B.offH, 1 };
++		ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
++		ci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++		VkImage img;
++		VKCHECK(vkCreateImage(B.device, &ci, nullptr, &img));
++		VkMemoryRequirements req;
++		vkGetImageMemoryRequirements(B.device, img, &req);
++		Allocation a = Allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
++		vkBindImageMemory(B.device, img, a.memory, a.offset);
++		B.swapImages.push_back(img); B.offAllocs.push_back(a);
++	}
++	B.imageIndex = 0;
++	return FinishSwapchain(-1);
++}
++
+ bool CreateSwapchain()
+ {
++	if (B.offscreen)
++		return CreateOffscreenTargets();
+ 	VkSurfaceCapabilitiesKHR caps;
+ 	VKCHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(B.phys, B.surface, &caps));
+ 	RECT rc;
+@@ -498,6 +553,14 @@ bool CreateSwapchain()
+ 	vkGetSwapchainImagesKHR(B.device, B.swapchain, &n, nullptr);
+ 	B.swapImages.resize(n);
+ 	vkGetSwapchainImagesKHR(B.device, B.swapchain, &n, B.swapImages.data());
++	return FinishSwapchain((int)mode);
++}
++
++// Views, semaphores, depth buffer and post targets for the images in B.swapImages.
++bool FinishSwapchain(int presentMode)
++{
++	const VkExtent2D ext = B.extent;
++	const uint32_t n = (uint32_t)B.swapImages.size();
+ 	for (VkImage img : B.swapImages)
+ 	{
+ 		VkImageViewCreateInfo vi{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+@@ -521,7 +584,7 @@ bool CreateSwapchain()
+ 	dv.image = B.depthImage; dv.viewType = VK_IMAGE_VIEW_TYPE_2D; dv.format = VK_FORMAT_D32_SFLOAT_S8_UINT;
+ 	dv.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1 };
+ 	VKCHECK(vkCreateImageView(B.device, &dv, nullptr, &B.depthView));
+-	Log("swapchain %ux%u, %u images, format %d, present mode %d", ext.width, ext.height, n, (int)B.swapFormat, (int)mode);
++	Log("swapchain %ux%u, %u images, format %d, present mode %d", ext.width, ext.height, n, (int)B.swapFormat, presentMode);
+ 	if (B.postOn)
+ 		CreatePostTargets();
+ 	return true;
+@@ -955,6 +1018,11 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL ValidationCallback(VkDebugUtilsMessageSeve
+ bool CreateInstanceAndDevice(HWND window)
+ {
+ 	B.window = window;
++	if (const char* e = getenv("GENERALS_OFFSCREEN"))
++	{
++		unsigned w = 0, h = 0;
++		if (sscanf(e, "%ux%u", &w, &h) == 2 && w > 0 && h > 0 && w <= 16384 && h <= 16384) { B.offscreen = true; B.offW = w; B.offH = h; }
++	}
+ 	const bool validation = getenv("GENERALS_VALIDATION") != nullptr;
+ #if defined(VK_USE_PLATFORM_XLIB_KHR)
+ 	const char* instExt[] = { VK_KHR_SURFACE_EXTENSION_NAME, "VK_KHR_xlib_surface", VK_EXT_DEBUG_UTILS_EXTENSION_NAME };
+@@ -988,11 +1056,11 @@ bool CreateInstanceAndDevice(HWND window)
+ 	}
+ 
+ #if defined(VK_USE_PLATFORM_XLIB_KHR)
+-	if (Linux_CreateVulkanSurface(window, B.instance, (void*)vkGetInstanceProcAddr, (void**)&B.surface) != 0) { Log("surface creation failed"); return false; }
++	if (!B.offscreen && Linux_CreateVulkanSurface(window, B.instance, (void*)vkGetInstanceProcAddr, (void**)&B.surface) != 0) { Log("surface creation failed"); return false; }
+ #else
+ 	VkWin32SurfaceCreateInfoKHR sci{ VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
+ 	sci.hinstance = GetModuleHandle(nullptr); sci.hwnd = window;
+-	if (vkCreateWin32SurfaceKHR(B.instance, &sci, nullptr, &B.surface) != VK_SUCCESS) { Log("surface creation failed"); return false; }
++	if (!B.offscreen && vkCreateWin32SurfaceKHR(B.instance, &sci, nullptr, &B.surface) != VK_SUCCESS) { Log("surface creation failed"); return false; }
+ #endif
+ 
+ 	uint32_t n = 0;
+@@ -1008,8 +1076,8 @@ bool CreateInstanceAndDevice(HWND window)
+ 		std::vector<VkQueueFamilyProperties> qf(qn); vkGetPhysicalDeviceQueueFamilyProperties(d, &qn, qf.data());
+ 		for (uint32_t q = 0; q < qn; ++q)
+ 		{
+-			VkBool32 present = VK_FALSE;
+-			vkGetPhysicalDeviceSurfaceSupportKHR(d, q, B.surface, &present);
++			VkBool32 present = B.offscreen ? VK_TRUE : VK_FALSE;
++			if (!B.offscreen) vkGetPhysicalDeviceSurfaceSupportKHR(d, q, B.surface, &present);
+ 			if ((qf[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) && present)
+ 			{
+ 				int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 1;
+@@ -1264,6 +1332,10 @@ std::vector<std::string> g_drawTrace;		// description of every draw of the sampl
+ 
+ // Screenshot of the finished frame (VkGfx_RequestScreenshot): the swapchain image is copied into a host buffer right before it is presented and written as a BMP.
+ std::string g_shotPath;
++std::atomic<bool> g_readRequested{ false };
++std::atomic<bool> g_readReady{ false };			// Rallypoint: VkGfx_RequestReadback, the next frame is also kept as RGBA in g_readRGBA
++std::vector<uint8_t> g_readRGBA;
++uint32_t g_readW = 0, g_readH = 0;
+ VkBuffer g_shotBuf = VK_NULL_HANDLE;
+ Allocation g_shotAlloc;
+ VkDeviceSize g_shotSize = 0;
+@@ -1275,7 +1347,9 @@ bool RecordShotCopy()
+ 	{
+ 		if (g_shotBuf) { vkDestroyBuffer(B.device, g_shotBuf, nullptr); Free(g_shotAlloc); g_shotBuf = VK_NULL_HANDLE; }
+ 		g_shotSize = 0;
+-		if (!CreateBuffer(need, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, g_shotBuf, g_shotAlloc))
++		// Rallypoint: cached memory first; the CPU reads it back every frame for the editor, and uncached reads of a 1080p frame take most of a second
++		if (!CreateBuffer(need, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, g_shotBuf, g_shotAlloc)
++			&& !CreateBuffer(need, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, g_shotBuf, g_shotAlloc))
+ 			return false;
+ 		g_shotSize = need;
+ 	}
+@@ -1295,7 +1369,16 @@ void WriteShotFile()
+ {
+ 	const uint32_t w = B.extent.width, h = B.extent.height;
+ 	const bool bgr = B.swapFormat == VK_FORMAT_B8G8R8A8_UNORM || B.swapFormat == VK_FORMAT_B8G8R8A8_SRGB;
+-	FILE* f = fopen(g_shotPath.c_str(), "wb");
++	if (g_readRequested)
++	{
++		g_readRGBA.resize((size_t)w * h * 4);
++		memcpy(g_readRGBA.data(), g_shotAlloc.mapped, g_readRGBA.size());		// one sequential read of the mapped memory
++		uint32_t* px = (uint32_t*)g_readRGBA.data();
++		for (size_t i = 0; i < (size_t)w * h; ++i)
++			px[i] = bgr ? (((px[i] & 0xFFu) << 16) | (px[i] & 0x0000FF00u) | ((px[i] >> 16) & 0xFFu) | 0xFF000000u) : (px[i] | 0xFF000000u);
++		g_readW = w; g_readH = h; g_readRequested = false; g_readReady = true;
++	}
++	FILE* f = g_shotPath.empty() ? nullptr : fopen(g_shotPath.c_str(), "wb");
+ 	if (f)
+ 	{
+ 		uint8_t head[54] = { 'B', 'M' };
+@@ -1429,7 +1512,7 @@ void PresentFrame()
+ 		return;
+ 	}
+ 	EndPass();
+-	const bool shot = !g_shotPath.empty() && RecordShotCopy();
++	const bool shot = (!g_shotPath.empty() || g_readRequested) && RecordShotCopy();
+ 	ImageBarrier(B.cmd, B.swapImages[B.imageIndex], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_ASPECT_COLOR_BIT,
+ 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, 0);
+ 	VKCHECK(vkEndCommandBuffer(B.cmd));
+@@ -1446,11 +1529,11 @@ void PresentFrame()
+ 	VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+ 	si.waitSemaphoreCount = (B.acquired && !B.semaphoreUsed) ? 1 : 0; si.pWaitSemaphores = &B.imageAvailable; si.pWaitDstStageMask = &wait;
+ 	si.commandBufferCount = hasUploads ? 2 : 1; si.pCommandBuffers = hasUploads ? submitted : &B.cmd;
+-	si.signalSemaphoreCount = 1; si.pSignalSemaphores = &B.renderDone[B.imageIndex];
++	si.signalSemaphoreCount = B.offscreen ? 0 : 1; si.pSignalSemaphores = &B.renderDone[B.imageIndex];
+ 	VKCHECK(vkQueueSubmit(B.queue, 1, &si, B.frameFence));
+ 	VkPresentInfoKHR pi{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+ 	pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &B.renderDone[B.imageIndex]; pi.swapchainCount = 1; pi.pSwapchains = &B.swapchain; pi.pImageIndices = &B.imageIndex;
+-	VkResult pr = vkQueuePresentKHR(B.queue, &pi);
++	VkResult pr = B.offscreen ? VK_SUCCESS : vkQueuePresentKHR(B.queue, &pi);
+ 	B.acquired = false; B.colorLoaded = false; B.depthLoaded = false; B.semaphoreUsed = false; B.stage = 1; B.scene3D = false;
+ 
+ 	if (shot)
+@@ -1500,7 +1583,7 @@ void PresentFrame()
+ 	B.ringBase = (VkDeviceSize)next * B.ringPerFrame; B.ringLimit = B.ringBase + B.ringPerFrame; B.ringCursor = B.ringBase;
+ 	vkResetCommandBuffer(B.cmd, 0);
+ 	BeginCommandBuffer();
+-	if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR)
++	if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR || AdoptedWindowResized())
+ 		DestroySwapchain();
+ }
+ 
+@@ -2323,6 +2406,18 @@ void VkGfx_SetGameTime(float seconds, bool night) { g_gameTime = seconds; g_clou
+ void VkGfx_ScorchRelief(float strength) { g_scorchRelief = strength; }
+ void VkGfx_ClearDynamicLights() { g_fx.lights.clear(); g_fx.testAdded = false; }
+ void VkGfx_RequestScreenshot(const char* path) { if (path) g_shotPath = path; }
++void VkGfx_SetOffscreen(unsigned width, unsigned height)
++{
++	if (!B.ready && width > 0 && height > 0) { B.offscreen = true; B.offW = width; B.offH = height; }
++}
++void VkGfx_RequestReadback() { g_readReady = false; g_readRequested = true; }
++const unsigned char* VkGfx_GetReadback(unsigned* width, unsigned* height)
++{
++	if (!g_readReady) return nullptr;
++	if (width) *width = g_readW;
++	if (height) *height = g_readH;
++	return g_readRGBA.data();
++}
+ void VkGfx_AddDynamicLight(const float pos[3], const float color[3], float range)
+ {
+ 	if (g_fx.lights.size() >= 64 || range <= 0.0f) return;
+@@ -2450,6 +2545,9 @@ void VkGfx_SetGameTime(float, bool) {}
+ void VkGfx_ScorchRelief(float s) { MetalFx_ScorchRelief(s); }
+ void VkGfx_ClearDynamicLights() { MetalFx_ClearDynamicLights(); }
+ void VkGfx_RequestScreenshot(const char*) {}
++void VkGfx_SetOffscreen(unsigned, unsigned) {}
++void VkGfx_RequestReadback() {}
++const unsigned char* VkGfx_GetReadback(unsigned*, unsigned*) { return nullptr; }
+ void VkGfx_AddDynamicLight(const float* p, const float* c, float r) { MetalFx_AddDynamicLight(p, c, r); }
+ 
+ #else	// no Vulkan headers in this configuration
+@@ -2472,6 +2570,9 @@ void VkGfx_SetGameTime(float, bool) {}
+ void VkGfx_ScorchRelief(float) {}
+ void VkGfx_ClearDynamicLights() {}
+ void VkGfx_RequestScreenshot(const char*) {}
++void VkGfx_SetOffscreen(unsigned, unsigned) {}
++void VkGfx_RequestReadback() {}
++const unsigned char* VkGfx_GetReadback(unsigned*, unsigned*) { return nullptr; }
+ void VkGfx_AddDynamicLight(const float*, const float*, float) {}
+ 
+ #endif
+diff --git a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.h b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.h
+index a73cf9a..efd51d3 100644
+--- a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.h
++++ b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.h
+@@ -54,5 +54,8 @@ void VkGfx_SetSceneLighting(const float ambient[3], const float diffuse[3]);		//
+ void VkGfx_ScorchRelief(float strength);		// the following draws are scorch marks: stage 1 holds their height map and they are lit as shallow craters (0 = off)
+ void VkGfx_SetGameTime(float seconds, bool night);		// game time: the clouds drift with it (the same moment of a game always looks the same); no clouds at night
+ void VkGfx_RequestScreenshot(const char* bmpPath);		// the next presented frame is saved as a BMP
++void VkGfx_SetOffscreen(unsigned width, unsigned height);		// Rallypoint: before the device is made: draw into images of this size, no surface (same as GENERALS_OFFSCREEN=WxH)
++void VkGfx_RequestReadback();		// Rallypoint: the next finished frame is kept as RGBA8
++const unsigned char* VkGfx_GetReadback(unsigned* width, unsigned* height);		// Rallypoint: that frame (width*height*4 bytes, valid until the next request), or null
+ void VkGfx_ClearDynamicLights();		// the lights of the frame are collected by the scene right before it is drawn
+ void VkGfx_AddDynamicLight(const float pos[3], const float color[3], float range);
+diff --git a/GeneralsMD/Code/Main/CMakeLists.txt b/GeneralsMD/Code/Main/CMakeLists.txt
+index 00207ef..8b8ff93 100644
+--- a/GeneralsMD/Code/Main/CMakeLists.txt
++++ b/GeneralsMD/Code/Main/CMakeLists.txt
+@@ -121,3 +121,14 @@ endif()
+ if(MINGW AND COMMAND add_debug_strip_target)
+     add_debug_strip_target(z_generals)
+ endif()
++
++# Rallypoint: wb_vk_probe, the S6 test program of the WorldBuilder Qt port. It is WinMain.cpp again, but the window comes from a plain Xlib
++# program (Linux_AdoptWindow) and the frame is written as a PNG. Linux only, not part of the game.
++if(UNIX AND NOT APPLE)
++    add_executable(wb_vk_probe EXCLUDE_FROM_ALL WinMain.cpp WinMain.h ${CMAKE_SOURCE_DIR}/cmake/dx8_stub/wb_vk_probe.cpp)
++    target_compile_definitions(wb_vk_probe PRIVATE RALLYPOINT_WB_PROBE=1)
++    get_target_property(_wb_probe_libs z_generals LINK_LIBRARIES)
++    target_link_libraries(wb_vk_probe PRIVATE ${_wb_probe_libs})
++    target_include_directories(wb_vk_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
++    set_target_properties(wb_vk_probe PROPERTIES OUTPUT_NAME "wb_vk_probe")
++endif()
+diff --git a/GeneralsMD/Code/Main/WinMain.cpp b/GeneralsMD/Code/Main/WinMain.cpp
+index a5f25e2..88c40eb 100644
+--- a/GeneralsMD/Code/Main/WinMain.cpp
++++ b/GeneralsMD/Code/Main/WinMain.cpp
+@@ -738,6 +738,11 @@ LRESULT CALLBACK WndProc( HWND hWnd, UINT message,
+ //=============================================================================
+ static Bool initializeAppWindows( HINSTANCE hInstance, Int nCmdShow, Bool runWindowed )
+ {
++#if defined(RALLYPOINT_WB_PROBE)
++	// Rallypoint: wb_vk_probe made the window itself (Linux_AdoptWindow) and stored it here before WinMain
++	if (ApplicationHWnd)
++		return true;
++#endif
+ 	DWORD windowStyle;
+ 	Int startWidth = DEFAULT_DISPLAY_WIDTH,
+ 			startHeight = DEFAULT_DISPLAY_HEIGHT;
+@@ -944,6 +949,12 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
+ #endif
+ 
+ 		CommandLine::parseCommandLineForStartup();
++#if defined(RALLYPOINT_WB_PROBE)
++		// Rallypoint: -file is a debug build option; the probe names its map this way in a release build
++		extern const char* g_wbProbeInitialFile;
++		if (g_wbProbeInitialFile)
++			TheWritableGlobalData->m_initialFile = g_wbProbeInitialFile;
++#endif
+ #ifdef RTS_ENABLE_CRASHDUMP
+ 		// Initialize minidump facilities - requires TheGlobalData so performed after parseCommandLineForStartup
+ 		MiniDumper::initMiniDumper(TheGlobalData->getPath_UserData());
+@@ -1040,11 +1051,29 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
+ // CreateGameEngine ===========================================================
+ /** Create the Win32 game engine we're going to use */
+ //=============================================================================
++#if defined(RALLYPOINT_WB_PROBE)
++// Rallypoint: the probe starts its map straight away. The after-intro step (GameClient::update) would show the shell and stop all drawing
++// until the main menu runs, which it never does here, so it is skipped.
++class WbProbeGameEngine : public Win32GameEngine
++{
++public:
++	virtual void init() override
++	{
++		Win32GameEngine::init();
++		TheWritableGlobalData->m_afterIntro = FALSE;
++	}
++};
++#endif
++
+ GameEngine *CreateGameEngine()
+ {
+ 	Win32GameEngine *engine;
+ 
++#if defined(RALLYPOINT_WB_PROBE)
++	engine = NEW WbProbeGameEngine;
++#else
+ 	engine = NEW Win32GameEngine;
++#endif
+ 	//game engine may not have existed when app got focus so make sure it
+ 	//knows about current focus state.
+ 	engine->setIsActive(isWinMainActive);
+@@ -1059,7 +1088,7 @@ GameEngine *CreateGameEngine()
+ // WinMain so the engine entry point is reached. The HINSTANCE/show args have
+ // no meaning on macOS (no Win32 message loop yet); pass benign defaults.
+ //=============================================================================
+-#if !defined(_WIN32)
++#if !defined(_WIN32) && !defined(RALLYPOINT_WB_PROBE)
+ #include <unistd.h>	// _exit
+ #include <cstdio>	// fflush
+ #include <cstring>	// strchr
+diff --git a/cmake/dx8_stub/linux_cursor.cpp b/cmake/dx8_stub/linux_cursor.cpp
+index fef15a0..f2104d0 100644
+--- a/cmake/dx8_stub/linux_cursor.cpp
++++ b/cmake/dx8_stub/linux_cursor.cpp
+@@ -21,6 +21,7 @@
+ 
+ extern "C" void* LinuxWindow_Display();       // linux_window.cpp
+ extern "C" unsigned long LinuxWindow_Win();
++extern "C" int LinuxWindow_Adopted();           // Rallypoint: the window belongs to another program
+ 
+ namespace {
+ 
+@@ -412,7 +413,7 @@ extern "C" void LinuxCursor_Set(void* h)
+ {
+     Display* dpy = static_cast<Display*>(LinuxWindow_Display());
+     ::Window win = LinuxWindow_Win();
+-    if (!dpy || !win) return;
++    if (!dpy || !win || LinuxWindow_Adopted()) return;
+     static void* last = reinterpret_cast<void*>(~uintptr_t(0));
+     if (h == last) return;
+     last = h;
+diff --git a/cmake/dx8_stub/linux_window.cpp b/cmake/dx8_stub/linux_window.cpp
+index b5eaa98..03ac8f8 100644
+--- a/cmake/dx8_stub/linux_window.cpp
++++ b/cmake/dx8_stub/linux_window.cpp
+@@ -37,6 +37,8 @@ struct Win {
+     bool caps = false;
+     bool focused = false;
+     bool borderless = false;
++    bool adopted = false; // Rallypoint: an X window made by someone else (the editor); no WM, focus, cursor or destroy calls
++    bool ownsDpy = false;
+ };
+ 
+ std::vector<int> g_down; // keys the game believes are held, released when focus is lost
+@@ -136,7 +138,7 @@ int macKey(KeySym k)
+ 
+ void drain()
+ {
+-    if (!g || !g->dpy) return;
++    if (!g || !g->dpy || g->adopted) return; // an adopted window has no event selection of ours, its owner gets the input
+     while (XPending(g->dpy)) {
+         XEvent e;
+         XNextEvent(g->dpy, &e);
+@@ -207,6 +209,7 @@ void drain()
+ 
+ extern "C" void* LinuxWindow_Display() { return g ? g->dpy : nullptr; }
+ extern "C" unsigned long LinuxWindow_Win() { return g ? (unsigned long)g->win : 0; }
++extern "C" int LinuxWindow_Adopted() { return g && g->adopted ? 1 : 0; }
+ 
+ Win* asWin(HWND h) { return h ? static_cast<Win*>(h) : g; }
+ 
+@@ -350,6 +353,60 @@ extern "C" int Linux_CreateVulkanSurface(void* hwnd, void* instance, void* getPr
+     return create(instance, &sci, nullptr, surface);
+ }
+ 
++// Rallypoint: use an X window that another program created (a Qt xcb window, or a plain Xlib one). display may be null: then a
++// connection of our own is opened. The window is only drawn into: no input selection, no window manager hints, no focus or fullscreen,
++// and Linux_ReleaseWindow never destroys it. Returns the HWND to give to WW3D, or null.
++extern "C" HWND Linux_AdoptWindow(void* display, unsigned long window)
++{
++    if (!window) return nullptr;
++    Win* w = new Win;
++    w->dpy = static_cast<Display*>(display);
++    if (!w->dpy) {
++        w->dpy = XOpenDisplay(nullptr);
++        if (!w->dpy) {
++            std::fprintf(stderr, "[linux] XOpenDisplay failed. Set DISPLAY.\n");
++            delete w;
++            return nullptr;
++        }
++        w->ownsDpy = true;
++    }
++    w->win = static_cast<::Window>(window);
++    w->adopted = true;
++    XWindowAttributes at{};
++    if (XGetWindowAttributes(w->dpy, w->win, &at)) { w->width = at.width; w->height = at.height; }
++    w->screenW = DisplayWidth(w->dpy, DefaultScreen(w->dpy));
++    w->screenH = DisplayHeight(w->dpy, DefaultScreen(w->dpy));
++    if (!g) g = w; // the one global window the rest of the Linux layer (input, cursor, GetSystemMetrics) looks at
++    std::fprintf(stderr, "[linux] adopted window 0x%lx %dx%d\n", window, w->width, w->height);
++    return w;
++}
++
++extern "C" void Linux_AdoptedWindowResized(HWND h, int width, int height)
++{
++    Win* w = static_cast<Win*>(h);
++    if (w && w->adopted && width > 0 && height > 0) { w->width = width; w->height = height; }
++}
++
++// Reads the size from the X server (for a host that does not call Linux_AdoptedWindowResized).
++extern "C" void Linux_RefreshWindowSize(HWND h)
++{
++    Win* w = static_cast<Win*>(h);
++    if (!w || !w->adopted || !w->dpy || !w->win) return;
++    ::Window root; int x, y; unsigned gw, gh, gb, gd;
++    if (XGetGeometry(w->dpy, w->win, &root, &x, &y, &gw, &gh, &gb, &gd) && gw > 0 && gh > 0) { w->width = (int)gw; w->height = (int)gh; }
++}
++
++extern "C" int Linux_IsAdoptedWindow(HWND h) { return h && static_cast<Win*>(h)->adopted ? 1 : 0; }
++
++extern "C" void Linux_ReleaseWindow(HWND h)
++{
++    Win* w = static_cast<Win*>(h);
++    if (!w || !w->adopted) return;
++    if (w->ownsDpy && w->dpy) XCloseDisplay(w->dpy);
++    if (g == w) g = nullptr;
++    delete w;
++}
++
+ ATOM RegisterClass(const WNDCLASS*) { return (ATOM)1; }
+ BOOL UnregisterClass(const char*, HINSTANCE) { return TRUE; }
+ 
+@@ -400,7 +457,7 @@ HWND CreateWindowEx(DWORD, const char* cls, const char* title, DWORD style, int
+ BOOL DestroyWindow(HWND h)
+ {
+     Win* w = asWin(h);
+-    if (w && w->dpy && w->win) {
++    if (w && w->dpy && w->win && !w->adopted) {
+         XDestroyWindow(w->dpy, w->win);
+         w->win = 0;
+         XFlush(w->dpy);
+@@ -423,7 +480,7 @@ BOOL GetWindowRect(HWND h, RECT* r) { return GetClientRect(h, r); }
+ BOOL SetWindowPos(HWND h, HWND, int x, int y, int w, int hgt, unsigned flags)
+ {
+     Win* win = asWin(h);
+-    if (!win || !win->dpy || !win->win) return TRUE;
++    if (!win || !win->dpy || !win->win || win->adopted) return TRUE;
+     if (win->borderless) { x = win->screenX; y = win->screenY; w = win->screenW; hgt = win->screenH; flags &= ~0x0001u; }
+     if (!(flags & 0x0001)) { // SWP_NOSIZE
+         win->width = w;
+@@ -439,7 +496,7 @@ BOOL SetWindowPos(HWND h, HWND, int x, int y, int w, int hgt, unsigned flags)
+ BOOL SetWindowText(HWND h, const char* s)
+ {
+     Win* w = asWin(h);
+-    if (w && w->dpy && w->win && s) XStoreName(w->dpy, w->win, s);
++    if (w && w->dpy && w->win && s && !w->adopted) XStoreName(w->dpy, w->win, s);
+     return TRUE;
+ }
+ 
+diff --git a/cmake/dx8_stub/wb_vk_probe.cpp b/cmake/dx8_stub/wb_vk_probe.cpp
+new file mode 100644
+index 0000000..095da07
+--- /dev/null
++++ b/cmake/dx8_stub/wb_vk_probe.cpp
+@@ -0,0 +1,244 @@
++// Rallypoint: wb_vk_probe, the engine-side test of the WorldBuilder Qt port (step S6).
++//
++// Opens a plain Xlib window (no Qt), hands it to the engine with Linux_AdoptWindow and lets the engine's own start-up load a map into it
++// (WinMain.cpp built with RALLYPOINT_WB_PROBE, so it uses that window instead of making one). After a delay it asks the Vulkan renderer for the
++// finished frame (VkGfx_RequestReadback) and writes it as a PNG. With --offscreen the renderer has no surface (GENERALS_OFFSCREEN) and draws
++// into images of its own; the window is then never shown.
++//
++//   wb_vk_probe --map "Tournament Desert" --out /tmp/p.png [--offscreen] [--size 1920x1080] [--wait 40] [--game DIR]
++//
++// Exit code 0: PNG written and not blank. 2: blank frame. 3: no frame arrived. 1: bad arguments or no window.
++#include <windows.h>
++#include <X11/Xlib.h>
++#include <X11/Xutil.h>
++#undef Bool
++#undef Status
++#undef True
++#undef False
++#undef None
++#undef Success
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <set>
++#include <string>
++#include <thread>
++#include <vector>
++#include <unistd.h>
++
++extern HWND ApplicationHWnd;
++const char* g_wbProbeInitialFile = nullptr;	// read by WinMain.cpp (RALLYPOINT_WB_PROBE)
++int APIENTRY WinMain(HINSTANCE, HINSTANCE, LPSTR, int);
++extern "C" HWND Linux_AdoptWindow(void* display, unsigned long window);
++
++void VkGfx_RequestReadback();
++const unsigned char* VkGfx_GetReadback(unsigned* width, unsigned* height);
++bool VkGfx_NativeActive();
++
++namespace {
++
++uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0)
++{
++	static uint32_t table[256];
++	if (!table[1])
++		for (uint32_t i = 0; i < 256; ++i) { uint32_t v = i; for (int k = 0; k < 8; ++k) v = (v & 1) ? 0xEDB88320u ^ (v >> 1) : v >> 1; table[i] = v; }
++	c = ~c;
++	for (size_t i = 0; i < n; ++i) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
++	return ~c;
++}
++
++void be32(std::vector<uint8_t>& o, uint32_t v) { for (int s = 24; s >= 0; s -= 8) o.push_back((uint8_t)(v >> s)); }
++
++void chunk(FILE* f, const char* type, const std::vector<uint8_t>& data)
++{
++	std::vector<uint8_t> b;
++	be32(b, (uint32_t)data.size());
++	b.insert(b.end(), type, type + 4);
++	b.insert(b.end(), data.begin(), data.end());
++	be32(b, crc32(b.data() + 4, b.size() - 4));
++	fwrite(b.data(), 1, b.size(), f);
++}
++
++// RGBA8 to PNG with stored (uncompressed) deflate blocks: no zlib needed, the file is as large as the picture.
++bool writePng(const char* path, const uint8_t* rgba, unsigned w, unsigned h)
++{
++	FILE* f = fopen(path, "wb");
++	if (!f) return false;
++	static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
++	fwrite(sig, 1, 8, f);
++	std::vector<uint8_t> ihdr;
++	be32(ihdr, w); be32(ihdr, h);
++	ihdr.push_back(8); ihdr.push_back(6); ihdr.push_back(0); ihdr.push_back(0); ihdr.push_back(0);	// 8 bit RGBA
++	chunk(f, "IHDR", ihdr);
++	std::vector<uint8_t> raw;
++	raw.reserve((size_t)(w * 4 + 1) * h);
++	for (unsigned y = 0; y < h; ++y) { raw.push_back(0); raw.insert(raw.end(), rgba + (size_t)y * w * 4, rgba + (size_t)(y + 1) * w * 4); }
++	std::vector<uint8_t> z = { 0x78, 0x01 };
++	uint32_t a = 1, b = 0;
++	for (uint8_t v : raw) { a = (a + v) % 65521; b = (b + a) % 65521; }
++	for (size_t pos = 0; pos < raw.size() || pos == 0;)
++	{
++		const size_t n = std::min<size_t>(65535, raw.size() - pos);
++		const bool last = pos + n >= raw.size();
++		z.push_back(last ? 1 : 0);
++		z.push_back((uint8_t)(n & 0xFF)); z.push_back((uint8_t)(n >> 8)); z.push_back((uint8_t)(~n & 0xFF)); z.push_back((uint8_t)((~n >> 8) & 0xFF));
++		z.insert(z.end(), raw.begin() + pos, raw.begin() + pos + n);
++		pos += n;
++		if (last) break;
++	}
++	be32(z, (b << 16) | a);
++	chunk(f, "IDAT", z);
++	chunk(f, "IEND", {});
++	fclose(f);
++	return true;
++}
++
++// Distinct colours and the spread of the grey values: a black, white or single colour frame fails.
++bool looksRendered(const uint8_t* p, unsigned w, unsigned h, size_t* distinctOut)
++{
++	std::set<uint32_t> colors;
++	double sum = 0, sum2 = 0;
++	size_t n = 0;
++	for (size_t i = 0; i < (size_t)w * h; i += 7, ++n)
++	{
++		const uint8_t* px = p + i * 4;
++		colors.insert((uint32_t)px[0] << 16 | (uint32_t)px[1] << 8 | px[2]);
++		const double g = 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
++		sum += g; sum2 += g * g;
++	}
++	const double mean = sum / n, sd = std::sqrt(std::max(0.0, sum2 / n - mean * mean));
++	*distinctOut = colors.size();
++	std::printf("[probe] frame %ux%u: %zu distinct colours (sampled), grey mean %.1f, deviation %.1f\n", w, h, colors.size(), mean, sd);
++	return colors.size() > 64 && sd > 4.0;
++}
++
++struct Options
++{
++	std::string map, out = "/tmp/p.png", game = "/home/simeon/.steam/steam/steamapps/common/Command & Conquer Generals - Zero Hour";
++	bool offscreen = false;
++	unsigned w = 1280, h = 720;
++	int waitSeconds = 40;
++};
++
++Options g_opt;
++Display* g_dpy = nullptr;		// the probe's own connection; after start-up only the capture thread uses it
++::Window g_win = 0;
++
++double nowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
++
++const unsigned char* waitFrame(unsigned* w, unsigned* h, int timeoutMs)
++{
++	const double end = nowMs() + timeoutMs;
++	while (nowMs() < end)
++	{
++		if (const unsigned char* p = VkGfx_GetReadback(w, h)) return p;
++		std::this_thread::sleep_for(std::chrono::milliseconds(2));
++	}
++	return nullptr;
++}
++
++void captureThread()
++{
++	std::this_thread::sleep_for(std::chrono::seconds(g_opt.waitSeconds));
++	unsigned w = 0, h = 0;
++	VkGfx_RequestReadback();
++	const unsigned char* p = waitFrame(&w, &h, 15000);
++	if (!p) { std::printf("[probe] no frame arrived (is GENERALS_GFX=vulkan active? NativeActive=%d)\n", (int)VkGfx_NativeActive()); std::fflush(stdout); _exit(3); }
++	size_t distinct = 0;
++	const bool ok = looksRendered(p, w, h, &distinct);
++	if (!writePng(g_opt.out.c_str(), p, w, h)) { std::printf("[probe] cannot write %s\n", g_opt.out.c_str()); std::fflush(stdout); _exit(1); }
++	std::printf("[probe] wrote %s\n", g_opt.out.c_str());
++	if (g_opt.offscreen)
++	{
++		// time: each round is one new frame (game update, render, GPU, copy, convert to RGBA); the first frames after the picture above are included
++		const int rounds = 60;
++		const double t0 = nowMs();
++		for (int i = 0; i < rounds; ++i)
++		{
++			VkGfx_RequestReadback();
++			if (!waitFrame(&w, &h, 10000)) break;
++		}
++		std::printf("[probe] offscreen %ux%u: %.1f ms per frame including readback (%d frames)\n", w, h, (nowMs() - t0) / rounds, rounds);
++	}
++	else
++	{
++		// resize: the window's owner changes its size, the engine has to follow (new swapchain) without being told
++		const unsigned nw = g_opt.w * 3 / 4, nh = g_opt.h * 3 / 4;
++		XResizeWindow(g_dpy, g_win, nw, nh);
++		XSync(g_dpy, 0);
++		std::this_thread::sleep_for(std::chrono::milliseconds(500));
++		VkGfx_RequestReadback();
++		if (waitFrame(&w, &h, 10000))
++			std::printf("[probe] after resize to %ux%u the frame is %ux%u: %s\n", nw, nh, w, h, (w == nw && h == nh) ? "ok" : "WRONG");
++		else
++			std::printf("[probe] after resize to %ux%u no frame arrived\n", nw, nh);
++	}
++	std::fflush(stdout);
++	_exit(ok ? 0 : 2);
++}
++
++}
++
++int main(int argc, char** argv)
++{
++	for (int i = 1; i < argc; ++i)
++	{
++		const std::string a = argv[i];
++		const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
++		if (a == "--offscreen") g_opt.offscreen = true;
++		else if (a == "--map" && v) { g_opt.map = v; ++i; }
++		else if (a == "--out" && v) { g_opt.out = v; ++i; }
++		else if (a == "--game" && v) { g_opt.game = v; ++i; }
++		else if (a == "--wait" && v) { g_opt.waitSeconds = atoi(v); ++i; }
++		else if (a == "--size" && v) { if (sscanf(v, "%ux%u", &g_opt.w, &g_opt.h) != 2) g_opt.w = 0; ++i; }
++		else { std::fprintf(stderr, "usage: wb_vk_probe --map NAME --out FILE.png [--offscreen] [--size WxH] [--wait SECONDS] [--game DIR]\n"); return 1; }
++	}
++	if (g_opt.map.empty() || g_opt.w < 64 || g_opt.h < 64) { std::fprintf(stderr, "wb_vk_probe: --map and a valid --size are required\n"); return 1; }
++
++	// the window: a plain Xlib one, as small and dumb as the editor's will look to the engine
++	Display* dpy = XOpenDisplay(nullptr);
++	if (!dpy) { std::fprintf(stderr, "wb_vk_probe: no X display (set DISPLAY, or start Xvfb)\n"); return 1; }
++	const int scr = DefaultScreen(dpy);
++	::Window win = XCreateSimpleWindow(dpy, RootWindow(dpy, scr), 0, 0, g_opt.w, g_opt.h, 0, BlackPixel(dpy, scr), BlackPixel(dpy, scr));
++	XStoreName(dpy, win, "wb_vk_probe");
++	XSelectInput(dpy, win, StructureNotifyMask);
++	if (!g_opt.offscreen)
++	{
++		XMapWindow(dpy, win);
++		for (;;)
++		{
++			XEvent e;
++			XNextEvent(dpy, &e);
++			if (e.type == MapNotify) break;
++		}
++	}
++	XSync(dpy, 0);
++	g_dpy = dpy; g_win = win;
++
++	setenv("GENERALS_GFX", "vulkan", 1);
++	if (g_opt.offscreen)
++		setenv("GENERALS_OFFSCREEN", (std::to_string(g_opt.w) + "x" + std::to_string(g_opt.h)).c_str(), 1);
++	if (chdir(g_opt.game.c_str()) != 0) { std::fprintf(stderr, "wb_vk_probe: cannot enter %s\n", g_opt.game.c_str()); return 1; }
++
++	// the engine gets its own connection (null display), like a Qt host that cannot hand over an Xlib Display
++	ApplicationHWnd = Linux_AdoptWindow(nullptr, (unsigned long)win);
++	if (!ApplicationHWnd) return 1;
++
++	std::thread(captureThread).detach();
++
++	// the map path is Maps\Name\Name.map; a bare name is expanded
++	std::string map = g_opt.map;
++	if (map.find('\\') == std::string::npos && map.find('/') == std::string::npos) map = "Maps\\" + map + "\\" + map + ".map";
++	std::string cmd = "wb_vk_probe -win -xres " + std::to_string(g_opt.w) + " -yres " + std::to_string(g_opt.h) + " -quickstart -nomusic -novideo";
++	static std::string initialFile; initialFile = map;
++	g_wbProbeInitialFile = initialFile.c_str();
++	SetCommandLineA(cmd.c_str());
++	const int rc = WinMain(nullptr, nullptr, (LPSTR)"", 0);
++	std::fflush(nullptr);
++	_exit(rc);
++}
