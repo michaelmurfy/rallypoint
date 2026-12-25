@@ -1,0 +1,3120 @@
+diff --git a/Dependencies/Utility/osdep_compat/mfc_lite.h b/Dependencies/Utility/osdep_compat/mfc_lite.h
+new file mode 100644
+index 0000000..c3dab08
+--- /dev/null
++++ b/Dependencies/Utility/osdep_compat/mfc_lite.h
+@@ -0,0 +1,269 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// mfc_lite.h: the MFC value types the WorldBuilder logic uses outside dialogs (CString, CPoint,
++// CRect) and an AfxMessageBox hook, for builds without MFC. Empty on Windows, where MFC supplies
++// them. Only the members the editor sources call are provided.
++//
++// Rallypoint: written for S4 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++//
++// Define WB_MFC_LITE_STANDALONE to use it without osdep_compat/windows.h (unit tests); the POINT,
++// SIZE and RECT structs are then declared here.
++#pragma once
++
++#ifndef _WIN32
++
++#include <algorithm>
++#include <cctype>
++#include <cstdarg>
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <strings.h>
++
++#ifdef WB_MFC_LITE_STANDALONE
++typedef struct tagPOINT { int x; int y; } POINT;
++typedef struct tagSIZE { int cx; int cy; } SIZE;
++typedef struct tagRECT { int left; int top; int right; int bottom; } RECT;
++#else
++#include <windows.h>
++#endif
++
++// --------------------------------------------------------------------------------------------
++// CString: a std::string with the MFC member names.
++// --------------------------------------------------------------------------------------------
++class CString
++{
++public:
++	CString() {}
++	CString(const char *s) : m_s(s ? s : "") {}
++	CString(const char *s, int n) : m_s(s ? std::string(s, n < 0 ? 0 : (size_t)n) : std::string()) {}
++	CString(char c, int n = 1) : m_s((size_t)(n < 0 ? 0 : n), c) {}
++	CString(const std::string &s) : m_s(s) {}
++
++	operator const char *() const { return m_s.c_str(); }
++	const std::string &str() const { return m_s; }
++
++	int GetLength() const { return (int)m_s.size(); }
++	bool IsEmpty() const { return m_s.empty(); }
++	void Empty() { m_s.clear(); }
++	char GetAt(int i) const { return m_s[(size_t)i]; }
++	void SetAt(int i, char c) { m_s[(size_t)i] = c; }
++	char operator[](int i) const { return m_s[(size_t)i]; }
++
++	CString &operator=(const char *s) { m_s = s ? s : ""; return *this; }
++	CString &operator+=(const char *s) { if (s) m_s += s; return *this; }
++	CString &operator+=(char c) { m_s += c; return *this; }
++	CString &operator+=(const CString &o) { m_s += o.m_s; return *this; }
++
++	int Compare(const char *s) const { return std::strcmp(m_s.c_str(), s ? s : ""); }
++	int CompareNoCase(const char *s) const { return ::strcasecmp(m_s.c_str(), s ? s : ""); }
++
++	CString Left(int n) const { return CString(m_s.substr(0, clampLen(n))); }
++	CString Right(int n) const { size_t k = clampLen(n); return CString(m_s.substr(m_s.size() - k)); }
++	CString Mid(int first) const { return Mid(first, GetLength()); }
++	CString Mid(int first, int count) const
++	{
++		if (first < 0) first = 0;
++		if ((size_t)first >= m_s.size() || count <= 0) return CString();
++		return CString(m_s.substr((size_t)first, (size_t)count));
++	}
++
++	int Find(char c, int start = 0) const { return toIndex(m_s.find(c, (size_t)start)); }
++	int Find(const char *s, int start = 0) const { return toIndex(m_s.find(s ? s : "", (size_t)start)); }
++	int ReverseFind(char c) const { return toIndex(m_s.rfind(c)); }
++	// First index of any character in `set`, or -1.
++	int FindOneOf(const char *set) const { return toIndex(m_s.find_first_of(set ? set : "")); }
++
++	CString &MakeLower() { for (char &c : m_s) c = (char)std::tolower((unsigned char)c); return *this; }
++	CString &MakeUpper() { for (char &c : m_s) c = (char)std::toupper((unsigned char)c); return *this; }
++	CString &TrimLeft() { m_s.erase(0, m_s.find_first_not_of(" \t\r\n")); return *this; }
++	CString &TrimRight()
++	{
++		size_t e = m_s.find_last_not_of(" \t\r\n");
++		m_s.erase(e == std::string::npos ? 0 : e + 1);
++		return *this;
++	}
++	CString &Trim() { return TrimLeft().TrimRight(); }
++
++	// Replaces every occurrence; returns the number replaced.
++	int Replace(const char *from, const char *to)
++	{
++		if (!from || !*from) return 0;
++		if (!to) to = "";
++		int n = 0;
++		for (size_t p = m_s.find(from); p != std::string::npos; p = m_s.find(from, p + std::strlen(to)))
++		{
++			m_s.replace(p, std::strlen(from), to);
++			++n;
++		}
++		return n;
++	}
++
++	void Format(const char *fmt, ...)
++	{
++		va_list ap;
++		va_start(ap, fmt);
++		FormatV(fmt, ap);
++		va_end(ap);
++	}
++	void FormatV(const char *fmt, va_list ap)
++	{
++		va_list cp;
++		va_copy(cp, ap);
++		int n = std::vsnprintf(nullptr, 0, fmt, cp);
++		va_end(cp);
++		if (n < 0) { m_s.clear(); return; }
++		m_s.assign((size_t)n + 1, '\0');
++		std::vsnprintf(&m_s[0], (size_t)n + 1, fmt, ap);
++		m_s.resize((size_t)n);
++	}
++
++	// GetBuffer/ReleaseBuffer: a writable buffer of at least minLen characters.
++	char *GetBuffer(int minLen = 0)
++	{
++		if ((size_t)minLen > m_s.size()) m_s.resize((size_t)minLen, '\0');
++		return &m_s[0];
++	}
++	void ReleaseBuffer(int newLen = -1)
++	{
++		if (newLen < 0) newLen = (int)::strnlen(m_s.c_str(), m_s.size());
++		m_s.resize((size_t)newLen);
++	}
++
++	friend CString operator+(const CString &a, const CString &b) { return CString(a.m_s + b.m_s); }
++	friend CString operator+(const CString &a, const char *b) { return CString(a.m_s + (b ? b : "")); }
++	friend CString operator+(const char *a, const CString &b) { return CString(std::string(a ? a : "") + b.m_s); }
++	friend CString operator+(const CString &a, char b) { return CString(a.m_s + b); }
++	friend bool operator==(const CString &a, const CString &b) { return a.m_s == b.m_s; }
++	friend bool operator==(const CString &a, const char *b) { return a.m_s == (b ? b : ""); }
++	friend bool operator!=(const CString &a, const CString &b) { return a.m_s != b.m_s; }
++	friend bool operator!=(const CString &a, const char *b) { return a.m_s != (b ? b : ""); }
++	friend bool operator<(const CString &a, const CString &b) { return a.m_s < b.m_s; }
++
++private:
++	size_t clampLen(int n) const { return n < 0 ? 0 : std::min((size_t)n, m_s.size()); }
++	static int toIndex(size_t p) { return p == std::string::npos ? -1 : (int)p; }
++	std::string m_s;
++};
++
++// --------------------------------------------------------------------------------------------
++// CPoint / CSize / CRect
++// --------------------------------------------------------------------------------------------
++class CSize : public tagSIZE
++{
++public:
++	CSize() { cx = 0; cy = 0; }
++	CSize(int x, int y) { cx = x; cy = y; }
++	bool operator==(const CSize &o) const { return cx == o.cx && cy == o.cy; }
++	bool operator!=(const CSize &o) const { return !(*this == o); }
++};
++
++class CPoint : public tagPOINT
++{
++public:
++	CPoint() { x = 0; y = 0; }
++	CPoint(int ix, int iy) { x = ix; y = iy; }
++	CPoint(const POINT &p) { x = p.x; y = p.y; }
++	void Offset(int dx, int dy) { x += dx; y += dy; }
++	void Offset(const POINT &p) { x += p.x; y += p.y; }
++	bool operator==(const POINT &o) const { return x == o.x && y == o.y; }
++	bool operator!=(const POINT &o) const { return !(*this == o); }
++	CPoint operator+(const POINT &o) const { return CPoint(x + o.x, y + o.y); }
++	CPoint operator+(const SIZE &o) const { return CPoint(x + o.cx, y + o.cy); }
++	CPoint operator-(const SIZE &o) const { return CPoint(x - o.cx, y - o.cy); }
++	CPoint operator-() const { return CPoint(-x, -y); }
++	CPoint &operator+=(const POINT &o) { x += o.x; y += o.y; return *this; }
++	CPoint &operator-=(const POINT &o) { x -= o.x; y -= o.y; return *this; }
++	CSize operator-(const POINT &o) const { return CSize(x - o.x, y - o.y); }
++};
++
++class CRect : public tagRECT
++{
++public:
++	CRect() { left = top = right = bottom = 0; }
++	CRect(int l, int t, int r, int b) { left = l; top = t; right = r; bottom = b; }
++	CRect(const RECT &r) { left = r.left; top = r.top; right = r.right; bottom = r.bottom; }
++	CRect(const POINT &tl, const POINT &br) { left = tl.x; top = tl.y; right = br.x; bottom = br.y; }
++	CRect(const POINT &tl, const SIZE &sz) { left = tl.x; top = tl.y; right = tl.x + sz.cx; bottom = tl.y + sz.cy; }
++
++	int Width() const { return right - left; }
++	int Height() const { return bottom - top; }
++	CSize Size() const { return CSize(Width(), Height()); }
++	CPoint TopLeft() const { return CPoint(left, top); }
++	CPoint BottomRight() const { return CPoint(right, bottom); }
++	CPoint CenterPoint() const { return CPoint((left + right) / 2, (top + bottom) / 2); }
++	bool IsRectEmpty() const { return left >= right || top >= bottom; }
++	bool IsRectNull() const { return left == 0 && top == 0 && right == 0 && bottom == 0; }
++	bool PtInRect(const POINT &p) const { return p.x >= left && p.x < right && p.y >= top && p.y < bottom; }
++
++	void SetRect(int l, int t, int r, int b) { left = l; top = t; right = r; bottom = b; }
++	void SetRectEmpty() { left = top = right = bottom = 0; }
++	void OffsetRect(int dx, int dy) { left += dx; right += dx; top += dy; bottom += dy; }
++	void OffsetRect(const POINT &p) { OffsetRect(p.x, p.y); }
++	void InflateRect(int dx, int dy) { left -= dx; right += dx; top -= dy; bottom += dy; }
++	void InflateRect(int l, int t, int r, int b) { left -= l; top -= t; right += r; bottom += b; }
++	void DeflateRect(int dx, int dy) { InflateRect(-dx, -dy); }
++	void NormalizeRect()
++	{
++		if (left > right) std::swap(left, right);
++		if (top > bottom) std::swap(top, bottom);
++	}
++	// Result is empty (all zero) and the function returns false when the rects do not overlap.
++	bool IntersectRect(const RECT &a, const RECT &b)
++	{
++		RECT r = { std::max(a.left, b.left), std::max(a.top, b.top), std::min(a.right, b.right), std::min(a.bottom, b.bottom) };
++		if (r.left >= r.right || r.top >= r.bottom) { SetRectEmpty(); return false; }
++		left = r.left; top = r.top; right = r.right; bottom = r.bottom;
++		return true;
++	}
++	bool UnionRect(const RECT &a, const RECT &b)
++	{
++		bool ae = a.left >= a.right || a.top >= a.bottom;
++		bool be = b.left >= b.right || b.top >= b.bottom;
++		if (ae && be) { SetRectEmpty(); return false; }
++		if (ae) { *this = CRect(b); return true; }
++		if (be) { *this = CRect(a); return true; }
++		SetRect(std::min(a.left, b.left), std::min(a.top, b.top), std::max(a.right, b.right), std::max(a.bottom, b.bottom));
++		return true;
++	}
++	bool operator==(const RECT &o) const { return left == o.left && top == o.top && right == o.right && bottom == o.bottom; }
++	bool operator!=(const RECT &o) const { return !(*this == o); }
++};
++
++// --------------------------------------------------------------------------------------------
++// AfxMessageBox: calls the installed hook (the Qt shell shows a QMessageBox). Without a hook the
++// text goes to stderr and the "default" answer IDOK (1) is returned. A string-resource id is
++// turned into text by the second hook, or into "#<id>" when there is none.
++// --------------------------------------------------------------------------------------------
++#ifndef MB_OK
++#define MB_OK 0x00000000
++#endif
++#ifndef IDOK
++#define IDOK 1
++#endif
++
++typedef int (*WbMessageBoxHook)(const char *text, unsigned type, unsigned helpId);
++typedef const char *(*WbStringResourceHook)(unsigned id);
++
++void AfxSetMessageBoxHook(WbMessageBoxHook hook);
++void AfxSetStringResourceHook(WbStringResourceHook hook);
++int AfxMessageBox(const char *text, unsigned type = MB_OK, unsigned helpId = 0);
++int AfxMessageBox(unsigned stringId, unsigned type = MB_OK, unsigned helpId = 0);
++
++#endif // !_WIN32
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/CMakeLists.txt b/GeneralsMD/Code/Tools/WorldBuilder/CMakeLists.txt
+index dd9a80c..4d67f0b 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/CMakeLists.txt
++++ b/GeneralsMD/Code/Tools/WorldBuilder/CMakeLists.txt
+@@ -250,8 +250,12 @@ add_executable(z_worldbuilder WIN32)
+ 
+ target_sources(z_worldbuilder PRIVATE ${WORLDBUILDER_SRC})
+ 
++# Rallypoint: settings, paths, case-insensitive file access, MFC value-type shim (patch 0140).
++add_subdirectory(platform)
++
+ target_include_directories(z_worldbuilder PRIVATE
+     ${CMAKE_CURRENT_SOURCE_DIR}
++    ${CMAKE_CURRENT_SOURCE_DIR}/platform
+     include
+     res
+ )
+@@ -265,6 +269,7 @@ target_precompile_headers(z_worldbuilder PRIVATE
+ )
+ 
+ target_link_libraries(z_worldbuilder PRIVATE
++    wb_platform
+     core_debug
+     core_profile_legacy
+     d3d8lib
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/platform/CMakeLists.txt b/GeneralsMD/Code/Tools/WorldBuilder/platform/CMakeLists.txt
+new file mode 100644
+index 0000000..e193645
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/platform/CMakeLists.txt
+@@ -0,0 +1,38 @@
++# Rallypoint: WorldBuilder platform layer (S4 of docs/worldbuilder-qt/PLAN.md).
++# Settings, paths, case-insensitive file access and the MFC value-type shim, with no Qt, MFC or engine
++# dependency. Used two ways:
++#   * from the editor build (add_subdirectory), where the Windows MFC target links wb_platform;
++#   * stand-alone, to run the unit test:
++#       cmake -S engine/GeneralsMD/Code/Tools/WorldBuilder/platform -B /tmp/wbp -G Ninja
++#       cmake --build /tmp/wbp && ctest --test-dir /tmp/wbp --output-on-failure
++cmake_minimum_required(VERSION 3.16)
++
++if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
++    project(wb_platform CXX)
++    enable_testing()
++    set(CMAKE_CXX_STANDARD 17)
++    set(CMAKE_CXX_STANDARD_REQUIRED ON)
++    set(CMAKE_CXX_EXTENSIONS OFF)
++endif()
++
++add_library(wb_platform STATIC
++    wb_fs.cpp
++    wb_mfc_lite.cpp
++    wb_paths.cpp
++    wb_settings.cpp
++)
++
++target_include_directories(wb_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
++# osdep_compat holds a fake windows.h: never put it on a Windows include path.
++if(NOT WIN32)
++    target_include_directories(wb_platform PUBLIC
++        ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../Dependencies/Utility/osdep_compat)
++endif()
++target_compile_features(wb_platform PUBLIC cxx_std_17)
++
++if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR WB_PLATFORM_BUILD_TESTS)
++    add_executable(wb_platform_test wb_platform_test.cpp)
++    target_link_libraries(wb_platform_test PRIVATE wb_platform)
++    target_compile_definitions(wb_platform_test PRIVATE WB_MFC_LITE_STANDALONE)
++    add_test(NAME wb_platform_test COMMAND wb_platform_test)
++endif()
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_fs.cpp b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_fs.cpp
+new file mode 100644
+index 0000000..6d70c2c
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_fs.cpp
+@@ -0,0 +1,227 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_fs.cpp: see wb_fs.h.
++//
++// Rallypoint: written for S4 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#include "wb_fs.h"
++
++#include <algorithm>
++#include <cctype>
++#include <cerrno>
++#include <cstring>
++
++namespace fs = std::filesystem;
++
++namespace
++{
++	std::string lower(const std::string &s)
++	{
++		std::string r = s;
++		for (char &c : r)
++			c = (char)std::tolower((unsigned char)c);
++		return r;
++	}
++
++	// The name in `dir` that equals `name` ignoring case (an exact match wins, then the first in
++	// sorted order). Empty when there is none.
++	std::string findIgnoringCase(const fs::path &dir, const std::string &name)
++	{
++		std::error_code ec;
++		const std::string want = lower(name);
++		std::vector<std::string> hits;
++		for (fs::directory_iterator it(dir.empty() ? fs::path(".") : dir, ec), end; !ec && it != end; it.increment(ec))
++		{
++			const std::string n = it->path().filename().string();
++			if (n == name)
++				return n;
++			if (lower(n) == want)
++				hits.push_back(n);
++		}
++		if (hits.empty())
++			return std::string();
++		std::sort(hits.begin(), hits.end());
++		return hits.front();
++	}
++}
++
++namespace WbFs
++{
++
++fs::path fromEngine(const std::string &enginePath)
++{
++#ifdef _WIN32
++	return fs::path(enginePath);
++#else
++	std::string s = enginePath;
++	std::replace(s.begin(), s.end(), '\\', '/');
++	return fs::path(s);
++#endif
++}
++
++std::string toEngine(const fs::path &p)
++{
++#ifdef _WIN32
++	return p.string();
++#else
++	std::string s = p.generic_string();
++	std::replace(s.begin(), s.end(), '/', '\\');
++	return s;
++#endif
++}
++
++fs::path resolveCase(const fs::path &p, bool allowMissingLast)
++{
++	if (p.empty())
++		return fs::path();
++#ifdef _WIN32
++	std::error_code wec;
++	if (fs::exists(p, wec) || allowMissingLast)
++		return p;
++	return fs::path();
++#else
++	std::vector<fs::path> parts;
++	for (const fs::path &c : p)
++		if (!c.empty())
++			parts.push_back(c);
++
++	fs::path result;
++	std::error_code ec;
++	for (size_t i = 0; i < parts.size(); ++i)
++	{
++		const fs::path &c = parts[i];
++		const bool last = (i + 1 == parts.size());
++		if (c == "/" || c == "." || c == "..")
++		{
++			result /= c;
++			continue;
++		}
++		if (fs::exists(result / c, ec))
++		{
++			result /= c;
++			continue;
++		}
++		const std::string hit = findIgnoringCase(result, c.string());
++		if (!hit.empty())
++		{
++			result /= hit;
++			continue;
++		}
++		if (last && allowMissingLast)
++		{
++			result /= c;
++			continue;
++		}
++		return fs::path();
++	}
++	return result;
++#endif
++}
++
++bool existsCase(const fs::path &p)
++{
++	return !resolveCase(p, false).empty();
++}
++
++std::FILE *fopenCase(const fs::path &p, const char *mode)
++{
++	const bool create = mode && std::strpbrk(mode, "wa+") != nullptr;
++	const fs::path real = resolveCase(p, create);
++	if (real.empty())
++	{
++		errno = ENOENT;
++		return nullptr;
++	}
++	return std::fopen(real.string().c_str(), mode ? mode : "rb");
++}
++
++bool globMatch(const std::string &globIn, const std::string &nameIn)
++{
++	const std::string glob = (globIn == "*.*") ? std::string("*") : lower(globIn);
++	const std::string name = lower(nameIn);
++	size_t g = 0, n = 0, star = std::string::npos, mark = 0;
++	while (n < name.size())
++	{
++		if (g < glob.size() && (glob[g] == '?' || glob[g] == name[n]))
++		{
++			++g;
++			++n;
++		}
++		else if (g < glob.size() && glob[g] == '*')
++		{
++			star = g++;
++			mark = n;
++		}
++		else if (star != std::string::npos)
++		{
++			g = star + 1;
++			n = ++mark;
++		}
++		else
++			return false;
++	}
++	while (g < glob.size() && glob[g] == '*')
++		++g;
++	return g == glob.size();
++}
++
++std::vector<Entry> listDir(const fs::path &dir, const std::string &glob)
++{
++	std::vector<Entry> out;
++	const fs::path real = resolveCase(dir, false);
++	if (real.empty())
++		return out;
++	std::error_code ec;
++	for (fs::directory_iterator it(real, ec), end; !ec && it != end; it.increment(ec))
++	{
++		const std::string name = it->path().filename().string();
++		if (name == "." || name == ".." || !globMatch(glob, name))
++			continue;
++		std::error_code sec;
++		Entry e;
++		e.name = name;
++		e.isDir = fs::is_directory(it->path(), sec);
++		out.push_back(e);
++	}
++	std::sort(out.begin(), out.end(), [](const Entry &a, const Entry &b) {
++		const std::string la = lower(a.name), lb = lower(b.name);
++		return la != lb ? la < lb : a.name < b.name;
++	});
++	return out;
++}
++
++bool makeDirs(const fs::path &dir)
++{
++	if (dir.empty())
++		return false;
++	std::error_code ec;
++	fs::create_directories(dir, ec);
++	return fs::is_directory(dir, ec);
++}
++
++bool isReadOnly(const fs::path &file)
++{
++	std::error_code ec;
++	const fs::file_status st = fs::status(file, ec);
++	if (ec || !fs::exists(st))
++		return false;
++	return (st.permissions() & fs::perms::owner_write) == fs::perms::none;
++}
++
++} // namespace WbFs
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_fs.h b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_fs.h
+new file mode 100644
+index 0000000..190c4ef
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_fs.h
+@@ -0,0 +1,67 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_fs.h: file system helpers for the editor: engine path conversion, case-insensitive lookup,
++// directory listing (instead of FindFirstFile) and directory creation (instead of _mkdir).
++//
++// Rallypoint: written for S4 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++#pragma once
++
++#include <cstdio>
++#include <filesystem>
++#include <string>
++#include <vector>
++
++namespace WbFs
++{
++	struct Entry
++	{
++		std::string name;   // file name only
++		bool isDir;
++	};
++
++	// Engine paths use '\' separators. Elsewhere they become '/'; on Windows both are the identity.
++	std::filesystem::path fromEngine(const std::string &enginePath);
++	std::string toEngine(const std::filesystem::path &p);
++
++	// Returns the path as it is spelled on disk: each existing component is matched exactly first,
++	// then ignoring case (the first match in sorted order). A relative path is looked up from the
++	// current directory. Returns an empty path when a parent folder is missing, or when the last
++	// component is missing and allowMissingLast is false; with allowMissingLast the missing last
++	// component is appended as given (for files about to be created). On Windows the path is
++	// returned unchanged.
++	std::filesystem::path resolveCase(const std::filesystem::path &p, bool allowMissingLast = false);
++
++	bool existsCase(const std::filesystem::path &p);
++	// fopen through resolveCase (the mode decides allowMissingLast: any of 'w' 'a' '+').
++	std::FILE *fopenCase(const std::filesystem::path &p, const char *mode);
++
++	// Entries of dir whose name matches glob ('*' and '?', case-insensitive; default all), without
++	// "." and "..", sorted case-insensitively. The dir itself is resolved case-insensitively.
++	// Empty when the folder does not exist.
++	std::vector<Entry> listDir(const std::filesystem::path &dir, const std::string &glob = "*");
++
++	// Creates the folder and its parents; true when it exists afterwards.
++	bool makeDirs(const std::filesystem::path &dir);
++
++	// True when the file exists and is not writable by the owner (the old FILE_ATTRIBUTE_READONLY test).
++	bool isReadOnly(const std::filesystem::path &file);
++
++	// Case-insensitive '*' / '?' match, for listDir and for callers with their own patterns.
++	bool globMatch(const std::string &glob, const std::string &name);
++}
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_mfc_lite.cpp b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_mfc_lite.cpp
+new file mode 100644
+index 0000000..7a1d03f
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_mfc_lite.cpp
+@@ -0,0 +1,60 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_mfc_lite.cpp: the AfxMessageBox hook of mfc_lite.h.
++//
++// Rallypoint: written for S4 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#ifndef _WIN32
++
++#ifndef WB_MFC_LITE_STANDALONE
++#define WB_MFC_LITE_STANDALONE 1
++#endif
++// The engine build supplies windows.h through osdep_compat; the stand-alone library does not need it.
++#include "mfc_lite.h"
++
++#include <atomic>
++
++namespace
++{
++	std::atomic<WbMessageBoxHook> g_box{nullptr};
++	std::atomic<WbStringResourceHook> g_res{nullptr};
++}
++
++void AfxSetMessageBoxHook(WbMessageBoxHook hook) { g_box = hook; }
++void AfxSetStringResourceHook(WbStringResourceHook hook) { g_res = hook; }
++
++int AfxMessageBox(const char *text, unsigned type, unsigned helpId)
++{
++	if (WbMessageBoxHook h = g_box)
++		return h(text ? text : "", type, helpId);
++	std::fprintf(stderr, "[WorldBuilder] %s\n", text ? text : "");
++	return IDOK;
++}
++
++int AfxMessageBox(unsigned stringId, unsigned type, unsigned helpId)
++{
++	if (WbStringResourceHook r = g_res)
++		if (const char *t = r(stringId))
++			return AfxMessageBox(t, type, helpId);
++	char buf[32];
++	std::snprintf(buf, sizeof(buf), "#%u", stringId);
++	return AfxMessageBox(buf, type, helpId);
++}
++
++#endif
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_paths.cpp b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_paths.cpp
+new file mode 100644
+index 0000000..fe83735
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_paths.cpp
+@@ -0,0 +1,150 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_paths.cpp: see wb_paths.h.
++//
++// Rallypoint: written for S4 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#include "wb_paths.h"
++
++#include <cstdlib>
++
++#if defined(_WIN32)
++#include <windows.h>
++#include <shlobj.h>
++#elif defined(__APPLE__)
++#include <mach-o/dyld.h>
++#include <vector>
++#else
++#include <unistd.h>
++#include <climits>
++#endif
++
++namespace fs = std::filesystem;
++
++static const char kUserDataLeaf[] = "Command and Conquer Generals Zero Hour Data";
++
++WbPaths::WbPaths(EnvFn env, const fs::path &exePath)
++	: m_env(env), m_exe(exePath.empty() ? currentExePath() : exePath)
++{
++}
++
++const char *WbPaths::env(const char *name) const
++{
++	const char *v = m_env ? m_env(name) : std::getenv(name);
++	return (v && v[0]) ? v : nullptr;
++}
++
++fs::path WbPaths::currentExePath()
++{
++#if defined(_WIN32)
++	char buf[MAX_PATH];
++	DWORD n = ::GetModuleFileNameA(nullptr, buf, (DWORD)sizeof(buf));
++	return (n > 0 && n < sizeof(buf)) ? fs::path(std::string(buf, n)) : fs::path();
++#elif defined(__APPLE__)
++	uint32_t size = 0;
++	_NSGetExecutablePath(nullptr, &size);
++	std::vector<char> buf(size + 1, '\0');
++	if (_NSGetExecutablePath(buf.data(), &size) != 0)
++		return fs::path();
++	std::error_code ec;
++	fs::path p = fs::weakly_canonical(fs::path(buf.data()), ec);
++	return ec ? fs::path(buf.data()) : p;
++#else
++	char buf[PATH_MAX];
++	ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
++	return n > 0 ? fs::path(std::string(buf, (size_t)n)) : fs::path();
++#endif
++}
++
++fs::path WbPaths::exeDir() const
++{
++	return m_exe.parent_path();
++}
++
++fs::path WbPaths::gameDir() const
++{
++	const char *g = env("GEN_ZH_PATH");
++	if (!g)
++		return fs::path();
++	std::error_code ec;
++	return fs::is_directory(fs::path(g), ec) ? fs::path(g) : fs::path();
++}
++
++fs::path WbPaths::workDir() const
++{
++	fs::path g = gameDir();
++	return g.empty() ? exeDir() : g;
++}
++
++WbPaths::Mod WbPaths::mod() const
++{
++	Mod m;
++	if (const char *a = env("GEN_MOD"))
++		m.archive = a;
++	if (const char *d = env("GEN_MOD_DIR"))
++	{
++		m.dir = d;
++		if (m.dir.back() != '/' && m.dir.back() != '\\')
++			m.dir += '\\';
++	}
++	return m;
++}
++
++fs::path WbPaths::userDataDir() const
++{
++#if !defined(_WIN32)
++	// As GlobalData::BuildUserDataPathFromRegistry: honoured only when absolute.
++	if (const char *u = env("GEN_USER_DATA"); u && u[0] == '/')
++		return fs::path(u) / "";
++#endif
++	fs::path docs;
++#if defined(_WIN32)
++	char buf[MAX_PATH];
++	if (SUCCEEDED(::SHGetFolderPathA(nullptr, CSIDL_PERSONAL, nullptr, 0, buf)))
++		docs = buf;
++#else
++	if (const char *h = env("HOME"))
++		docs = fs::path(h) / "Documents";
++#endif
++	if (docs.empty())
++		return fs::path();
++	return docs / kUserDataLeaf / "";
++}
++
++fs::path WbPaths::userMapsDir() const
++{
++	fs::path u = userDataDir();
++	return u.empty() ? fs::path() : u / "Maps" / "";
++}
++
++fs::path WbPaths::settingsFile() const
++{
++	fs::path base;
++	if (const char *x = env("XDG_CONFIG_HOME"); x && x[0] == '/')
++		base = x;
++	else if (const char *h = env("HOME"))
++		base = fs::path(h) / ".config";
++#if defined(_WIN32)
++	else if (const char *a = env("APPDATA"))
++		base = a;
++#endif
++	if (base.empty())
++		return fs::path();
++	return base / "Rallypoint" / "WorldBuilder" / "WorldBuilder.ini";
++}
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_paths.h b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_paths.h
+new file mode 100644
+index 0000000..e6aad6e
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_paths.h
+@@ -0,0 +1,66 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_paths.h: where the editor finds itself, the game, the selected mod and the user's folders.
++// Environment contract of patch 0116: GEN_ZH_PATH (game folder), GEN_MOD (one archive), GEN_MOD_DIR
++// (a folder of archives). GEN_USER_DATA is read the way GlobalData.cpp reads it. Nothing here changes
++// the working directory.
++//
++// Rallypoint: written for S4 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++#pragma once
++
++#include <filesystem>
++#include <string>
++
++class WbPaths
++{
++public:
++	// Looks up an environment variable; nullptr when unset. Tests pass their own.
++	typedef const char *(*EnvFn)(const char *name);
++
++	struct Mod
++	{
++		std::string archive;   // GEN_MOD, "" when unset
++		std::string dir;       // GEN_MOD_DIR with a trailing '\' (the engine's m_modDir form), "" when unset
++	};
++
++	// env == nullptr uses getenv. exePath == "" uses the running executable.
++	explicit WbPaths(EnvFn env = nullptr, const std::filesystem::path &exePath = std::filesystem::path());
++
++	std::filesystem::path exeDir() const;
++	// GEN_ZH_PATH when it names an existing folder, else empty.
++	std::filesystem::path gameDir() const;
++	// The folder the engine's relative file names resolve against: gameDir() when set, else exeDir().
++	std::filesystem::path workDir() const;
++	Mod mod() const;
++	// GEN_USER_DATA when absolute, else <Documents>/Command and Conquer Generals Zero Hour Data
++	// (the launcher's USER_DATA_LEAF). Not created.
++	std::filesystem::path userDataDir() const;
++	std::filesystem::path userMapsDir() const;
++	// Settings file for the non-Windows WbSettings backend:
++	// $XDG_CONFIG_HOME or ~/.config, then Rallypoint/WorldBuilder/WorldBuilder.ini.
++	std::filesystem::path settingsFile() const;
++
++	// The running executable's path (empty when the system cannot tell).
++	static std::filesystem::path currentExePath();
++
++private:
++	const char *env(const char *name) const;
++	EnvFn m_env;
++	std::filesystem::path m_exe;
++};
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_platform_test.cpp b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_platform_test.cpp
+new file mode 100644
+index 0000000..61a5dc1
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_platform_test.cpp
+@@ -0,0 +1,436 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_platform_test.cpp: unit test of the WorldBuilder platform layer (S4). No game files, Qt or GPU.
++// Checks: settings round trip, path resolution against a temporary fake game folder with a mod
++// folder, case-insensitive lookup against a temporary tree, engine path conversion, the MFC shim.
++//
++// Rallypoint: written for S4 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#include "wb_fs.h"
++#include "wb_paths.h"
++#include "wb_settings.h"
++#include "mfc_lite.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <fstream>
++#include <map>
++#include <string>
++
++#include <unistd.h>
++
++namespace fs = std::filesystem;
++
++static int g_failed = 0;
++static int g_checks = 0;
++
++#define CHECK(cond) \
++	do { \
++		++g_checks; \
++		if (!(cond)) { ++g_failed; std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); } \
++	} while (0)
++
++static void touch(const fs::path &p, const std::string &content = "x")
++{
++	fs::create_directories(p.parent_path());
++	std::ofstream(p, std::ios::binary) << content;
++}
++
++static std::string slurp(const fs::path &p)
++{
++	std::ifstream in(p, std::ios::binary);
++	return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
++}
++
++// ---------------------------------------------------------------------------------------------
++static void testSettings(const fs::path &root)
++{
++	const fs::path ini = root / "cfg" / "sub" / "WorldBuilder.ini";
++	WbSettings::open(ini.string());
++	CHECK(WbSettings::getInt("MainFrame", "Left", 42) == 42);
++	CHECK(WbSettings::getString("MainFrame", "Dir", "dflt") == "dflt");
++	CHECK(!fs::exists(ini)); // nothing written by reads
++
++	CHECK(WbSettings::setInt("MainFrame", "Left", 100));
++	CHECK(WbSettings::setInt("MainFrame", "Top", -7));
++	CHECK(WbSettings::setInt("GameOptions", "partialMapSize", 2147483647));
++	CHECK(WbSettings::setString("App", "OpenDir", "C:\\Maps\\My Map;x=y"));
++	CHECK(fs::exists(ini)); // parent folders created, written through
++
++	CHECK(WbSettings::getInt("MainFrame", "Left", 0) == 100);
++	CHECK(WbSettings::getInt("MainFrame", "Top", 0) == -7);
++	CHECK(WbSettings::getInt("GameOptions", "partialMapSize", 0) == 2147483647);
++	CHECK(WbSettings::getString("App", "OpenDir") == "C:\\Maps\\My Map;x=y");
++
++	// Names compare case-insensitively; the first spelling is kept in the file.
++	CHECK(WbSettings::getInt("MAINFRAME", "left", 0) == 100);
++	CHECK(WbSettings::setInt("mainframe", "LEFT", 5));
++	CHECK(WbSettings::getInt("MainFrame", "Left", 0) == 5);
++
++	// The file uses the profile format with the original keys.
++	const std::string text = slurp(ini);
++	CHECK(text.find("[MainFrame]\nLeft=5\nTop=-7\n") != std::string::npos);
++	CHECK(text.find("[GameOptions]\npartialMapSize=2147483647\n") != std::string::npos);
++	CHECK(text.find("OpenDir=C:\\Maps\\My Map;x=y\n") != std::string::npos);
++
++	// Reopen: values persist.
++	WbSettings::open((root / "elsewhere.ini").string());
++	CHECK(WbSettings::getInt("MainFrame", "Left", 99) == 99);
++	WbSettings::open(ini.string());
++	CHECK(WbSettings::getInt("MainFrame", "Left", 99) == 5);
++	CHECK(WbSettings::getString("App", "OpenDir") == "C:\\Maps\\My Map;x=y");
++
++	// An existing Windows-style file (CRLF, comment, unknown section) is read.
++	const fs::path winIni = root / "win.ini";
++	{
++		std::ofstream o(winIni, std::ios::binary);
++		o << "; comment\r\n[MainFrame]\r\nLeft=12\r\nWidth=800\r\n\r\n[Other]\r\nName=a b\r\n";
++	}
++	WbSettings::open(winIni.string());
++	CHECK(WbSettings::getInt("MainFrame", "Left", 0) == 12);
++	CHECK(WbSettings::getInt("MainFrame", "Width", 0) == 800);
++	CHECK(WbSettings::getString("Other", "Name") == "a b");
++	CHECK(WbSettings::setInt("MainFrame", "Top", 3));
++	WbSettings::open(winIni.string());
++	CHECK(WbSettings::getInt("MainFrame", "Left", 0) == 12);
++	CHECK(WbSettings::getInt("MainFrame", "Top", 0) == 3);
++	CHECK(WbSettings::getString("Other", "Name") == "a b");
++
++	// Delete a key, then a whole section (WriteProfileString(section, NULL, NULL)).
++	CHECK(WbSettings::setString("MainFrame", "Top", nullptr));
++	CHECK(WbSettings::getInt("MainFrame", "Top", -1) == -1);
++	CHECK(WbSettings::getInt("MainFrame", "Left", -1) == 12);
++	CHECK(WbSettings::setString("MainFrame", nullptr, nullptr));
++	CHECK(WbSettings::getInt("MainFrame", "Left", -1) == -1);
++	WbSettings::open(winIni.string());
++	CHECK(WbSettings::getInt("MainFrame", "Left", -1) == -1);
++	CHECK(WbSettings::getString("Other", "Name") == "a b");
++
++	// A garbage number reads as 0 (like GetPrivateProfileInt), a missing key as the default.
++	CHECK(WbSettings::setString("Other", "N", "abc"));
++	CHECK(WbSettings::getInt("Other", "N", 5) == 0);
++	CHECK(WbSettings::getInt("Other", "Missing", 5) == 5);
++
++	// A custom backend (the Qt shell's QSettings) replaces the file.
++	struct Mem : WbSettingsBackend
++	{
++		std::map<std::string, std::string> m;
++		bool get(const char *s, const char *k, std::string &o) override
++		{
++			auto it = m.find(std::string(s) + "/" + k);
++			if (it == m.end()) return false;
++			o = it->second;
++			return true;
++		}
++		bool set(const char *s, const char *k, const char *v) override
++		{
++			if (v) m[std::string(s) + "/" + k] = v; else m.erase(std::string(s) + "/" + k);
++			return true;
++		}
++		bool removeSection(const char *) override { return true; }
++	} mem;
++	WbSettings::setBackend(&mem);
++	CHECK(WbSettings::setInt("A", "b", 9));
++	CHECK(mem.m["A/b"] == "9");
++	CHECK(WbSettings::getInt("A", "b", 0) == 9);
++	WbSettings::setBackend(nullptr);
++}
++
++// ---------------------------------------------------------------------------------------------
++static std::map<std::string, std::string> g_env;
++static const char *fakeEnv(const char *name)
++{
++	auto it = g_env.find(name);
++	return it == g_env.end() ? nullptr : it->second.c_str();
++}
++
++static void testPaths(const fs::path &root)
++{
++	const fs::path game = root / "Game ZH";
++	const fs::path mods = root / "Mods" / ".run-editor";
++	fs::create_directories(game);
++	fs::create_directories(mods);
++	const fs::path exe = root / "bin" / "worldbuilder";
++
++	g_env.clear();
++	{
++		WbPaths p(fakeEnv, exe);
++		CHECK(p.exeDir() == root / "bin");
++		CHECK(p.gameDir().empty());
++		CHECK(p.workDir() == root / "bin"); // no GEN_ZH_PATH: the exe folder (as 0116)
++		CHECK(p.mod().archive.empty() && p.mod().dir.empty());
++		CHECK(p.userDataDir().empty() && p.settingsFile().empty()); // no HOME
++	}
++
++	g_env["GEN_ZH_PATH"] = game.string();
++	g_env["GEN_MOD"] = "MyMod.big";
++	g_env["GEN_MOD_DIR"] = mods.string();
++	g_env["HOME"] = (root / "home").string();
++	{
++		WbPaths p(fakeEnv, exe);
++		CHECK(p.gameDir() == game);
++		CHECK(p.workDir() == game);
++		CHECK(p.mod().archive == "MyMod.big");
++		CHECK(p.mod().dir == mods.string() + "\\"); // trailing separator, engine form
++		CHECK(p.userDataDir() == root / "home" / "Documents" / "Command and Conquer Generals Zero Hour Data" / "");
++		CHECK(p.userMapsDir() == root / "home" / "Documents" / "Command and Conquer Generals Zero Hour Data" / "Maps" / "");
++		CHECK(p.settingsFile() == root / "home" / ".config" / "Rallypoint" / "WorldBuilder" / "WorldBuilder.ini");
++		// Nothing is created or changed by asking.
++		CHECK(!fs::exists(root / "home"));
++		CHECK(fs::current_path() != game);
++	}
++
++	// GEN_MOD_DIR that already ends in a separator keeps exactly one.
++	g_env["GEN_MOD_DIR"] = mods.string() + "/";
++	CHECK(WbPaths(fakeEnv, exe).mod().dir == mods.string() + "/");
++
++	// GEN_ZH_PATH naming a missing folder is ignored.
++	g_env["GEN_ZH_PATH"] = (root / "nope").string();
++	CHECK(WbPaths(fakeEnv, exe).gameDir().empty());
++	CHECK(WbPaths(fakeEnv, exe).workDir() == root / "bin");
++
++	// GEN_USER_DATA: only an absolute value counts, and it wins over Documents.
++	g_env["GEN_USER_DATA"] = "relative/dir";
++	CHECK(WbPaths(fakeEnv, exe).userDataDir() == root / "home" / "Documents" / "Command and Conquer Generals Zero Hour Data" / "");
++	g_env["GEN_USER_DATA"] = (root / "ud").string();
++	CHECK(WbPaths(fakeEnv, exe).userDataDir() == root / "ud" / "");
++	CHECK(WbPaths(fakeEnv, exe).userMapsDir() == root / "ud" / "Maps" / "");
++
++	// XDG_CONFIG_HOME wins for the settings file when absolute.
++	g_env["XDG_CONFIG_HOME"] = (root / "xdg").string();
++	CHECK(WbPaths(fakeEnv, exe).settingsFile() == root / "xdg" / "Rallypoint" / "WorldBuilder" / "WorldBuilder.ini");
++
++	// The real executable is found.
++	CHECK(!WbPaths::currentExePath().empty());
++	CHECK(!WbPaths().exeDir().empty());
++}
++
++// ---------------------------------------------------------------------------------------------
++static void testFs(const fs::path &root)
++{
++	const fs::path game = root / "tree";
++	touch(game / "Data" / "INI" / "Object" / "Buildings.INI");
++	touch(game / "Maps" / "Alpha Map" / "Alpha Map.map", "MAPDATA");
++	touch(game / "Maps" / "Alpha Map" / "Map.Ini", "ini");
++	touch(game / "Maps" / "beta" / "beta.map");
++	fs::create_directories(game / "Maps" / "Empty");
++
++	// Wrong case in every component resolves to the real spelling.
++	CHECK(WbFs::resolveCase(game / "data" / "ini" / "object" / "buildings.ini") == game / "Data" / "INI" / "Object" / "Buildings.INI");
++	CHECK(WbFs::resolveCase(game / "MAPS" / "alpha map" / "ALPHA MAP.MAP") == game / "Maps" / "Alpha Map" / "Alpha Map.map");
++	CHECK(WbFs::resolveCase(game / "Maps" / "alpha map" / "map.ini") == game / "Maps" / "Alpha Map" / "Map.Ini");
++	CHECK(WbFs::existsCase(game / "maps" / "BETA" / "Beta.MAP"));
++	// Exact spelling is returned as is.
++	CHECK(WbFs::resolveCase(game / "Maps" / "beta" / "beta.map") == game / "Maps" / "beta" / "beta.map");
++	// Missing file or missing parent.
++	CHECK(WbFs::resolveCase(game / "Maps" / "beta" / "gamma.map").empty());
++	CHECK(!WbFs::existsCase(game / "Maps" / "nothere" / "x.map"));
++	CHECK(WbFs::resolveCase(game / "Maps" / "nothere" / "x.map", true).empty());
++	// A new file in an existing folder (case-fixed parent, name as given).
++	CHECK(WbFs::resolveCase(game / "MAPS" / "beta" / "New.map", true) == game / "Maps" / "beta" / "New.map");
++
++	// Relative lookup from the current directory (what the editor does with the game folder).
++	{
++		const fs::path old = fs::current_path();
++		fs::current_path(game);
++		CHECK(WbFs::resolveCase("data/ini/object/BUILDINGS.ini") == fs::path("Data/INI/Object/Buildings.INI"));
++		fs::current_path(old);
++	}
++
++	// Same name in two cases: the exact spelling wins.
++	touch(game / "Twin" / "a.txt", "lower");
++	touch(game / "Twin" / "A.TXT", "upper");
++	CHECK(WbFs::resolveCase(game / "Twin" / "A.TXT") == game / "Twin" / "A.TXT");
++	CHECK(WbFs::resolveCase(game / "Twin" / "a.txt") == game / "Twin" / "a.txt");
++	CHECK(WbFs::resolveCase(game / "Twin" / "A.txt") == game / "Twin" / "A.TXT"); // first in sorted order
++
++	// fopen: read with wrong case, create new.
++	{
++		std::FILE *f = WbFs::fopenCase(game / "maps" / "ALPHA MAP" / "alpha map.MAP", "rb");
++		CHECK(f != nullptr);
++		if (f)
++		{
++			char buf[16] = {0};
++			CHECK(std::fread(buf, 1, 7, f) == 7);
++			CHECK(std::string(buf) == "MAPDATA");
++			std::fclose(f);
++		}
++		CHECK(WbFs::fopenCase(game / "Maps" / "beta" / "missing.map", "rb") == nullptr);
++		std::FILE *w = WbFs::fopenCase(game / "MAPS" / "beta" / "Saved.map", "wb");
++		CHECK(w != nullptr);
++		if (w) { std::fputs("saved", w); std::fclose(w); }
++		CHECK(slurp(game / "Maps" / "beta" / "Saved.map") == "saved");
++	}
++
++	// Listing (replaces FindFirstFile): folders only filtered by the caller, sorted without regard to case.
++	{
++		std::vector<WbFs::Entry> e = WbFs::listDir(game / "MAPS");
++		CHECK(e.size() == 3);
++		if (e.size() == 3)
++		{
++			CHECK(e[0].name == "Alpha Map" && e[0].isDir);
++			CHECK(e[1].name == "beta" && e[1].isDir);
++			CHECK(e[2].name == "Empty" && e[2].isDir);
++		}
++		std::vector<WbFs::Entry> m = WbFs::listDir(game / "maps" / "beta", "*.MAP");
++		CHECK(m.size() == 2);
++		if (m.size() == 2)
++		{
++			CHECK(m[0].name == "beta.map" && !m[0].isDir);
++			CHECK(m[1].name == "Saved.map");
++		}
++		CHECK(WbFs::listDir(game / "Maps" / "Empty").empty());
++		CHECK(WbFs::listDir(game / "Maps" / "nothere").empty());
++		CHECK(WbFs::listDir(game / "Maps" / "beta", "*.*").size() == 2); // "*.*" is everything, as FindFirstFile
++	}
++	CHECK(WbFs::globMatch("*.map", "A.MAP"));
++	CHECK(WbFs::globMatch("lut_*.tga", "LUT_x.tga"));
++	CHECK(WbFs::globMatch("?.ini", "a.ini"));
++	CHECK(!WbFs::globMatch("*.map", "a.map.bak"));
++	CHECK(!WbFs::globMatch("?.ini", "ab.ini"));
++
++	// Folder creation (replaces _mkdir / CreateDirectory).
++	CHECK(WbFs::makeDirs(game / "Maps" / "New Map" / "Sub"));
++	CHECK(fs::is_directory(game / "Maps" / "New Map" / "Sub"));
++	CHECK(WbFs::makeDirs(game / "Maps" / "New Map")); // already there
++	CHECK(!WbFs::makeDirs(game / "Data" / "INI" / "Object" / "Buildings.INI" / "x")); // below a file
++	CHECK(!WbFs::makeDirs(fs::path()));
++
++	// Read-only test (DoFileSave).
++	CHECK(!WbFs::isReadOnly(game / "Maps" / "beta" / "Saved.map"));
++	CHECK(!WbFs::isReadOnly(game / "Maps" / "beta" / "does-not-exist.map"));
++	fs::permissions(game / "Maps" / "beta" / "Saved.map", fs::perms::owner_write, fs::perm_options::remove);
++	CHECK(WbFs::isReadOnly(game / "Maps" / "beta" / "Saved.map") || ::geteuid() == 0);
++	fs::permissions(game / "Maps" / "beta" / "Saved.map", fs::perms::owner_write, fs::perm_options::add);
++}
++
++// ---------------------------------------------------------------------------------------------
++static void testPathConversion()
++{
++	CHECK(WbFs::fromEngine("Maps\\My Map\\My Map.map") == fs::path("Maps/My Map/My Map.map"));
++	CHECK(WbFs::fromEngine("Data\\INI\\Default\\Water") == fs::path("Data/INI/Default/Water"));
++	CHECK(WbFs::fromEngine("already/posix.map") == fs::path("already/posix.map"));
++	CHECK(WbFs::fromEngine("").empty());
++	CHECK(WbFs::toEngine(fs::path("Maps/My Map/My Map.map")) == "Maps\\My Map\\My Map.map");
++	CHECK(WbFs::toEngine(WbFs::fromEngine("a\\b\\c.ini")) == "a\\b\\c.ini");
++	CHECK(WbFs::fromEngine("Maps\\x\\") == fs::path("Maps/x/")); // trailing separator kept
++}
++
++// ---------------------------------------------------------------------------------------------
++static int g_boxCount = 0;
++static std::string g_boxText;
++static int boxHook(const char *text, unsigned type, unsigned help)
++{
++	++g_boxCount;
++	g_boxText = text;
++	return (int)(type + help + 2);
++}
++static const char *resHook(unsigned id) { return id == 7 ? "seven" : nullptr; }
++
++static void testMfcLite()
++{
++	CString s("Hello");
++	s += " World";
++	CHECK(s.GetLength() == 11 && s == "Hello World");
++	CHECK(s.Left(5) == "Hello" && s.Right(5) == "World" && s.Mid(6) == "World" && s.Mid(0, 2) == "He");
++	CHECK(s.Left(99) == s && s.Right(-1).IsEmpty() && s.Mid(50).IsEmpty());
++	CHECK(s.Find('o') == 4 && s.Find("World") == 6 && s.Find("zzz") == -1 && s.ReverseFind('o') == 7);
++	CHECK(s.FindOneOf(" #%;/\\") == 5);
++	CHECK(s.CompareNoCase("hello world") == 0 && s.Compare("Hello") != 0);
++
++	CString f;
++	f.Format("%sMaps\\%s", "/u/", "x y");
++	CHECK(f == "/u/Maps\\x y");
++	CString big;
++	big.Format("%0300d", 1);
++	CHECK(big.GetLength() == 300);
++	CString t("  pad \t");
++	t.Trim();
++	CHECK(t == "pad");
++	CString u("a.b.c");
++	CHECK(u.Replace(".", "::") == 2 && u == "a::b::c");
++	CHECK((CString("a") + "b" + CString("c")) == "abc" && ("x" + CString("y")) == "xy");
++	CHECK(std::strcmp((const char *)CString("raw"), "raw") == 0);
++	CString w("abc");
++	char *buf = w.GetBuffer(10);
++	std::strcpy(buf, "wxyz");
++	w.ReleaseBuffer();
++	CHECK(w == "wxyz" && w.GetLength() == 4);
++	CHECK(CString((const char *)nullptr).IsEmpty());
++	CHECK(CString("MiXed").MakeLower() == "mixed");
++
++	CPoint p(3, 4);
++	p.Offset(1, 1);
++	CHECK(p.x == 4 && p.y == 5 && p == CPoint(4, 5) && p != CPoint(0, 0));
++	CHECK((p + CPoint(1, 1)) == CPoint(5, 6) && (p - CPoint(4, 5)) == CSize(0, 0) && (p - CSize(1, 1)) == CPoint(3, 4));
++
++	CRect r(10, 20, 110, 70);
++	CHECK(r.Width() == 100 && r.Height() == 50 && r.CenterPoint() == CPoint(60, 45));
++	CHECK(r.PtInRect(CPoint(10, 20)) && !r.PtInRect(CPoint(110, 20)) && !r.PtInRect(CPoint(50, 70)));
++	r.InflateRect(5, 5);
++	CHECK(r == CRect(5, 15, 115, 75));
++	r.OffsetRect(-5, -15);
++	CHECK(r.TopLeft() == CPoint(0, 0) && r.BottomRight() == CPoint(110, 60));
++	CRect a(0, 0, 10, 10), b(5, 5, 20, 20), out;
++	CHECK(out.IntersectRect(a, b) && out == CRect(5, 5, 10, 10));
++	CHECK(!out.IntersectRect(a, CRect(10, 0, 20, 10)) && out.IsRectEmpty());
++	CHECK(out.UnionRect(a, b) && out == CRect(0, 0, 20, 20));
++	CRect n(9, 9, 1, 1);
++	n.NormalizeRect();
++	CHECK(n == CRect(1, 1, 9, 9));
++	CHECK(CRect().IsRectEmpty() && CRect().IsRectNull());
++	CHECK(CRect(CPoint(1, 2), CPoint(3, 4)) == CRect(1, 2, 3, 4));
++
++	// AfxMessageBox: no hook returns IDOK; a hook gets the text; a string id goes through the resource hook.
++	CHECK(AfxMessageBox("no hook") == IDOK);
++	AfxSetMessageBoxHook(boxHook);
++	CHECK(AfxMessageBox("hello", 4, 1) == 7 && g_boxText == "hello" && g_boxCount == 1);
++	AfxSetStringResourceHook(resHook);
++	AfxMessageBox(7u);
++	CHECK(g_boxText == "seven");
++	AfxMessageBox(8u);
++	CHECK(g_boxText == "#8");
++	AfxSetMessageBoxHook(nullptr);
++	AfxSetStringResourceHook(nullptr);
++}
++
++int main()
++{
++	std::error_code ec;
++	fs::path base = fs::temp_directory_path(ec);
++	if (ec) { std::fprintf(stderr, "no temp dir\n"); return 2; }
++	const fs::path root = base / ("wb_platform_test_" + std::to_string((long)::getpid()));
++	fs::remove_all(root, ec);
++	fs::create_directories(root);
++
++	testSettings(root / "settings");
++	testPaths(root / "paths");
++	testFs(root / "fs");
++	testPathConversion();
++	testMfcLite();
++
++	fs::remove_all(root, ec);
++	if (g_failed)
++	{
++		std::fprintf(stderr, "wb_platform_test: %d of %d checks FAILED\n", g_failed, g_checks);
++		return 1;
++	}
++	std::printf("wb_platform_test: %d checks passed\n", g_checks);
++	return 0;
++}
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_settings.cpp b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_settings.cpp
+new file mode 100644
+index 0000000..0348dc9
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_settings.cpp
+@@ -0,0 +1,284 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_settings.cpp: the INI file backend of WbSettings (non-Windows). See wb_settings.h.
++//
++// Rallypoint: written for S4 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#include "wb_settings.h"
++
++#if !defined(_WIN32) || defined(WB_SETTINGS_FORCE_INI)
++
++#include "wb_paths.h"
++
++#include <cctype>
++#include <climits>
++#include <cstdio>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <mutex>
++#include <utility>
++#include <vector>
++
++namespace
++{
++	std::string lower(const std::string &s)
++	{
++		std::string r = s;
++		for (char &c : r)
++			c = (char)std::tolower((unsigned char)c);
++		return r;
++	}
++
++	// An INI file kept in memory (insertion order) and rewritten after every change.
++	class IniBackend : public WbSettingsBackend
++	{
++	public:
++		void open(const std::string &path)
++		{
++			m_path = path;
++			m_sections.clear();
++			load();
++		}
++		const std::string &path() const { return m_path; }
++		bool isOpen() const { return !m_path.empty(); }
++
++		bool get(const char *section, const char *key, std::string &out) override
++		{
++			const Section *s = find(section);
++			if (!s)
++				return false;
++			const std::string k = lower(key);
++			for (const auto &kv : s->items)
++				if (lower(kv.first) == k)
++				{
++					out = kv.second;
++					return true;
++				}
++			return false;
++		}
++
++		bool set(const char *section, const char *key, const char *value) override
++		{
++			Section *s = find(section);
++			const std::string k = lower(key);
++			if (!value)
++			{
++				if (s)
++					for (size_t i = 0; i < s->items.size(); ++i)
++						if (lower(s->items[i].first) == k)
++						{
++							s->items.erase(s->items.begin() + (long)i);
++							break;
++						}
++				return save();
++			}
++			if (!s)
++			{
++				m_sections.push_back(Section{section, {}});
++				s = &m_sections.back();
++			}
++			for (auto &kv : s->items)
++				if (lower(kv.first) == k)
++				{
++					kv.second = value;
++					return save();
++				}
++			s->items.emplace_back(key, value);
++			return save();
++		}
++
++		bool removeSection(const char *section) override
++		{
++			const std::string n = lower(section);
++			for (size_t i = 0; i < m_sections.size(); ++i)
++				if (lower(m_sections[i].name) == n)
++				{
++					m_sections.erase(m_sections.begin() + (long)i);
++					break;
++				}
++			return save();
++		}
++
++	private:
++		struct Section
++		{
++			std::string name;
++			std::vector<std::pair<std::string, std::string>> items;
++		};
++
++		Section *find(const char *name)
++		{
++			const std::string n = lower(name);
++			for (auto &s : m_sections)
++				if (lower(s.name) == n)
++					return &s;
++			return nullptr;
++		}
++
++		void load()
++		{
++			std::ifstream in(m_path, std::ios::binary);
++			if (!in)
++				return;
++			std::string line;
++			Section *cur = nullptr;
++			while (std::getline(in, line))
++			{
++				while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
++					line.pop_back();
++				if (line.empty() || line[0] == ';')
++					continue;
++				if (line[0] == '[')
++				{
++					size_t e = line.find(']');
++					if (e == std::string::npos)
++						continue;
++					std::string name = line.substr(1, e - 1);
++					cur = find(name.c_str());
++					if (!cur)
++					{
++						m_sections.push_back(Section{name, {}});
++						cur = &m_sections.back();
++					}
++					continue;
++				}
++				size_t eq = line.find('=');
++				if (!cur || eq == std::string::npos || eq == 0)
++					continue;
++				cur->items.emplace_back(line.substr(0, eq), line.substr(eq + 1));
++			}
++		}
++
++		bool save()
++		{
++			if (m_path.empty())
++				return false;
++			namespace fs = std::filesystem;
++			std::error_code ec;
++			const fs::path target(m_path);
++			if (target.has_parent_path())
++				fs::create_directories(target.parent_path(), ec);
++			const fs::path tmp = fs::path(m_path + ".tmp");
++			{
++				std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
++				if (!out)
++					return false;
++				for (const auto &s : m_sections)
++				{
++					out << '[' << s.name << "]\n";
++					for (const auto &kv : s.items)
++						out << kv.first << '=' << kv.second << '\n';
++					out << '\n';
++				}
++				out.flush();
++				if (!out)
++					return false;
++			}
++			fs::rename(tmp, target, ec);
++			if (ec)
++			{
++				fs::remove(tmp, ec);
++				return false;
++			}
++			return true;
++		}
++
++		std::string m_path;
++		std::vector<Section> m_sections;
++	};
++
++	std::mutex g_lock;
++	IniBackend g_ini;
++	WbSettingsBackend *g_custom = nullptr;
++
++	// Caller holds g_lock.
++	WbSettingsBackend &backend()
++	{
++		if (g_custom)
++			return *g_custom;
++		if (!g_ini.isOpen())
++			g_ini.open(WbPaths().settingsFile().string());
++		return g_ini;
++	}
++}
++
++void WbSettings::open(const std::string &iniPath)
++{
++	std::lock_guard<std::mutex> l(g_lock);
++	g_custom = nullptr;
++	g_ini.open(iniPath);
++}
++
++void WbSettings::setBackend(WbSettingsBackend *b)
++{
++	std::lock_guard<std::mutex> l(g_lock);
++	g_custom = b;
++}
++
++std::string WbSettings::filePath()
++{
++	std::lock_guard<std::mutex> l(g_lock);
++	return g_custom ? std::string() : (backend(), g_ini.path());
++}
++
++int WbSettings::getInt(const char *section, const char *key, int def)
++{
++	std::lock_guard<std::mutex> l(g_lock);
++	std::string v;
++	if (!section || !key || !backend().get(section, key, v))
++		return def;
++	// Like GetPrivateProfileInt: leading number, 0 when there is none.
++	long long n = std::strtoll(v.c_str(), nullptr, 10);
++	if (n > INT_MAX)
++		n = INT_MAX;
++	if (n < INT_MIN)
++		n = INT_MIN;
++	return (int)n;
++}
++
++bool WbSettings::setInt(const char *section, const char *key, int value)
++{
++	std::lock_guard<std::mutex> l(g_lock);
++	if (!section || !key)
++		return false;
++	const std::string s = std::to_string(value);
++	return backend().set(section, key, s.c_str());
++}
++
++std::string WbSettings::getString(const char *section, const char *key, const char *def)
++{
++	std::lock_guard<std::mutex> l(g_lock);
++	std::string v;
++	if (section && key && backend().get(section, key, v))
++		return v;
++	return def ? def : "";
++}
++
++bool WbSettings::setString(const char *section, const char *key, const char *value)
++{
++	std::lock_guard<std::mutex> l(g_lock);
++	if (!section)
++		return false;
++	if (!key)
++		return backend().removeSection(section);
++	return backend().set(section, key, value);
++}
++
++#endif
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_settings.h b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_settings.h
+new file mode 100644
+index 0000000..f90d555
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/platform/wb_settings.h
+@@ -0,0 +1,88 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_settings.h: editor settings with the semantics of the Windows profile (INI) API that
++// CWinApp::GetProfileInt/WriteProfileInt/GetProfileString/WriteProfileString expose.
++//
++// Windows: static inline forwarding to AfxGetApp(); the file is still the one CWinApp::m_pszProfileName
++// names (<user data>/WorldBuilder.ini), so behaviour is unchanged.
++// Elsewhere: an INI file with the same sections and keys, written through on every change.
++//
++// Rallypoint: written for S4 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++#pragma once
++
++#include <string>
++
++#if defined(_WIN32) && !defined(WB_SETTINGS_FORCE_INI)
++#include <afxwin.h>
++
++class WbSettings
++{
++public:
++	static int getInt(const char *section, const char *key, int def)
++	{
++		return (int)AfxGetApp()->GetProfileInt(section, key, def);
++	}
++	static bool setInt(const char *section, const char *key, int value)
++	{
++		return AfxGetApp()->WriteProfileInt(section, key, value) != FALSE;
++	}
++	static std::string getString(const char *section, const char *key, const char *def = "")
++	{
++		CString v = AfxGetApp()->GetProfileString(section, key, def);
++		return std::string((LPCTSTR)v);
++	}
++	// key == nullptr deletes the whole section; value == nullptr deletes the key.
++	static bool setString(const char *section, const char *key, const char *value)
++	{
++		return AfxGetApp()->WriteProfileString(section, key, value) != FALSE;
++	}
++};
++
++#else
++
++// A replaceable store (the Qt shell may provide one on top of QSettings).
++class WbSettingsBackend
++{
++public:
++	virtual ~WbSettingsBackend() {}
++	virtual bool get(const char *section, const char *key, std::string &out) = 0;
++	virtual bool set(const char *section, const char *key, const char *value) = 0; // nullptr value: delete key
++	virtual bool removeSection(const char *section) = 0;
++};
++
++class WbSettings
++{
++public:
++	// Selects the INI file (created on the first write, with its folders). Without a call, the first
++	// access opens WbPaths::settingsFile().
++	static void open(const std::string &iniPath);
++	// Installs a backend instead of the INI file; the caller keeps ownership. nullptr restores the file.
++	static void setBackend(WbSettingsBackend *backend);
++	// The path the INI backend uses (empty when a custom backend is installed).
++	static std::string filePath();
++
++	// Same argument order as MFC. Section and key names compare case-insensitively.
++	static int getInt(const char *section, const char *key, int def);
++	static bool setInt(const char *section, const char *key, int value);
++	static std::string getString(const char *section, const char *key, const char *def = "");
++	// key == nullptr (with value == nullptr) deletes the whole section; value == nullptr deletes the key.
++	static bool setString(const char *section, const char *key, const char *value);
++};
++
++#endif
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/BuildList.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/BuildList.cpp
+index e30e153..accdd38 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/BuildList.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/BuildList.cpp
+@@ -20,6 +20,7 @@
+ //
+ 
+ #include "StdAfx.h"
++#include "wb_paths.h"
+ #include "resource.h"
+ #include "Lib/BaseType.h"
+ #include "BuildList.h"
+@@ -772,11 +773,7 @@ void BuildList::OnExport()
+ 	Bool open = false;
+ 	try {
+ 		char buffer[_MAX_PATH];
+-		::GetModuleFileName(nullptr, buffer, sizeof(buffer));
+-		if (char* pEnd = strrchr(buffer, '\\'))
+-		{
+-			*(pEnd + 1) = 0;
+-		}
++		strlcpy(buffer, (WbPaths().exeDir() / "").string().c_str(), ARRAY_SIZE(buffer));
+ 
+ 		SidesInfo* pSide = TheSidesList->getSideInfo(m_curSide);
+ 		Dict* d = TheSidesList->getSideInfo(m_curSide)->getDict();
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/CameraOptions.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/CameraOptions.cpp
+index f48ce05..cc3d389 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/CameraOptions.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/CameraOptions.cpp
+@@ -21,6 +21,7 @@
+ 
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
+ #include "resource.h"
+ #include "WorldBuilder.h"
+ #include "CameraOptions.h"
+@@ -148,8 +149,8 @@ void CameraOptions::OnMove(int x, int y)
+ 	if (this->IsWindowVisible() && !this->IsIconic()) {
+ 		CRect frameRect;
+ 		GetWindowRect(&frameRect);
+-		::AfxGetApp()->WriteProfileInt(CAMERA_OPTIONS_PANEL_SECTION, "Top", frameRect.top);
+-		::AfxGetApp()->WriteProfileInt(CAMERA_OPTIONS_PANEL_SECTION, "Left", frameRect.left);
++		WbSettings::setInt(CAMERA_OPTIONS_PANEL_SECTION, "Top", frameRect.top);
++		WbSettings::setInt(CAMERA_OPTIONS_PANEL_SECTION, "Left", frameRect.left);
+ 	}
+ 
+ }
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/GlobalLightOptions.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/GlobalLightOptions.cpp
+index 2979de4..60693b1 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/GlobalLightOptions.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/GlobalLightOptions.cpp
+@@ -20,6 +20,7 @@
+ //
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
+ #include "resource.h"
+ #include "Lib/BaseType.h"
+ #include "GlobalLightOptions.h"
+@@ -962,8 +963,8 @@ void GlobalLightOptions::OnMove(int x, int y)
+ 	if (this->IsWindowVisible() && !this->IsIconic()) {
+ 		CRect frameRect;
+ 		GetWindowRect(&frameRect);
+-		::AfxGetApp()->WriteProfileInt(GLOBALLIGHT_OPTIONS_PANEL_SECTION, "Top", frameRect.top);
+-		::AfxGetApp()->WriteProfileInt(GLOBALLIGHT_OPTIONS_PANEL_SECTION, "Left", frameRect.left);
++		WbSettings::setInt(GLOBALLIGHT_OPTIONS_PANEL_SECTION, "Top", frameRect.top);
++		WbSettings::setInt(GLOBALLIGHT_OPTIONS_PANEL_SECTION, "Left", frameRect.left);
+ 	}
+ 
+ }
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/GroveOptions.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/GroveOptions.cpp
+index 8c6ad35..0d860d6 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/GroveOptions.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/GroveOptions.cpp
+@@ -17,6 +17,7 @@
+ */
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
+ #include "Common/STLTypedefs.h"
+ #include "GroveOptions.h"
+ #include "Common/ThingFactory.h"
+@@ -212,35 +213,35 @@ void GroveOptions::_setTreesToLists()
+ 	CComboBox* pComboBox = (CComboBox*) GetDlgItem(IDC_Grove_Type1);
+ 	if (pComboBox) {
+ 		pComboBox->AddString(str);
+-		selValue = AfxGetApp()->GetProfileInt("GroveOptions", "TreeType1", 0);
++		selValue = WbSettings::getInt("GroveOptions", "TreeType1", 0);
+ 		pComboBox->SetCurSel(selValue % mVecDisplayNames.size());
+ 	}
+ 
+ 	pComboBox = (CComboBox*) GetDlgItem(IDC_Grove_Type2);
+ 	if (pComboBox) {
+ 		pComboBox->AddString(str);
+-		selValue = AfxGetApp()->GetProfileInt("GroveOptions", "TreeType2", 0);
++		selValue = WbSettings::getInt("GroveOptions", "TreeType2", 0);
+ 		pComboBox->SetCurSel(selValue % mVecDisplayNames.size());
+ 	}
+ 
+ 	pComboBox = (CComboBox*) GetDlgItem(IDC_Grove_Type3);
+ 	if (pComboBox) {
+ 		pComboBox->AddString(str);
+-		selValue = AfxGetApp()->GetProfileInt("GroveOptions", "TreeType3", 0);
++		selValue = WbSettings::getInt("GroveOptions", "TreeType3", 0);
+ 		pComboBox->SetCurSel(selValue % mVecDisplayNames.size());
+ 	}
+ 
+ 	pComboBox = (CComboBox*) GetDlgItem(IDC_Grove_Type4);
+ 	if (pComboBox) {
+ 		pComboBox->AddString(str);
+-		selValue = AfxGetApp()->GetProfileInt("GroveOptions", "TreeType4", 0);
++		selValue = WbSettings::getInt("GroveOptions", "TreeType4", 0);
+ 		pComboBox->SetCurSel(selValue % mVecDisplayNames.size());
+ 	}
+ 
+ 	pComboBox = (CComboBox*) GetDlgItem(IDC_Grove_Type5);
+ 	if (pComboBox) {
+ 		pComboBox->AddString(str);
+-		selValue = AfxGetApp()->GetProfileInt("GroveOptions", "TreeType5", 0);
++		selValue = WbSettings::getInt("GroveOptions", "TreeType5", 0);
+ 		pComboBox->SetCurSel(selValue % mVecDisplayNames.size());
+ 	}
+ }
+@@ -265,35 +266,35 @@ void GroveOptions::_setDefaultRatios()
+ 
+ 	CWnd* pWnd = GetDlgItem(IDC_Grove_Per1);
+ 	if (pWnd) {
+-		defaultRatio = AfxGetApp()->GetProfileInt("GroveOptions", "DefaultRatio1", 0);
++		defaultRatio = WbSettings::getInt("GroveOptions", "DefaultRatio1", 0);
+ 		snprintf(buff, ARRAY_SIZE(buff), "%d", defaultRatio);
+ 		pWnd->SetWindowText(buff);
+ 	}
+ 
+ 	pWnd = GetDlgItem(IDC_Grove_Per2);
+ 	if (pWnd) {
+-		defaultRatio = AfxGetApp()->GetProfileInt("GroveOptions", "DefaultRatio2", 0);
++		defaultRatio = WbSettings::getInt("GroveOptions", "DefaultRatio2", 0);
+ 		snprintf(buff, ARRAY_SIZE(buff), "%d", defaultRatio);
+ 		pWnd->SetWindowText(buff);
+ 	}
+ 
+ 	pWnd = GetDlgItem(IDC_Grove_Per3);
+ 	if (pWnd) {
+-		defaultRatio = AfxGetApp()->GetProfileInt("GroveOptions", "DefaultRatio3", 0);
++		defaultRatio = WbSettings::getInt("GroveOptions", "DefaultRatio3", 0);
+ 		snprintf(buff, ARRAY_SIZE(buff), "%d", defaultRatio);
+ 		pWnd->SetWindowText(buff);
+ 	}
+ 
+ 	pWnd = GetDlgItem(IDC_Grove_Per4);
+ 	if (pWnd) {
+-		defaultRatio = AfxGetApp()->GetProfileInt("GroveOptions", "DefaultRatio4", 0);
++		defaultRatio = WbSettings::getInt("GroveOptions", "DefaultRatio4", 0);
+ 		snprintf(buff, ARRAY_SIZE(buff), "%d", defaultRatio);
+ 		pWnd->SetWindowText(buff);
+ 	}
+ 
+ 	pWnd = GetDlgItem(IDC_Grove_Per5);
+ 	if (pWnd) {
+-		defaultRatio = AfxGetApp()->GetProfileInt("GroveOptions", "DefaultRatio5", 0);
++		defaultRatio = WbSettings::getInt("GroveOptions", "DefaultRatio5", 0);
+ 		snprintf(buff, ARRAY_SIZE(buff), "%d", defaultRatio);
+ 		pWnd->SetWindowText(buff);
+ 	}
+@@ -306,7 +307,7 @@ void GroveOptions::_setDefaultNumTrees()
+ 		return;
+ 	}
+ 
+-	int defaultNumTrees = AfxGetApp()->GetProfileInt("GroveOptions", "NumberofTrees", 10);
++	int defaultNumTrees = WbSettings::getInt("GroveOptions", "NumberofTrees", 10);
+ 	static char buff[ARBITRARY_BUFF_SIZE];
+ 	snprintf(buff, ARRAY_SIZE(buff), "%d", defaultNumTrees);
+ 
+@@ -320,13 +321,13 @@ void GroveOptions::_setDefaultPlacementAllowed()
+ 
+ 	pButt = (CButton*) GetDlgItem(IDC_Grove_AllowCliffPlacement);
+ 	if (pButt) {
+-		state = AfxGetApp()->GetProfileInt("GroveOptions", "AllowCliffPlace", 1);
++		state = WbSettings::getInt("GroveOptions", "AllowCliffPlace", 1);
+ 		pButt->SetCheck(state);
+ 	}
+ 
+ 	pButt = (CButton*) GetDlgItem(IDC_Grove_AllowWaterPlacement);
+ 	if (pButt) {
+-		state = AfxGetApp()->GetProfileInt("GroveOptions", "AllowWaterPlace", 1);
++		state = WbSettings::getInt("GroveOptions", "AllowWaterPlace", 1);
+ 		pButt->SetCheck(state);
+ 	}
+ }
+@@ -341,7 +342,7 @@ void GroveOptions::_updateTreeWeights()
+ 	if (pWnd) {
+ 		pWnd->GetWindowText(buff, ARBITRARY_BUFF_SIZE - 1);
+ 		ratio = atoi(buff);
+-		AfxGetApp()->WriteProfileInt("GroveOptions", "DefaultRatio1", ratio);
++		WbSettings::setInt("GroveOptions", "DefaultRatio1", ratio);
+ 		val += ratio;
+ 	}
+ 
+@@ -349,7 +350,7 @@ void GroveOptions::_updateTreeWeights()
+ 	if (pWnd) {
+ 		pWnd->GetWindowText(buff, ARBITRARY_BUFF_SIZE - 1);
+ 		ratio = atoi(buff);
+-		AfxGetApp()->WriteProfileInt("GroveOptions", "DefaultRatio2", ratio);
++		WbSettings::setInt("GroveOptions", "DefaultRatio2", ratio);
+ 		val += ratio;
+ 	}
+ 
+@@ -357,7 +358,7 @@ void GroveOptions::_updateTreeWeights()
+ 	if (pWnd) {
+ 		pWnd->GetWindowText(buff, ARBITRARY_BUFF_SIZE - 1);
+ 		ratio = atoi(buff);
+-		AfxGetApp()->WriteProfileInt("GroveOptions", "DefaultRatio3", ratio);
++		WbSettings::setInt("GroveOptions", "DefaultRatio3", ratio);
+ 		val += ratio;
+ 	}
+ 
+@@ -365,7 +366,7 @@ void GroveOptions::_updateTreeWeights()
+ 	if (pWnd) {
+ 		pWnd->GetWindowText(buff, ARBITRARY_BUFF_SIZE - 1);
+ 		ratio = atoi(buff);
+-		AfxGetApp()->WriteProfileInt("GroveOptions", "DefaultRatio4", ratio);
++		WbSettings::setInt("GroveOptions", "DefaultRatio4", ratio);
+ 		val += ratio;
+ 	}
+ 
+@@ -373,7 +374,7 @@ void GroveOptions::_updateTreeWeights()
+ 	if (pWnd) {
+ 		pWnd->GetWindowText(buff, ARBITRARY_BUFF_SIZE - 1);
+ 		ratio = atoi(buff);
+-		AfxGetApp()->WriteProfileInt("GroveOptions", "DefaultRatio5", ratio);
++		WbSettings::setInt("GroveOptions", "DefaultRatio5", ratio);
+ 		val += ratio;
+ 	}
+ 
+@@ -391,7 +392,7 @@ void GroveOptions::_updateTreeCount()
+ 	if (pWnd) {
+ 		pWnd->GetWindowText(buff, ARBITRARY_BUFF_SIZE - 1);
+ 		int val = atoi(buff);
+-		AfxGetApp()->WriteProfileInt("GroveOptions", "NumberofTrees", val);
++		WbSettings::setInt("GroveOptions", "NumberofTrees", val);
+ 	}
+ }
+ 
+@@ -417,15 +418,15 @@ void GroveOptions::_updateGroveMakeup()
+ 
+ 		int curSel = pComboBox->GetCurSel();
+ 		if (type == 1) {
+-			AfxGetApp()->WriteProfileInt("GroveOptions", "TreeType1", curSel);
++			WbSettings::setInt("GroveOptions", "TreeType1", curSel);
+ 		} else if (type == 2) {
+-			AfxGetApp()->WriteProfileInt("GroveOptions", "TreeType2", curSel);
++			WbSettings::setInt("GroveOptions", "TreeType2", curSel);
+ 		} else if (type == 3) {
+-			AfxGetApp()->WriteProfileInt("GroveOptions", "TreeType3", curSel);
++			WbSettings::setInt("GroveOptions", "TreeType3", curSel);
+ 		} else if (type == 4) {
+-			AfxGetApp()->WriteProfileInt("GroveOptions", "TreeType4", curSel);
++			WbSettings::setInt("GroveOptions", "TreeType4", curSel);
+ 		} else if (type == 5) {
+-			AfxGetApp()->WriteProfileInt("GroveOptions", "TreeType5", curSel);
++			WbSettings::setInt("GroveOptions", "TreeType5", curSel);
+ 		}
+ 	}
+ }
+@@ -437,12 +438,12 @@ void GroveOptions::_updatePlacementAllowed()
+ 
+ 	pButt = (CButton*) GetDlgItem(IDC_Grove_AllowCliffPlacement);
+ 	if (pButt) {
+-		AfxGetApp()->WriteProfileInt("GroveOptions", "AllowCliffPlace", pButt->GetCheck());
++		WbSettings::setInt("GroveOptions", "AllowCliffPlace", pButt->GetCheck());
+ 	}
+ 
+ 	pButt = (CButton*) GetDlgItem(IDC_Grove_AllowWaterPlacement);
+ 	if (pButt) {
+-		AfxGetApp()->WriteProfileInt("GroveOptions", "AllowWaterPlace", pButt->GetCheck());
++		WbSettings::setInt("GroveOptions", "AllowWaterPlace", pButt->GetCheck());
+ 	}
+ 
+ 
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/MainFrm.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/MainFrm.cpp
+index bc0924d..4410765 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/MainFrm.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/MainFrm.cpp
+@@ -20,6 +20,7 @@
+ //
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
+ #include "MainFrm.h"
+ 
+ #include "Common/GlobalData.h"
+@@ -102,8 +103,8 @@ CMainFrame::~CMainFrame()
+ 
+ 	SaveBarState("MainFrame");
+ 	TheMainFrame = nullptr;
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "AutoSave", m_autoSave);
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "AutoSaveIntervalSeconds", m_autoSaveInterval);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "AutoSave", m_autoSave);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "AutoSaveIntervalSeconds", m_autoSaveInterval);
+     CoUninitialize();
+ }
+ 
+@@ -123,8 +124,8 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
+ 	pDesk->GetWindowRect(&top);
+ 	top.left += 10;
+ 	top.top += 10;
+-	top.top = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "Top", top.top);
+-	top.left =::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "Left", top.left);
++	top.top = WbSettings::getInt(MAIN_FRAME_SECTION, "Top", top.top);
++	top.left =WbSettings::getInt(MAIN_FRAME_SECTION, "Left", top.left);
+ 	SetWindowPos(nullptr, top.left, top.top, 0, 0, SWP_NOZORDER|SWP_NOSIZE);
+ 	GetWindowRect(&frameRect);
+ 	EnableDocking(CBRS_ALIGN_TOP);
+@@ -162,8 +163,8 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
+  	 m_wndToolBar.EnableDocking(CBRS_ALIGN_TOP);
+ 
+ 	frameRect.left = frameRect.right;
+-	frameRect.top = ::AfxGetApp()->GetProfileInt(OPTIONS_PANEL_SECTION, "Top", frameRect.top);
+-	frameRect.left =::AfxGetApp()->GetProfileInt(OPTIONS_PANEL_SECTION, "Left", frameRect.left);
++	frameRect.top = WbSettings::getInt(OPTIONS_PANEL_SECTION, "Top", frameRect.top);
++	frameRect.left =WbSettings::getInt(OPTIONS_PANEL_SECTION, "Left", frameRect.left);
+ 
+ 
+ 
+@@ -291,8 +292,8 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
+ 	if (m_optionsPanelWidth < frameRect.Width()) m_optionsPanelWidth = frameRect.Width();
+ 	if (m_optionsPanelHeight < frameRect.Height()) m_optionsPanelHeight = frameRect.Height();
+ 
+-	frameRect.top = ::AfxGetApp()->GetProfileInt(GLOBALLIGHT_OPTIONS_PANEL_SECTION, "Top", frameRect.top);
+-	frameRect.left =::AfxGetApp()->GetProfileInt(GLOBALLIGHT_OPTIONS_PANEL_SECTION, "Left", frameRect.left);
++	frameRect.top = WbSettings::getInt(GLOBALLIGHT_OPTIONS_PANEL_SECTION, "Top", frameRect.top);
++	frameRect.left =WbSettings::getInt(GLOBALLIGHT_OPTIONS_PANEL_SECTION, "Left", frameRect.left);
+ 
+ 	m_globalLightOptions.Create(IDD_GLOBAL_LIGHT_OPTIONS, this);
+ 	m_globalLightOptions.SetWindowPos(nullptr, frameRect.left, frameRect.top, 0, 0, SWP_NOZORDER|SWP_NOSIZE);
+@@ -300,8 +301,8 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
+ 	m_globalLightOptionsWidth = frameRect.Width();
+ 	m_globalLightOptionsHeight = frameRect.Height();
+ 
+-	frameRect.top = ::AfxGetApp()->GetProfileInt(CAMERA_OPTIONS_PANEL_SECTION, "Top", frameRect.top);
+-	frameRect.left =::AfxGetApp()->GetProfileInt(CAMERA_OPTIONS_PANEL_SECTION, "Left", frameRect.left);
++	frameRect.top = WbSettings::getInt(CAMERA_OPTIONS_PANEL_SECTION, "Top", frameRect.top);
++	frameRect.left =WbSettings::getInt(CAMERA_OPTIONS_PANEL_SECTION, "Left", frameRect.left);
+ 
+ 	m_cameraOptions.Create(IDD_CAMERA_OPTIONS, this);
+ 	m_cameraOptions.SetWindowPos(nullptr, frameRect.left, frameRect.top, 0, 0, SWP_NOZORDER|SWP_NOSIZE);
+@@ -310,7 +311,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
+ 	// now, setup the Layers Panel
+ 	m_layersList = new LayersList(LayersList::IDD, this);
+ 	m_layersList->Create(LayersList::IDD, this);
+-	m_layersList->ShowWindow(::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowLayersList", 0) ? SW_SHOW : SW_HIDE);
++	m_layersList->ShowWindow(WbSettings::getInt(MAIN_FRAME_SECTION, "ShowLayersList", 0) ? SW_SHOW : SW_HIDE);
+ #ifdef RTS_HAS_QT
+ 	// Qt mode: the MFC dialog is only the hidden model owner; the Qt Layers window is opened
+ 	// from the View menu (qApp is not up yet here, so no startup auto-open).
+@@ -321,7 +322,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
+ 	m_globalLightOptions.GetWindowRect(&optionsRect);
+ 	m_layersList->SetWindowPos(nullptr, optionsRect.left, optionsRect.bottom + 100, 0, 0, SWP_NOZORDER | SWP_NOSIZE);
+ 
+-	Int sbf = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowBrushFeedback", 1);
++	Int sbf = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowBrushFeedback", 1);
+ 	if (sbf != 0) {
+ 		DrawObject::enableFeedback();
+ 	} else {
+@@ -333,9 +334,9 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
+ 	// up yet here, so no startup auto-open); keep the raw MFC popup hidden.
+ 	m_minimapDialog->ShowWindow(SW_HIDE);
+ #endif
+-	Int autoSave = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "AutoSave", 1);
++	Int autoSave = WbSettings::getInt(MAIN_FRAME_SECTION, "AutoSave", 1);
+ 	m_autoSave = autoSave != 0;
+-	autoSave = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "AutoSaveIntervalSeconds", 120);
++	autoSave = WbSettings::getInt(MAIN_FRAME_SECTION, "AutoSaveIntervalSeconds", 120);
+ 	m_autoSaveInterval = autoSave;
+ 	m_hAutoSaveTimer = this->SetTimer(1, m_autoSaveInterval*1000, nullptr);
+ 
+@@ -357,8 +358,8 @@ void CMainFrame::adjustWindowSize()
+ 	CRect client, window;
+ 	Int borderX = ::GetSystemMetrics(SM_CXEDGE);
+ //	Int borderY = ::GetSystemMetrics(SM_CYEDGE);
+-	Int viewWidth = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "Width", THREE_D_VIEW_WIDTH);
+-	Int viewHeight = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "Height", THREE_D_VIEW_HEIGHT);
++	Int viewWidth = WbSettings::getInt(MAIN_FRAME_SECTION, "Width", THREE_D_VIEW_WIDTH);
++	Int viewHeight = WbSettings::getInt(MAIN_FRAME_SECTION, "Height", THREE_D_VIEW_HEIGHT);
+ 	WbView3d * pView = CWorldBuilderDoc::GetActive3DView();
+ 	if (pView) {
+ 		pView->GetClientRect(&client);
+@@ -444,8 +445,8 @@ void CMainFrame::showOptionsDialog(Int dialogID)
+ 		newOptions->SetWindowPos(m_curOptions, frameRect.left, frameRect.top,
+ 			m_optionsPanelWidth, m_optionsPanelHeight,
+ 			SWP_NOZORDER | SWP_NOACTIVATE );
+-		::AfxGetApp()->WriteProfileInt(OPTIONS_PANEL_SECTION, "Top", frameRect.top);
+-		::AfxGetApp()->WriteProfileInt(OPTIONS_PANEL_SECTION, "Left", frameRect.left);
++		WbSettings::setInt(OPTIONS_PANEL_SECTION, "Top", frameRect.top);
++		WbSettings::setInt(OPTIONS_PANEL_SECTION, "Left", frameRect.left);
+ 		newOptions->ShowWindow(SW_SHOWNA);
+ 		if (m_curOptions) {
+ 			m_curOptions->ShowWindow(SW_HIDE);
+@@ -531,8 +532,8 @@ void CMainFrame::OnMove(int x, int y)
+ 	if (this->IsWindowVisible() && !this->IsIconic()) {
+ 		CRect frameRect;
+ 		GetWindowRect(&frameRect);
+-		::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "Top", frameRect.top);
+-		::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "Left", frameRect.left);
++		WbSettings::setInt(MAIN_FRAME_SECTION, "Top", frameRect.top);
++		WbSettings::setInt(MAIN_FRAME_SECTION, "Left", frameRect.left);
+ 	}
+ }
+ 
+@@ -540,10 +541,10 @@ void CMainFrame::OnViewBrushfeedback()
+ {
+ 	if (DrawObject::isFeedbackEnabled()) {
+ 		DrawObject::disableFeedback();
+-		::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowBrushFeedback", 0);
++		WbSettings::setInt(MAIN_FRAME_SECTION, "ShowBrushFeedback", 0);
+ 	} else {
+ 		DrawObject::enableFeedback();
+-		::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowBrushFeedback", 1);
++		WbSettings::setInt(MAIN_FRAME_SECTION, "ShowBrushFeedback", 1);
+ 	}
+ }
+ 
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/OpenMap.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/OpenMap.cpp
+index c003e49..76c523d 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/OpenMap.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/OpenMap.cpp
+@@ -20,6 +20,8 @@
+ //
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
++#include "wb_fs.h"
+ #include "WorldBuilder.h"
+ #include "OpenMap.h"
+ #include "Common/GlobalData.h"
+@@ -33,7 +35,7 @@ OpenMap::OpenMap(TOpenMapInfo *pInfo, CWnd* pParent /*=nullptr*/)
+ 	m_pInfo(pInfo)
+ {
+ 	m_pInfo->browse = false;
+-	m_usingSystemDir = ::AfxGetApp()->GetProfileInt(MAP_OPENSAVE_PANEL_SECTION, "UseSystemDir", TRUE);
++	m_usingSystemDir = WbSettings::getInt(MAP_OPENSAVE_PANEL_SECTION, "UseSystemDir", TRUE);
+ 
+ 	//{{AFX_DATA_INIT(OpenMap)
+ 		// NOTE: the ClassWizard will add member initialization here
+@@ -106,12 +108,9 @@ void OpenMap::OnOK()
+ void OpenMap::populateMapListbox( Bool systemMaps )
+ {
+ 	m_usingSystemDir = systemMaps;
+-	::AfxGetApp()->WriteProfileInt(MAP_OPENSAVE_PANEL_SECTION, "UseSystemDir", m_usingSystemDir);
++	WbSettings::setInt(MAP_OPENSAVE_PANEL_SECTION, "UseSystemDir", m_usingSystemDir);
+ 
+-	HANDLE			hFindFile = nullptr;
+-	WIN32_FIND_DATA			findData;
+ 	char				dirBuf[_MAX_PATH];
+-	char				findBuf[_MAX_PATH];
+ 	char				fileBuf[_MAX_PATH];
+ 
+ 	if (systemMaps)
+@@ -123,34 +122,22 @@ void OpenMap::populateMapListbox( Bool systemMaps )
+ 	CListBox *pList = (CListBox *)this->GetDlgItem(IDC_OPEN_LIST);
+ 	if (pList == nullptr) return;
+ 	pList->ResetContent();
+-	snprintf(findBuf, ARRAY_SIZE(findBuf), "%s*.*", dirBuf);
+ 
+ 	Bool found = false;
+ 
+-	hFindFile = FindFirstFile(findBuf, &findData);
+-	if (hFindFile != INVALID_HANDLE_VALUE) {
+-		do {
+-			if (strcmp(findData.cFileName, ".") == 0 || strcmp(findData.cFileName, "..") == 0)
+-				continue;
+-			if ((findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+-				continue;
+-			}
+-
+-			snprintf(fileBuf, ARRAY_SIZE(fileBuf), "%s%s\\%s.map", dirBuf, findData.cFileName, findData.cFileName);
+-			try {
+-				CFileStatus status;
+-				if (CFile::GetStatus(fileBuf, status)) {
+-					if (!(status.m_attribute & CFile::directory)) {
+-						pList->AddString(findData.cFileName);
+-						found = true;
+-					};
+-				}
+-			} catch(...) {}
+-
+-		} while (FindNextFile(hFindFile, &findData));
+-
+-		if (hFindFile) FindClose(hFindFile);
+- 	}
++	// Rallypoint: WbFs::listDir instead of FindFirstFile (patch 0140); the map file is found whatever its case.
++	const std::vector<WbFs::Entry> entries = WbFs::listDir(WbFs::fromEngine(dirBuf));
++	for (const WbFs::Entry &entry : entries) {
++		if (!entry.isDir)
++			continue;
++		snprintf(fileBuf, ARRAY_SIZE(fileBuf), "%s%s\\%s.map", dirBuf, entry.name.c_str(), entry.name.c_str());
++		const std::filesystem::path mapFile = WbFs::resolveCase(WbFs::fromEngine(fileBuf));
++		std::error_code ec;
++		if (!mapFile.empty() && !std::filesystem::is_directory(mapFile, ec)) {
++			pList->AddString(entry.name.c_str());
++			found = true;
++		}
++	}
+ 	if (found) {
+ 		pList->SetCurSel(0);
+ 	} else {
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/PickUnitDialog.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/PickUnitDialog.cpp
+index 10413a6..1112a35 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/PickUnitDialog.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/PickUnitDialog.cpp
+@@ -22,6 +22,7 @@
+ #define DEFINE_EDITOR_SORTING_NAMES
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
+ #include "resource.h"
+ #include "PickUnitDialog.h"
+ 
+@@ -120,8 +121,8 @@ void PickUnitDialog::OnMove(int x, int y)
+ 	if (this->IsWindowVisible() && !this->IsIconic()) {
+ 		CRect frameRect;
+ 		GetWindowRect(&frameRect);
+-		::AfxGetApp()->WriteProfileInt(BUILD_PICK_PANEL_SECTION, "Top", frameRect.top);
+-		::AfxGetApp()->WriteProfileInt(BUILD_PICK_PANEL_SECTION, "Left", frameRect.left);
++		WbSettings::setInt(BUILD_PICK_PANEL_SECTION, "Top", frameRect.top);
++		WbSettings::setInt(BUILD_PICK_PANEL_SECTION, "Left", frameRect.left);
+ 	}
+ 
+ }
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/SaveMap.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/SaveMap.cpp
+index dd6ea47..c4a9b63 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/SaveMap.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/SaveMap.cpp
+@@ -20,6 +20,8 @@
+ //
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
++#include "wb_fs.h"
+ #include "WorldBuilder.h"
+ #include "SaveMap.h"
+ #include "Common/GlobalData.h"
+@@ -32,7 +34,7 @@ SaveMap::SaveMap(TSaveMapInfo *pInfo, CWnd* pParent /*=nullptr*/)
+ 	: CDialog(SaveMap::IDD, pParent),
+ 	m_pInfo(pInfo)
+ {
+-	m_pInfo->usingSystemDir = m_usingSystemDir = ::AfxGetApp()->GetProfileInt(MAP_OPENSAVE_PANEL_SECTION, "UseSystemDir", TRUE);
++	m_pInfo->usingSystemDir = m_usingSystemDir = WbSettings::getInt(MAP_OPENSAVE_PANEL_SECTION, "UseSystemDir", TRUE);
+ 
+ 	//{{AFX_DATA_INIT(SaveMap)
+ 		// NOTE: the ClassWizard will add member initialization here
+@@ -117,12 +119,9 @@ void SaveMap::OnBrowse()
+ void SaveMap::populateMapListbox( Bool systemMaps )
+ {
+ 	m_pInfo->usingSystemDir = m_usingSystemDir = systemMaps;
+-	::AfxGetApp()->WriteProfileInt(MAP_OPENSAVE_PANEL_SECTION, "UseSystemDir", m_usingSystemDir);
++	WbSettings::setInt(MAP_OPENSAVE_PANEL_SECTION, "UseSystemDir", m_usingSystemDir);
+ 
+-	HANDLE			hFindFile = nullptr;
+-	WIN32_FIND_DATA			findData;
+ 	char				dirBuf[_MAX_PATH];
+-	char				findBuf[_MAX_PATH];
+ 	char				fileBuf[_MAX_PATH];
+ 
+ 	if (systemMaps)
+@@ -138,30 +137,18 @@ void SaveMap::populateMapListbox( Bool systemMaps )
+ 	CListBox *pList = (CListBox *)this->GetDlgItem(IDC_SAVE_LIST);
+ 	if (pList == nullptr) return;
+ 	pList->ResetContent();
+-	snprintf(findBuf, ARRAY_SIZE(findBuf), "%s*.*", dirBuf);
+-
+-	hFindFile = FindFirstFile(findBuf, &findData);
+-	if (hFindFile != INVALID_HANDLE_VALUE) {
+-		do {
+-			if (strcmp(findData.cFileName, ".") == 0 || strcmp(findData.cFileName, "..") == 0)
+-				continue;
+-			if ((findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+-				continue;
+-			}
+-			snprintf(fileBuf, ARRAY_SIZE(fileBuf), "%s%s\\%s.map", dirBuf, findData.cFileName, findData.cFileName);
+-			try {
+-				CFileStatus status;
+-				if (CFile::GetStatus(fileBuf, status)) {
+-					if (!(status.m_attribute & CFile::directory)) {
+-						pList->AddString(findData.cFileName);
+-					};
+-				}
+-			} catch(...) {}
+-
+-		} while (FindNextFile(hFindFile, &findData));
+-
+-		if (hFindFile) FindClose(hFindFile);
+- 	}
++
++	// Rallypoint: WbFs::listDir instead of FindFirstFile (patch 0140); the map file is found whatever its case.
++	const std::vector<WbFs::Entry> entries = WbFs::listDir(WbFs::fromEngine(dirBuf));
++	for (const WbFs::Entry &entry : entries) {
++		if (!entry.isDir)
++			continue;
++		snprintf(fileBuf, ARRAY_SIZE(fileBuf), "%s%s\\%s.map", dirBuf, entry.name.c_str(), entry.name.c_str());
++		const std::filesystem::path mapFile = WbFs::resolveCase(WbFs::fromEngine(fileBuf));
++		std::error_code ec;
++		if (!mapFile.empty() && !std::filesystem::is_directory(mapFile, ec))
++			pList->AddString(entry.name.c_str());
++	}
+ 	CEdit *pEdit = (CEdit*)GetDlgItem(IDC_SAVE_MAP_EDIT);
+ 	if (pEdit != nullptr) {
+ 		strlcpy(fileBuf, m_pInfo->filename, ARRAY_SIZE(fileBuf));
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/ScriptDialog.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/ScriptDialog.cpp
+index b3a87ac..e2c26a6 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/ScriptDialog.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/ScriptDialog.cpp
+@@ -20,6 +20,8 @@
+ //
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
++#include "wb_paths.h"
+ #include "WorldBuilder.h"
+ #include "WorldBuilderDoc.h"
+ #include "CUndoable.h"
+@@ -374,7 +376,7 @@ void ScriptDialog::OnAutoVerify()
+ {
+ 	CButton *pButton = (CButton*)GetDlgItem(IDC_AUTO_VERIFY);
+ 	m_autoUpdateWarnings=(pButton->GetCheck()==1);
+-	::AfxGetApp()->WriteProfileInt(SCRIPT_DIALOG_SECTION, "AutoVerifyScripts", m_autoUpdateWarnings?1:0);
++	WbSettings::setInt(SCRIPT_DIALOG_SECTION, "AutoVerifyScripts", m_autoUpdateWarnings?1:0);
+ 	//if user wants to check warnings manually, enable the verify button
+ 	CWnd *pWnd = GetDlgItem(IDC_VERIFY);
+ 	pWnd->EnableWindow(!m_autoUpdateWarnings);
+@@ -517,7 +519,7 @@ BOOL ScriptDialog::OnInitDialog()
+ {
+ 	CDialog::OnInitDialog();
+ 
+-	m_autoUpdateWarnings=::AfxGetApp()->GetProfileInt(SCRIPT_DIALOG_SECTION, "AutoVerifyScripts", 1);
++	m_autoUpdateWarnings=WbSettings::getInt(SCRIPT_DIALOG_SECTION, "AutoVerifyScripts", 1);
+ 
+ 	CButton *pButton = (CButton*)GetDlgItem(IDC_AUTO_VERIFY);
+ 	pButton->SetCheck(m_autoUpdateWarnings ? 1:0);
+@@ -564,8 +566,8 @@ BOOL ScriptDialog::OnInitDialog()
+ 
+ 	CRect top;
+ 	GetWindowRect(&top);
+-	top.top = ::AfxGetApp()->GetProfileInt(SCRIPT_DIALOG_SECTION, "Top", top.top);
+-	top.left =::AfxGetApp()->GetProfileInt(SCRIPT_DIALOG_SECTION, "Left", top.left);
++	top.top = WbSettings::getInt(SCRIPT_DIALOG_SECTION, "Top", top.top);
++	top.left =WbSettings::getInt(SCRIPT_DIALOG_SECTION, "Left", top.left);
+ 	SetWindowPos(nullptr, top.left, top.top, 0, 0, SWP_NOZORDER|SWP_NOSIZE);
+ 
+ 	return FALSE;  // return TRUE unless you set the focus to a control
+@@ -1297,12 +1299,8 @@ void ScriptDialog::OnSave()
+ 
+ 	// Open document dialog may change working directory,
+ 	// change it back.
+-	char buf[_MAX_PATH];
+-	::GetModuleFileName(nullptr, buf, sizeof(buf));
+-	if (char *pEnd = strrchr(buf, '\\')) {
+-		*pEnd = 0;
+-	}
+-	::SetCurrentDirectory(buf);
++	// Rallypoint: back to the folder the engine's relative names use (WbPaths::workDir, patch 0140).
++	::SetCurrentDirectory(WbPaths().workDir().string().c_str());
+ 	if (IDCANCEL==result) {
+ 		return;
+ 	}
+@@ -1516,13 +1514,9 @@ void ScriptDialog::OnLoad()
+ 
+ 	// Open document dialog may change working directory,
+ 	// change it back.
+-	char buf[_MAX_PATH];
+-	::GetModuleFileName(nullptr, buf, sizeof(buf));
+-	if (char *pEnd = strrchr(buf, '\\')) {
+-		*pEnd = 0;
+-	}
++	// Rallypoint: back to the folder the engine's relative names use (WbPaths::workDir, patch 0140).
+ 	CWorldBuilderDoc* pDoc = CWorldBuilderDoc::GetActiveDoc();
+-	::SetCurrentDirectory(buf);
++	::SetCurrentDirectory(WbPaths().workDir().string().c_str());
+ 	if (IDCANCEL==result) {
+ 		return;
+ 	}
+@@ -2164,8 +2158,8 @@ void ScriptDialog::OnMove(int x, int y)
+ 	if (this->IsWindowVisible() && !this->IsIconic()) {
+ 		CRect frameRect;
+ 		GetWindowRect(&frameRect);
+-		::AfxGetApp()->WriteProfileInt(SCRIPT_DIALOG_SECTION, "Top", frameRect.top);
+-		::AfxGetApp()->WriteProfileInt(SCRIPT_DIALOG_SECTION, "Left", frameRect.left);
++		WbSettings::setInt(SCRIPT_DIALOG_SECTION, "Top", frameRect.top);
++		WbSettings::setInt(SCRIPT_DIALOG_SECTION, "Left", frameRect.left);
+ 	}
+ 
+ }
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/WBFrameWnd.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/WBFrameWnd.cpp
+index d8d390a..3f86ac0 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/WBFrameWnd.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/WBFrameWnd.cpp
+@@ -20,6 +20,7 @@
+ //
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
+ #include "WorldBuilder.h"
+ #include "MainFrm.h"
+ #include "WBFrameWnd.h"
+@@ -58,8 +59,8 @@ BOOL CWBFrameWnd::LoadFrame(UINT nIDResource,
+ 
+ 	BOOL ret = CFrameWnd::LoadFrame(nIDResource, dwDefaultStyle, CMainFrame::GetMainFrame(), pContext);
+ 	if (ret) {
+-		Int top = ::AfxGetApp()->GetProfileInt(TWO_D_WINDOW_SECTION, "Top", 10);
+-		Int left =::AfxGetApp()->GetProfileInt(TWO_D_WINDOW_SECTION, "Left", 10);
++		Int top = WbSettings::getInt(TWO_D_WINDOW_SECTION, "Top", 10);
++		Int left =WbSettings::getInt(TWO_D_WINDOW_SECTION, "Left", 10);
+ 		this->SetWindowPos(nullptr, left,
+ 			top, 0, 0,
+ 			SWP_NOZORDER|SWP_NOSIZE);
+@@ -81,8 +82,8 @@ void CWBFrameWnd::OnMove(int x, int y)
+ 	if (this->IsWindowVisible() && !this->IsIconic()) {
+ 		CRect frameRect;
+ 		GetWindowRect(&frameRect);
+-		::AfxGetApp()->WriteProfileInt(TWO_D_WINDOW_SECTION, "Top", frameRect.top);
+-		::AfxGetApp()->WriteProfileInt(TWO_D_WINDOW_SECTION, "Left", frameRect.left);
++		WbSettings::setInt(TWO_D_WINDOW_SECTION, "Top", frameRect.top);
++		WbSettings::setInt(TWO_D_WINDOW_SECTION, "Left", frameRect.left);
+ 	}
+ }
+ 
+@@ -157,8 +158,8 @@ void CWB3dFrameWnd::OnMove(int x, int y)
+ 	if (this->IsWindowVisible() && !this->IsIconic()) {
+ 		CRect frameRect;
+ 		GetWindowRect(&frameRect);
+-		::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "Top", frameRect.top);
+-		::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "Left", frameRect.left);
++		WbSettings::setInt(MAIN_FRAME_SECTION, "Top", frameRect.top);
++		WbSettings::setInt(MAIN_FRAME_SECTION, "Left", frameRect.left);
+ 	}
+ }
+ 
+@@ -173,8 +174,8 @@ void CWB3dFrameWnd::OnWindowPreview1024x768()
+ 	// menu-mnemonic relay below still matters (it targets the frame via qmfcapp's
+ 	// winEventFilter). The #else branch keeps the pre-inversion behavior intact.
+ #endif
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "Width", 1024);
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "Height", 768);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "Width", 1024);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "Height", 768);
+ 	adjustWindowSize();
+ }
+ 
+@@ -186,8 +187,8 @@ void CWB3dFrameWnd::OnUpdateWindowPreview1024x768(CCmdUI* pCmdUI)
+ void CWB3dFrameWnd::OnWindowPreview640x480()
+ {
+ 	if (m_3dViewWidth == 640) return;
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "Width", 640);
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "Height", 480);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "Width", 640);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "Height", 480);
+ 	adjustWindowSize();
+ }
+ 
+@@ -212,8 +213,8 @@ void CWB3dFrameWnd::OnUpdateWindowPreview640x480(CCmdUI* pCmdUI)
+ void CWB3dFrameWnd::OnWindowPreview800x600()
+ {
+ 	if (m_3dViewWidth == 800) return;
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "Width", 800);
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "Height", 600);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "Width", 800);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "Height", 600);
+ 	adjustWindowSize();
+ }
+ 
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilder.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilder.cpp
+index a32c389..ffe344c 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilder.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilder.cpp
+@@ -20,6 +20,9 @@
+ //
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
++#include "wb_paths.h"
++#include "wb_fs.h"
+ #include "WorldBuilder.h"
+ #include "MainFrm.h"
+ #include "OpenMap.h"
+@@ -335,18 +338,12 @@ BOOL CWorldBuilderApp::InitInstance()
+ 	Enable3dControlsStatic();	// Call this when linking to MFC statically
+ #endif
+ 
+-	// Set the current directory to the app directory.
++	// Set the current directory: Rallypoint keeps the editor outside the game folder, and GEN_ZH_PATH names
++	// the folder with the game's .big files; without it, the app directory (WbPaths::workDir, patch 0140).
++	// The engine's file system still opens relative names against the current directory.
+ 	char buf[_MAX_PATH];
+-	GetModuleFileName(nullptr, buf, sizeof(buf));
+-	if (char *pEnd = strrchr(buf, '\\')) {
+-		*pEnd = 0;
+-	}
+-	// Rallypoint keeps the editor outside the game folder; GEN_ZH_PATH names the folder with the game's .big files.
+-	{
+-		const char* gameDir = ::getenv("GEN_ZH_PATH");
+-		if (!(gameDir && gameDir[0] && ::SetCurrentDirectory(gameDir)))
+-			::SetCurrentDirectory(buf);
+-	}
++	const WbPaths wbPaths;
++	::SetCurrentDirectory(wbPaths.workDir().string().c_str());
+ 
+ 	TheFileSystem = new FileSystem;
+ 
+@@ -369,13 +366,12 @@ BOOL CWorldBuilderApp::InitInstance()
+ 
+ 	// The selected mod, as the game loads it (GameEngine.cpp): GEN_MOD_DIR is a folder of .big/.gib archives, GEN_MOD one archive.
+ 	// Mod files win over the game's, so the editor shows the mod's objects, terrain, water and scripts.
+-	if (const char* modBig = ::getenv("GEN_MOD"); modBig && modBig[0])
+-		TheWritableGlobalData->m_modBIG = modBig;
+-	if (const char* modDir = ::getenv("GEN_MOD_DIR"); modDir && modDir[0]) {
+-		AsciiString dir = modDir;
+-		if (!dir.endsWith("/") && !dir.endsWith("\\"))
+-			dir.concat('\\');
+-		TheWritableGlobalData->m_modDir = dir;
++	{
++		const WbPaths::Mod mod = wbPaths.mod();
++		if (!mod.archive.empty())
++			TheWritableGlobalData->m_modBIG = mod.archive.c_str();
++		if (!mod.dir.empty())
++			TheWritableGlobalData->m_modDir = mod.dir.c_str();
+ 	}
+ 	TheArchiveFileSystem->loadMods();
+ 
+@@ -399,7 +395,7 @@ BOOL CWorldBuilderApp::InitInstance()
+ 
+ 	// ensure the user maps dir exists
+ 	snprintf(buf, ARRAY_SIZE(buf), "%sMaps\\", TheGlobalData->getPath_UserData().str());
+-	CreateDirectory(buf, nullptr);
++	WbFs::makeDirs(WbFs::fromEngine(buf));
+ 
+ 	// read the water settings from INI (must do prior to initing GameClient, apparently)
+ 	ini.loadFileDirectory( "Data\\INI\\Default\\Water", INI_LOAD_OVERWRITE, nullptr );
+@@ -515,11 +511,11 @@ BOOL CWorldBuilderApp::InitInstance()
+ 		Bool inverted = false;
+ 		if (p3d != NULL && pFrame != NULL)
+ 		{
+-			Int mainLeft = GetProfileInt(MAIN_FRAME_SECTION, "Left", 100);
+-			Int mainTop = GetProfileInt(MAIN_FRAME_SECTION, "Top", 100);
+-			Int mainWidth = GetProfileInt(MAIN_FRAME_SECTION, "Width", THREE_D_VIEW_WIDTH);
+-			Int mainHeight = GetProfileInt(MAIN_FRAME_SECTION, "Height", THREE_D_VIEW_HEIGHT);
+-			Int mainMaximized = GetProfileInt(MAIN_FRAME_SECTION, "Maximized", 0);
++			Int mainLeft = WbSettings::getInt(MAIN_FRAME_SECTION, "Left", 100);
++			Int mainTop = WbSettings::getInt(MAIN_FRAME_SECTION, "Top", 100);
++			Int mainWidth = WbSettings::getInt(MAIN_FRAME_SECTION, "Width", THREE_D_VIEW_WIDTH);
++			Int mainHeight = WbSettings::getInt(MAIN_FRAME_SECTION, "Height", THREE_D_VIEW_HEIGHT);
++			Int mainMaximized = WbSettings::getInt(MAIN_FRAME_SECTION, "Maximized", 0);
+ 			if (WBQt_CreateMainWindow(pFrame->GetSafeHwnd(), mainLeft, mainTop, mainWidth, mainHeight, mainMaximized))
+ 			{
+ 				// Chrome first (the menu/toolbar/status become native QMainWindow bars),
+@@ -603,7 +599,7 @@ BOOL CWorldBuilderApp::InitInstance()
+ 
+ 	selectPointerTool();
+ 
+-	CString openDir = this->GetProfileString(APP_SECTION, OPEN_FILE_DIR);
++	CString openDir = WbSettings::getString(APP_SECTION, OPEN_FILE_DIR).c_str();
+ 	m_currentDirectory = openDir;
+ 
+ 	return TRUE;
+@@ -766,7 +762,7 @@ void CWorldBuilderApp::OnAppAbout()
+ int CWorldBuilderApp::ExitInstance()
+ {
+ 
+-	WriteProfileString(APP_SECTION, OPEN_FILE_DIR, m_currentDirectory.str());
++	WbSettings::setString(APP_SECTION, OPEN_FILE_DIR, m_currentDirectory.str());
+ 	m_currentDirectory.clear();
+ 
+ 	ScriptList::reset();
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilderDoc.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilderDoc.cpp
+index e377a4b..f9b9b37 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilderDoc.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilderDoc.cpp
+@@ -20,6 +20,9 @@
+ //
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
++#include "wb_fs.h"
++#include "wb_paths.h"
+ #include "WorldBuilder.h"
+ 
+ #include <direct.h>
+@@ -701,10 +704,13 @@ void CWorldBuilderDoc::OnJumpToGame()
+ 
+ BOOL CWorldBuilderDoc::DoFileSave()
+ {
+-	DWORD dwAttrib = GetFileAttributes(m_strPathName);
+-	if (dwAttrib & FILE_ATTRIBUTE_READONLY)
++	// Rallypoint: WbFs instead of GetFileAttributes (patch 0140). A missing file asks for a name, a
++	// read-only one is refused, as before.
++	const std::filesystem::path docFile = WbFs::resolveCase(WbFs::fromEngine(static_cast<const char*>(m_strPathName)));
++	const bool docMissing = docFile.empty();
++	if (docMissing || WbFs::isReadOnly(docFile))
+ 	{
+-		if (dwAttrib != 0xFFFFFFFF) {
++		if (!docMissing) {
+ 			::AfxMessageBox(IDS_FILE_IS_READONLY);
+ 			return FALSE;
+ 		}
+@@ -814,8 +820,7 @@ BOOL CWorldBuilderDoc::DoSave(LPCTSTR lpszPathName, BOOL bReplace)
+ 	}
+ #endif
+ 			} else {
+-				Int status = ::_mkdir(newName);
+-				if (status != 0) {
++				if (!WbFs::makeDirs(WbFs::fromEngine(static_cast<const char*>(newName)))) {
+ 					CString error = "Error: could not create directory '" + newName + "'.";
+ 					::AfxMessageBox(error);
+ 					return FALSE;
+@@ -1281,10 +1286,10 @@ BOOL CWorldBuilderDoc::OnNewDocument()
+ 	TheGameText->reset();
+ 
+ 	TNewHeightInfo hi;
+-	hi.initialHeight = AfxGetApp()->GetProfileInt("GameOptions", "Default Map Height", 16);
+-	hi.xExtent = AfxGetApp()->GetProfileInt("GameOptions", "Default Map X-size", 100);
+-	hi.yExtent = AfxGetApp()->GetProfileInt("GameOptions", "Default Map Y-size", 100);
+-	hi.borderWidth = AfxGetApp()->GetProfileInt("GameOptions", "Default Map Border", 30);
++	hi.initialHeight = WbSettings::getInt("GameOptions", "Default Map Height", 16);
++	hi.xExtent = WbSettings::getInt("GameOptions", "Default Map X-size", 100);
++	hi.yExtent = WbSettings::getInt("GameOptions", "Default Map Y-size", 100);
++	hi.borderWidth = WbSettings::getInt("GameOptions", "Default Map Border", 30);
+ 	hi.forResize = false;
+ 	if (!firstTime) {
+ 		CString label;
+@@ -1292,10 +1297,10 @@ BOOL CWorldBuilderDoc::OnNewDocument()
+ 		CNewHeightMap htDialog(&hi, label);
+ 		if (IDOK == htDialog.DoModal()) {
+ 			htDialog.GetHeightInfo(&hi);
+-			AfxGetApp()->WriteProfileInt("GameOptions", "Default Map Height", hi.initialHeight);
+-			AfxGetApp()->WriteProfileInt("GameOptions", "Default Map X-size", hi.xExtent);
+-			AfxGetApp()->WriteProfileInt("GameOptions", "Default Map Y-size", hi.yExtent);
+-			AfxGetApp()->WriteProfileInt("GameOptions", "Default Map Border", hi.borderWidth);
++			WbSettings::setInt("GameOptions", "Default Map Height", hi.initialHeight);
++			WbSettings::setInt("GameOptions", "Default Map X-size", hi.xExtent);
++			WbSettings::setInt("GameOptions", "Default Map Y-size", hi.yExtent);
++			WbSettings::setInt("GameOptions", "Default Map Border", hi.borderWidth);
+ 		} else {
+ 			return(false);
+ 		}
+@@ -1444,7 +1449,10 @@ BOOL CWorldBuilderDoc::OnOpenDocument(LPCTSTR lpszPathName)
+ 	// Open document dialog may change working directory,
+ 	// let the app know what it was for future opens, and change it back.
+ 	char buf[_MAX_PATH];
+-	::GetCurrentDirectory(_MAX_PATH, buf);
++	{
++		std::error_code cwdEc;
++		strlcpy(buf, std::filesystem::current_path(cwdEc).string().c_str(), ARRAY_SIZE(buf));
++	}
+ 
+ 	// clear out map-specific text
+ 	TheGameText->reset();
+@@ -1459,11 +1467,7 @@ BOOL CWorldBuilderDoc::OnOpenDocument(LPCTSTR lpszPathName)
+ 	TheGameText->initMapStringFile(s);
+ 
+ 	WbApp()->setCurrentDirectory(AsciiString(buf));
+-	::GetModuleFileName(nullptr, buf, sizeof(buf));
+-	if (char *pEnd = strrchr(buf, '\\')) {
+-		*pEnd = 0;
+-	}
+-	::SetCurrentDirectory(buf);
++	::SetCurrentDirectory(WbPaths().workDir().string().c_str());
+ 
+ 	if (!CDocument::OnOpenDocument(lpszPathName))
+ 		return FALSE;
+@@ -2277,11 +2281,7 @@ void CWorldBuilderDoc::OnDumpDocToText()
+ 	Bool open = false;
+ 	try {
+ 		char curbuf[_MAX_PATH];
+-		GetModuleFileName(nullptr, curbuf, sizeof(curbuf));
+-		if (char *pEnd = strrchr(curbuf, '\\'))
+-		{
+-			*(pEnd + 1) = 0;
+-		}
++		strlcpy(curbuf, (WbPaths().exeDir() / "").string().c_str(), ARRAY_SIZE(curbuf));
+ 
+ 		strlcat(curbuf, m_strTitle, ARRAY_SIZE(curbuf));
+ 		strlcat(curbuf, ".txt", ARRAY_SIZE(curbuf));
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/wbview.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/wbview.cpp
+index ae13548..d9953b1 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/wbview.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/wbview.cpp
+@@ -20,6 +20,7 @@
+ //
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
+ #include "resource.h"
+ #include "CUndoable.h"
+ #include "CFixTeamOwnerDialog.h"
+@@ -60,17 +61,17 @@ WbView::WbView() :
+ 	m_pickConstraint(ES_NONE),
+ 	m_doRulerFeedback(RULER_NONE)
+ {
+-	Int showWay = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowWaypoints", 1);
++	Int showWay = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowWaypoints", 1);
+ 	m_showWaypoints = (showWay!=0);
+-	Int showPoly = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowPolygonTriggers", 1);
++	Int showPoly = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowPolygonTriggers", 1);
+ 	m_showPolygonTriggers = (showPoly!=0);
+-	Int showObj = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowObjectIcons", 1);
++	Int showObj = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowObjectIcons", 1);
+ 	m_showObjects = (showObj!=0);
+-	Int showNames = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowNames", 1);
++	Int showNames = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowNames", 1);
+ 	m_showNames = (showNames!=0);
+-	Int snapToGrid = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "SnapToGrid", 0);
++	Int snapToGrid = WbSettings::getInt(MAIN_FRAME_SECTION, "SnapToGrid", 0);
+ 	m_snapToGrid = (snapToGrid!=0);
+-	Int showTerrain = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowTerrain", 1);
++	Int showTerrain = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowTerrain", 1);
+ 	m_showTerrain = (showTerrain!=0);
+ }
+ 
+@@ -628,7 +629,7 @@ void WbView::OnViewShowObjects()
+ 	if (pView != nullptr && pView != this) {
+ 		pView->Invalidate(!m_showObjects);
+ 	}
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowObjectIcons", m_showObjects?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowObjectIcons", m_showObjects?1:0);
+ }
+ 
+ /** Sets the check in the menu to match the show objects flag. */
+@@ -646,7 +647,7 @@ void WbView::OnUpdateEditPaste(CCmdUI* pCmdUI)
+ void WbView::OnViewSnaptogrid()
+ {
+ 	m_snapToGrid = !m_snapToGrid;
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "SnapToGrid", m_snapToGrid?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "SnapToGrid", m_snapToGrid?1:0);
+ }
+ 
+ void WbView::OnUpdateViewSnaptogrid(CCmdUI* pCmdUI)
+@@ -831,7 +832,7 @@ void WbView::OnEditGloballightoptions()
+ void WbView::OnViewShowwaypoints()
+ {
+ 	m_showWaypoints = !m_showWaypoints;
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowWaypoints", m_showWaypoints?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowWaypoints", m_showWaypoints?1:0);
+ 	PointerTool::clearSelection();
+ }
+ 
+@@ -843,7 +844,7 @@ void WbView::OnUpdateViewShowwaypoints(CCmdUI* pCmdUI)
+ void WbView::OnViewShowpolygontriggers()
+ {
+ 	m_showPolygonTriggers = !m_showPolygonTriggers;
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowPolygonTriggers", m_showPolygonTriggers?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowPolygonTriggers", m_showPolygonTriggers?1:0);
+ }
+ 
+ void WbView::OnUpdateViewShowpolygontriggers(CCmdUI* pCmdUI)
+@@ -997,7 +998,7 @@ void WbView::OnShowNames()
+ 		pView->Invalidate(false);
+ 	}
+ 
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowNames", m_showNames?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowNames", m_showNames?1:0);
+ }
+ 
+ void WbView::OnUpdateShowNames(CCmdUI* pCmdUI)
+@@ -1142,7 +1143,7 @@ void WbView::OnShowTerrain()
+ 		pView->Invalidate(false);
+ 	}
+ 
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowTerrain", m_showTerrain ? 1 : 0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowTerrain", m_showTerrain ? 1 : 0);
+ }
+ 
+ void WbView::OnUpdateShowTerrain(CCmdUI* pCmdUI)
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/wbview3d.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/wbview3d.cpp
+index 3f71671..992d608 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/src/wbview3d.cpp
++++ b/GeneralsMD/Code/Tools/WorldBuilder/src/wbview3d.cpp
+@@ -20,6 +20,7 @@
+ //
+ 
+ #include "StdAfx.h"
++#include "wb_settings.h"
+ #include "resource.h"
+ #include "wwmath.h"
+ #include "ww3d.h"
+@@ -417,8 +418,8 @@ WbView3d::WbView3d() :
+   m_showSoundCircles(false)
+ {
+ 	TheTacticalView = &bogusTacticalView;
+-	m_actualWinSize.x = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "Width", THREE_D_VIEW_WIDTH);
+-	m_actualWinSize.y = ::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "Height", THREE_D_VIEW_HEIGHT);
++	m_actualWinSize.x = WbSettings::getInt(MAIN_FRAME_SECTION, "Width", THREE_D_VIEW_WIDTH);
++	m_actualWinSize.y = WbSettings::getInt(MAIN_FRAME_SECTION, "Height", THREE_D_VIEW_HEIGHT);
+ 	m_cameraOffset.x = m_cameraOffset.y = m_cameraOffset.z = 1;
+ 
+ 	for (Int i=0; i<MAX_GLOBAL_LIGHTS; i++)
+@@ -427,21 +428,21 @@ WbView3d::WbView3d() :
+ 		m_lightFeedbackMesh[i]=nullptr;
+ 	}
+ 
+-	m_showWireframe = (::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowWireframe", 0) != 0);
+-	m_showEntireMap = (::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowEntireMap", 1) != 0);
+-	m_projection = (::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowTopDownView", 0) != 0);
+-	m_showShadows = (::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowShadows", 1) != 0);
++	m_showWireframe = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowWireframe", 0) != 0);
++	m_showEntireMap = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowEntireMap", 1) != 0);
++	m_projection = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowTopDownView", 0) != 0);
++	m_showShadows = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowShadows", 1) != 0);
+ 	TheWritableGlobalData->m_useShadowDecals = m_showShadows;
+ 	TheWritableGlobalData->m_useShadowVolumes = m_showShadows;
+-	TheWritableGlobalData->m_showSoftWaterEdge = (::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowSoftWater", 1) != 0);
+-	TheWritableGlobalData->m_use3WayTerrainBlends = (::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowExtraBlends", 1) > 1 ? 2 : 1);
+-	setShowModels(::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowModels", 1) != 0);
+-	setShowBoundingBoxes(::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowBoundingBoxes", 0) != 0);
+-	setShowSightRanges(::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowSightRanges", 0) != 0);
+-	setShowWeaponRanges(::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowWeaponRanges", 0) != 0);
+-	setShowGarrisoned(::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowGarrisoned", 0) != 0);
+-	setHighlightTestArt(::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "HighlightTestArt", 0) != 0);
+-	setShowLetterbox(::AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowLetterbox", 0) != 0);
++	TheWritableGlobalData->m_showSoftWaterEdge = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowSoftWater", 1) != 0);
++	TheWritableGlobalData->m_use3WayTerrainBlends = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowExtraBlends", 1) > 1 ? 2 : 1);
++	setShowModels(WbSettings::getInt(MAIN_FRAME_SECTION, "ShowModels", 1) != 0);
++	setShowBoundingBoxes(WbSettings::getInt(MAIN_FRAME_SECTION, "ShowBoundingBoxes", 0) != 0);
++	setShowSightRanges(WbSettings::getInt(MAIN_FRAME_SECTION, "ShowSightRanges", 0) != 0);
++	setShowWeaponRanges(WbSettings::getInt(MAIN_FRAME_SECTION, "ShowWeaponRanges", 0) != 0);
++	setShowGarrisoned(WbSettings::getInt(MAIN_FRAME_SECTION, "ShowGarrisoned", 0) != 0);
++	setHighlightTestArt(WbSettings::getInt(MAIN_FRAME_SECTION, "HighlightTestArt", 0) != 0);
++	setShowLetterbox(WbSettings::getInt(MAIN_FRAME_SECTION, "ShowLetterbox", 0) != 0);
+ }
+ 
+ // ----------------------------------------------------------------------------
+@@ -2367,14 +2368,14 @@ int WbView3d::OnCreate(LPCREATESTRUCT lpCreateStruct)
+ 	m_timer = SetTimer(0, UPDATE_TIME, nullptr);
+ 
+ 	initWW3D();
+-	TheWritableGlobalData->m_useCloudMap = AfxGetApp()->GetProfileInt("GameOptions", "cloudMap", 0);
+-	AfxGetApp()->WriteProfileInt("GameOptions", "cloudMap", TheGlobalData->m_useCloudMap);	// Just in case it wasn't already there
+- 	m_partialMapSize = AfxGetApp()->GetProfileInt("GameOptions", "partialMapSize", 97);
++	TheWritableGlobalData->m_useCloudMap = WbSettings::getInt("GameOptions", "cloudMap", 0);
++	WbSettings::setInt("GameOptions", "cloudMap", TheGlobalData->m_useCloudMap);	// Just in case it wasn't already there
++ 	m_partialMapSize = WbSettings::getInt("GameOptions", "partialMapSize", 97);
+ 
+-	m_showLayersList = AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowLayersList", 0);
+-	m_showMapBoundaries = AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowMapBoundaries", 0);
+-	m_showAmbientSounds = AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowAmbientSounds", 0);
+-  m_showSoundCircles = AfxGetApp()->GetProfileInt(MAIN_FRAME_SECTION, "ShowSoundCircles", 0);
++	m_showLayersList = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowLayersList", 0);
++	m_showMapBoundaries = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowMapBoundaries", 0);
++	m_showAmbientSounds = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowAmbientSounds", 0);
++  m_showSoundCircles = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowSoundCircles", 0);
+ 
+ 	DrawObject::setDoBoundaryFeedback(m_showMapBoundaries);
+ 	DrawObject::setDoAmbientSoundFeedback(m_showAmbientSounds);
+@@ -2879,7 +2880,7 @@ void WbView3d::scrollInView(Real xScroll, Real yScroll, Bool end)
+ void WbView3d::OnViewShowwireframe()
+ {
+ 	m_showWireframe = !m_showWireframe;
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowWireframe", m_showWireframe?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowWireframe", m_showWireframe?1:0);
+ }
+ 
+ void WbView3d::OnUpdateViewShowwireframe(CCmdUI* pCmdUI)
+@@ -2901,7 +2902,7 @@ void WbView3d::OnViewShowentire3dmap()
+ 	IRegion2D range = {0,0,0,0};
+ 	this->updateHeightMapInView(WbDoc()->GetHeightMap(), false, range);
+ 	Invalidate(false);
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowEntireMap", m_showEntireMap?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowEntireMap", m_showEntireMap?1:0);
+ }
+ 
+ void WbView3d::OnUpdateViewShowentire3dmap(CCmdUI* pCmdUI)
+@@ -2914,7 +2915,7 @@ void WbView3d::OnViewShowtopdownview()
+ 	m_projection = !m_projection;
+ 	m_heightMapRenderObj->setFlattenHeights(m_projection);
+ 	invalObjectInView(nullptr);
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowTopDownView", m_projection?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowTopDownView", m_projection?1:0);
+ }
+ 
+ void WbView3d::OnUpdateViewShowtopdownview(CCmdUI* pCmdUI)
+@@ -2925,7 +2926,7 @@ void WbView3d::OnUpdateViewShowtopdownview(CCmdUI* pCmdUI)
+ void WbView3d::OnViewShowclouds()
+ {
+ 	TheWritableGlobalData->m_useCloudMap = !TheGlobalData->m_useCloudMap;
+-	AfxGetApp()->WriteProfileInt("GameOptions", "cloudMap", TheGlobalData->m_useCloudMap);
++	WbSettings::setInt("GameOptions", "cloudMap", TheGlobalData->m_useCloudMap);
+ }
+ 
+ void WbView3d::OnUpdateViewShowclouds(CCmdUI* pCmdUI)
+@@ -2973,7 +2974,7 @@ void WbView3d::OnViewShowshadows()
+ 	}
+ 	TheWritableGlobalData->m_useShadowDecals = m_showShadows;
+ 	TheWritableGlobalData->m_useShadowVolumes = m_showShadows;
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowShadows", m_showShadows?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowShadows", m_showShadows?1:0);
+ }
+ 
+ void WbView3d::OnUpdateViewShowshadows(CCmdUI* pCmdUI)
+@@ -2990,7 +2991,7 @@ void WbView3d::OnViewShowSoftWater()
+ 			WbDoc()->GetHeightMap());
+ 	}
+ 
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowSoftWater", TheGlobalData->m_showSoftWaterEdge ? 1 : 0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowSoftWater", TheGlobalData->m_showSoftWaterEdge ? 1 : 0);
+ }
+ 
+ void WbView3d::OnUpdateViewShowSoftWater(CCmdUI* pCmdUI)
+@@ -3005,7 +3006,7 @@ void WbView3d::OnViewExtraBlends()
+ 	else
+ 		TheWritableGlobalData->m_use3WayTerrainBlends = 1;
+ 
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowExtraBlends", TheGlobalData->m_use3WayTerrainBlends > 1 ? 1 : 0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowExtraBlends", TheGlobalData->m_use3WayTerrainBlends > 1 ? 1 : 0);
+ }
+ 
+ void WbView3d::OnUpdateViewShowExtraBlends(CCmdUI* pCmdUI)
+@@ -3035,7 +3036,7 @@ void WbView3d::OnEditShadows()
+ void WbView3d::OnViewShowModels()
+ {
+ 	setShowModels(!getShowModels());
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowModels", getShowModels()?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowModels", getShowModels()?1:0);
+ 	resetRenderObjects();
+ 	invalObjectInView(nullptr);
+ }
+@@ -3048,7 +3049,7 @@ void WbView3d::OnUpdateViewShowModels(CCmdUI* pCmdUI)
+ void WbView3d::OnViewBoundingBoxes()
+ {
+ 	setShowBoundingBoxes(!getShowBoundingBoxes());
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowBoundingBoxes", getShowBoundingBoxes()?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowBoundingBoxes", getShowBoundingBoxes()?1:0);
+ 	resetRenderObjects();
+ 	invalObjectInView(nullptr);
+ }
+@@ -3063,7 +3064,7 @@ void WbView3d::OnUpdateViewBoundingBoxes(CCmdUI* pCmdUI)
+ void WbView3d::OnViewSightRanges()
+ {
+ 	setShowSightRanges(!getShowSightRanges());
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowSightRanges", getShowSightRanges()?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowSightRanges", getShowSightRanges()?1:0);
+ 	resetRenderObjects();
+ 	invalObjectInView(nullptr);
+ }
+@@ -3077,7 +3078,7 @@ void WbView3d::OnUpdateViewSightRanges(CCmdUI* pCmdUI)
+ void WbView3d::OnViewWeaponRanges()
+ {
+ 	setShowWeaponRanges(!getShowWeaponRanges());
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowWeaponRanges", getShowWeaponRanges()?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowWeaponRanges", getShowWeaponRanges()?1:0);
+ 	resetRenderObjects();
+ 	invalObjectInView(nullptr);
+ }
+@@ -3091,7 +3092,7 @@ void WbView3d::OnUpdateViewWeaponRanges(CCmdUI* pCmdUI)
+ void WbView3d::OnHighlightTestArt()
+ {
+ 	setHighlightTestArt(!getHighlightTestArt());
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "HighlightTestArt", getHighlightTestArt()?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "HighlightTestArt", getHighlightTestArt()?1:0);
+ 	resetRenderObjects();
+ 	invalObjectInView(nullptr);
+ }
+@@ -3106,7 +3107,7 @@ void WbView3d::OnUpdateHighlightTestArt(CCmdUI* pCmdUI)
+ void WbView3d::OnShowLetterbox()
+ {
+ 	setShowLetterbox(!getShowLetterbox());
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowLetterBox", getShowLetterbox()?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowLetterBox", getShowLetterbox()?1:0);
+ }
+ // MLL C&C3
+ void WbView3d::OnUpdateShowLetterbox(CCmdUI* pCmdUI)
+@@ -3118,7 +3119,7 @@ void WbView3d::OnUpdateShowLetterbox(CCmdUI* pCmdUI)
+ void WbView3d::OnViewGarrisoned()
+ {
+ 	setShowGarrisoned(!getShowGarrisoned());
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowGarrisoned", getShowGarrisoned()?1:0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowGarrisoned", getShowGarrisoned()?1:0);
+ 	resetRenderObjects();
+ 	invalObjectInView(nullptr);
+ }
+@@ -3169,7 +3170,7 @@ void WbView3d::OnImpassableAreaOptions()
+ void WbView3d::OnViewPartialmapsize96x96()
+ {
+ 	m_partialMapSize = 97;
+-	AfxGetApp()->WriteProfileInt("GameOptions", "partialMapSize", m_partialMapSize);
++	WbSettings::setInt("GameOptions", "partialMapSize", m_partialMapSize);
+ 	m_showEntireMap = false;
+ 	IRegion2D range = {0,0,0,0};
+ 	WbDoc()->GetHeightMap()->setDrawOrg(0, 0);
+@@ -3185,7 +3186,7 @@ void WbView3d::OnUpdateViewPartialmapsize96x96(CCmdUI* pCmdUI)
+ void WbView3d::OnViewPartialmapsize192x192()
+ {
+ 	m_partialMapSize = 192;
+-	AfxGetApp()->WriteProfileInt("GameOptions", "partialMapSize", m_partialMapSize);
++	WbSettings::setInt("GameOptions", "partialMapSize", m_partialMapSize);
+ 	m_showEntireMap = false;
+ 	IRegion2D range = {0,0,0,0};
+ 	WbDoc()->GetHeightMap()->setDrawOrg(0, 0);
+@@ -3201,7 +3202,7 @@ void WbView3d::OnUpdateViewPartialmapsize192x192(CCmdUI* pCmdUI)
+ void WbView3d::OnViewPartialmapsize160x160()
+ {
+ 	m_partialMapSize = 161;
+-	AfxGetApp()->WriteProfileInt("GameOptions", "partialMapSize", m_partialMapSize);
++	WbSettings::setInt("GameOptions", "partialMapSize", m_partialMapSize);
+ 	m_showEntireMap = false;
+ 	IRegion2D range = {0,0,0,0};
+ 	WbDoc()->GetHeightMap()->setDrawOrg(0, 0);
+@@ -3217,7 +3218,7 @@ void WbView3d::OnUpdateViewPartialmapsize160x160(CCmdUI* pCmdUI)
+ void WbView3d::OnViewPartialmapsize128x128()
+ {
+ 	m_partialMapSize = 129;
+-	AfxGetApp()->WriteProfileInt("GameOptions", "partialMapSize", m_partialMapSize);
++	WbSettings::setInt("GameOptions", "partialMapSize", m_partialMapSize);
+ 	m_showEntireMap = false;
+ 	IRegion2D range = {0,0,0,0};
+ 	WbDoc()->GetHeightMap()->setDrawOrg(0, 0);
+@@ -3233,7 +3234,7 @@ void WbView3d::OnUpdateViewPartialmapsize128x128(CCmdUI* pCmdUI)
+ void WbView3d::OnViewLayersList()
+ {
+ 	m_showLayersList = !m_showLayersList;
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowLayersList", m_showLayersList ? 1 : 0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowLayersList", m_showLayersList ? 1 : 0);
+ 	TheLayersList->ShowWindow(m_showLayersList ? SW_SHOW : SW_HIDE);
+ 	if (m_showLayersList) {
+ 		TheLayersList->enableUpdates();
+@@ -3250,7 +3251,7 @@ void WbView3d::OnUpdateViewLayersList(CCmdUI* pCmdUI)
+ void WbView3d::OnViewShowMapBoundaries()
+ {
+ 	m_showMapBoundaries = !m_showMapBoundaries;
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowMapBoundaries", m_showMapBoundaries ? 1 : 0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowMapBoundaries", m_showMapBoundaries ? 1 : 0);
+ 	DrawObject::setDoBoundaryFeedback(m_showMapBoundaries);
+ }
+ 
+@@ -3263,7 +3264,7 @@ void WbView3d::OnUpdateViewShowMapBoundaries(CCmdUI* pCmdUI)
+ void WbView3d::OnViewShowAmbientSounds()
+ {
+ 	m_showAmbientSounds = !m_showAmbientSounds;
+-	::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowAmbientSounds", m_showAmbientSounds ? 1 : 0);
++	WbSettings::setInt(MAIN_FRAME_SECTION, "ShowAmbientSounds", m_showAmbientSounds ? 1 : 0);
+ 	DrawObject::setDoAmbientSoundFeedback(m_showAmbientSounds);
+ }
+ 
+@@ -3275,7 +3276,7 @@ void WbView3d::OnUpdateViewShowAmbientSounds(CCmdUI* pCmdUI)
+ void WbView3d::OnViewShowSoundCircles()
+ {
+   m_showSoundCircles = !m_showSoundCircles;
+-  ::AfxGetApp()->WriteProfileInt(MAIN_FRAME_SECTION, "ShowSoundCircles", m_showSoundCircles ? 1 : 0);
++  WbSettings::setInt(MAIN_FRAME_SECTION, "ShowSoundCircles", m_showSoundCircles ? 1 : 0);
+   resetRenderObjects();
+   invalObjectInView(nullptr);
+ }
