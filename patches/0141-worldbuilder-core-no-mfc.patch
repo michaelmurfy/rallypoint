@@ -1,0 +1,126 @@
+diff --git a/CMakePresets.json b/CMakePresets.json
+index 0a77134..c2ce6e6 100644
+--- a/CMakePresets.json
++++ b/CMakePresets.json
+@@ -258,6 +258,15 @@
+                 "RTS_BUILD_OPTION_FFMPEG": "OFF"
+             }
+         },
++        {
++            "name": "linux-x64-editor",
++            "displayName": "Linux x86_64 Release + WorldBuilder core (no MFC)",
++            "inherits": "linux-x64",
++            "cacheVariables": {
++                "RTS_BUILD_WORLDBUILDER": "ON",
++                "RTS_WB_QT_ONLY": "ON"
++            }
++        },
+         {
+             "name": "mingw-w64-i686",
+             "displayName": "MinGW-w64 32-bit (i686) Release",
+diff --git a/GeneralsMD/Code/CMakeLists.txt b/GeneralsMD/Code/CMakeLists.txt
+index 8f5bb7d..3edbaa5 100644
+--- a/GeneralsMD/Code/CMakeLists.txt
++++ b/GeneralsMD/Code/CMakeLists.txt
+@@ -38,6 +38,12 @@ add_subdirectory(GameEngineDevice)
+ add_subdirectory(Main)
+ 
+ option(RTS_BUILD_WORLDBUILDER "Build only the Zero Hour map editor" OFF)
++# Rallypoint: build the editor logic (wb_core) without MFC, for Linux and macOS (docs/worldbuilder-qt/PLAN.md, S5).
++# With the option off the editor is the MFC executable, as before.
++option(RTS_WB_QT_ONLY "Build the WorldBuilder core library without MFC (the Qt editor)" OFF)
++if(RTS_WB_QT_ONLY)
++    set(RTS_BUILD_WORLDBUILDER ON)
++endif()
+ if (RTS_BUILD_ZEROHOUR_TOOLS OR RTS_BUILD_ZEROHOUR_EXTRAS OR RTS_BUILD_WORLDBUILDER)
+     add_subdirectory(Tools)
+ endif()
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/CMakeLists.txt b/GeneralsMD/Code/Tools/WorldBuilder/CMakeLists.txt
+index 4d67f0b..3d48d10 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/CMakeLists.txt
++++ b/GeneralsMD/Code/Tools/WorldBuilder/CMakeLists.txt
+@@ -246,6 +246,13 @@ set(WORLDBUILDER_QT_BRIDGE_SRC
+     "src/WBQtWaypointBridge.cpp"
+ )
+ 
++# Rallypoint: with RTS_WB_QT_ONLY the editor logic builds as the MFC-free static library wb_core (S5 of
++# docs/worldbuilder-qt/PLAN.md) and the MFC executable below is not defined.
++if(RTS_WB_QT_ONLY)
++    include(wb_core.cmake)
++    return()
++endif()
++
+ add_executable(z_worldbuilder WIN32)
+ 
+ target_sources(z_worldbuilder PRIVATE ${WORLDBUILDER_SRC})
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/include/StdAfx.h b/GeneralsMD/Code/Tools/WorldBuilder/include/StdAfx.h
+index 2b9de43..de415d5 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/include/StdAfx.h
++++ b/GeneralsMD/Code/Tools/WorldBuilder/include/StdAfx.h
+@@ -32,12 +32,17 @@
+ // TheSuperHackers @build xezon 24/03/2025 Prevent afxwin.h from loading d3d9types.h, colliding with our own DirectX library.
+ #define _d3d9TYPES_H_
+ 
++#ifdef RTS_WB_QT_ONLY
++// Rallypoint: wb_core and the Qt editor build without MFC; the value types come from mfc_lite.h (patch 0140).
++#include "mfc_lite.h"
++#else
+ #include <afxwin.h>         // MFC core and standard components
+ #include <afxext.h>         // MFC extensions
+ #include <afxdtctl.h>		// MFC support for Internet Explorer 4 Common Controls
+ #ifndef _AFX_NO_AFXCMN_SUPPORT
+ #include <afxcmn.h>			// MFC support for Windows Common Controls
+ #endif // _AFX_NO_AFXCMN_SUPPORT
++#endif // RTS_WB_QT_ONLY
+ 
+ #include <Utility/stdio_adapter.h>
+ 
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake b/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake
+new file mode 100644
+index 0000000..09c0de1
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake
+@@ -0,0 +1,43 @@
++# Rallypoint: wb_core, the engine-facing WorldBuilder logic without MFC (S5 of docs/worldbuilder-qt/PLAN.md).
++# Included from CMakeLists.txt when RTS_WB_QT_ONLY is on. Which file is in which group, and why, is
++# in docs/worldbuilder-qt/S5-INVENTORY.md.
++#
++# No source here may include an afx header: the check is `grep -l afx` over WB_CORE_SRC.
++
++set(WB_CORE_SRC
++    "src/StdAfx.cpp"
++    "src/WBHeightMap.cpp"
++)
++
++# Rallypoint: settings, paths, case-insensitive file access, MFC value-type shim (patch 0140).
++add_subdirectory(platform)
++
++add_library(wb_core STATIC ${WB_CORE_SRC})
++
++target_include_directories(wb_core PUBLIC
++    ${CMAKE_CURRENT_SOURCE_DIR}
++    ${CMAKE_CURRENT_SOURCE_DIR}/platform
++    ${CMAKE_CURRENT_SOURCE_DIR}/include
++    ${CMAKE_CURRENT_SOURCE_DIR}/res
++)
++
++# StdAfx.h includes mfc_lite.h instead of the afx headers when this is defined.
++target_compile_definitions(wb_core PUBLIC RTS_WB_QT_ONLY)
++
++target_precompile_headers(wb_core PRIVATE
++    [["Utility/CppMacros.h"]] # Must be first, to be removed when abandoning VC6
++    [["always.h"]]
++    [["Common/STLTypedefs.h"]]
++    [["StdAfx.h"]]
++    [["WWCommon.h"]]
++)
++
++target_link_libraries(wb_core PUBLIC
++    wb_platform
++    core_debug
++    core_profile_legacy
++    d3d8lib
++    z_gameengine
++    z_gameenginedevice
++    zi_always
++)
