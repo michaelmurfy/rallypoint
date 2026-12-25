@@ -874,7 +874,7 @@ index 85c649b..3326f67 100644
  	virtual void deactivate() override; ///< Become not the current tool.
  };
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/include/WorldBuilder.h b/GeneralsMD/Code/Tools/WorldBuilder/include/WorldBuilder.h
-index 20a9dee..de37f9b 100644
+index 20a9dee..5326f54 100644
 --- a/GeneralsMD/Code/Tools/WorldBuilder/include/WorldBuilder.h
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/include/WorldBuilder.h
 @@ -29,29 +29,7 @@
@@ -928,7 +928,7 @@ index 20a9dee..de37f9b 100644
  {
  public:
  	CWorldBuilderApp();
-@@ -94,91 +66,15 @@ public:
+@@ -94,91 +66,16 @@ public:
  
  protected:
  
@@ -1020,11 +1020,12 @@ index 20a9dee..de37f9b 100644
 +	// Rallypoint: the tool selection functions (selectPointerTool, setActiveTool, getCurTool, updateCurTool, lockCurTool, ...)
 +	// and the paste list are WbApp members now.
 +	virtual Bool isKeyDown(Int virtualKey) override { return (0x8000 & ::GetAsyncKeyState(virtualKey)) != 0; }
++	virtual void userDataPathKnown() override;
  
  #ifdef RTS_HAS_QT
  	// Tier 4a: MRU access for the Qt File menu (m_pRecentFileList is protected in
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/include/WorldBuilderDoc.h b/GeneralsMD/Code/Tools/WorldBuilder/include/WorldBuilderDoc.h
-index ef7385f..fd0b81f 100644
+index ef7385f..21babb2 100644
 --- a/GeneralsMD/Code/Tools/WorldBuilder/include/WorldBuilderDoc.h
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/include/WorldBuilderDoc.h
 @@ -25,6 +25,7 @@
@@ -1121,7 +1122,7 @@ index ef7385f..fd0b81f 100644
  	void Create2DView();
  	void Create3DView();
  
-@@ -124,37 +75,6 @@ public:
+@@ -124,39 +75,7 @@ public:
  	static CWorldBuilderView *GetActive2DView();
  	static WbView3d *GetActive3DView();
  
@@ -1156,10 +1157,13 @@ index ef7385f..fd0b81f 100644
 -
 -	void setNextWaypointID(Int newMax) { if (newMax>m_curWaypointID) m_curWaypointID = newMax;};
 -
- 	void autoSave();
- 	void validate();
+-	void autoSave();
+-	void validate();
++	// Rallypoint: autoSave() and validate() are WbDocument members now.
  // Operations
-@@ -177,7 +97,6 @@ public:
+ public:
+ 
+@@ -177,7 +96,6 @@ public:
  	virtual void AssertValid() const override;
  	virtual void Dump(CDumpContext& dc) const override;
  #endif
@@ -1169,10 +1173,10 @@ index ef7385f..fd0b81f 100644
  	//{{AFX_MSG(CWorldBuilderDoc)
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/include/wb_app.h b/GeneralsMD/Code/Tools/WorldBuilder/include/wb_app.h
 new file mode 100644
-index 0000000..c4f098a
+index 0000000..352ca0d
 --- /dev/null
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/include/wb_app.h
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,185 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm)
 +**	Copyright 2025 Electronic Arts Inc.
@@ -1233,6 +1237,9 @@ index 0000000..c4f098a
 +
 +#define NONE_STRING "<none>"
 +
++#define APP_SECTION "WorldbuilderApp"
++#define OPEN_FILE_DIR "OpenDirectory"
++
 +enum {THREE_D_VIEW_WIDTH=800, THREE_D_VIEW_HEIGHT=600};
 +enum {MAX_OBJECTS_IN_MAP = 3000};
 +
@@ -1241,6 +1248,18 @@ index 0000000..c4f098a
 +public:
 +	WbApp();
 +	virtual ~WbApp();
++
++	/// Memory manager and debug log, the first thing the editor does. Safe to call twice; init() calls it.
++	void initMemory();
++
++	/// The engine start-up that CWorldBuilderApp::InitInstance did, without MFC: file systems, the game folder from
++	/// GEN_ZH_PATH and the mod from GEN_MOD / GEN_MOD_DIR (WbPaths, patch 0116), the settings file in the user data
++	/// folder (WbSettings), INI data, and the subsystems. Returns false when the game data cannot be used
++	/// (no music archive, which means no game files).
++	Bool init();
++
++	/// The engine shut-down of CWorldBuilderApp::ExitInstance; also saves the open directory.
++	void shutdown();
 +
 +	/// The one WbApp (the Qt editor's, or the MFC application as its base class).
 +	static WbApp *instance() { return s_instance; }
@@ -1316,6 +1335,10 @@ index 0000000..c4f098a
 +	/// Check to see if any keyboard overrides are changing the current tool.
 +	void updateCurTool(Bool forceHand);
 +
++	/// Called by init() once the user data folder is known: select the settings file there. The default opens
++	/// <user data>/WorldBuilder.ini through WbSettings (non-Windows); the MFC application sets its profile name.
++	virtual void userDataPathKnown();
++
 +	/// Whether a key is down, as GetAsyncKeyState says it for the virtual key codes VK_SPACE, VK_MENU
 +	/// and VK_CONTROL. The Windows application overrides it; the default is "not down".
 +	virtual Bool isKeyDown(Int virtualKey) { (void)virtualKey; return false; }
@@ -1341,10 +1364,10 @@ index 0000000..c4f098a
 +};
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/include/wb_document.h b/GeneralsMD/Code/Tools/WorldBuilder/include/wb_document.h
 new file mode 100644
-index 0000000..46f727b
+index 0000000..0b2932b
 --- /dev/null
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/include/wb_document.h
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,205 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm)
 +**	Copyright 2025 Electronic Arts Inc.
@@ -1391,6 +1414,14 @@ index 0000000..46f727b
 +
 +#define MIN_CELL_SIZE 1
 +#define MAX_CELL_SIZE 64
++
++/// Receives the bytes of a saved map. The MFC wrapper writes to its CFile, the core to a FILE.
++class WbByteSink
++{
++public:
++	virtual ~WbByteSink() {}
++	virtual Bool write(const void *data, Int numBytes) = 0;
++};
 +
 +class WbDocument
 +{
@@ -1508,6 +1539,26 @@ index 0000000..46f727b
 +
 +	void setNextWaypointID(Int newMax) { if (newMax>m_curWaypointID) m_curWaypointID = newMax;};
 +
++	// ---- new, load, save ----------------------------------------------------------------------
++	/// A new empty map with the default water area (the part of OnNewDocument after the size dialog).
++	void newMap(Int xExtent, Int yExtent, Int initialHeight, Int borderWidth);
++	/// Centers the views on the map and resets cameraView's camera (null: no camera reset).
++	void centerViewsOnMap(WbViewPort *cameraView);
++	/// Resets and loads the map specific text next to the map file (map.str).
++	static void initMapText(const char *mapPath);
++	/// Loads a .map file: map text, height map, objects, waypoints, triggers and sides. False when it cannot be read.
++	Bool loadMap(const char *path);
++	/// The load without the map text; used by the MFC Serialize.
++	Bool readMap(const char *path);
++	/// Writes the compressed map data to sink. previewPath (may be null) is the .map path the preview image is saved beside.
++	Bool writeMap(WbByteSink &sink, const char *previewPath);
++	/// Saves to a file (case-insensitive lookup of the folder, preview image next to it) and clears the modified flag.
++	Bool saveMap(const char *path);
++	/// Rotates WorldBuilderAutoSave1..3.map in the user data folder and writes the map to number 1.
++	void autoSave();
++	/// Fixes up old map content (renamed units and factions, missing teams); the loader calls it.
++	void validate();
++
 +	// ---- undo ---------------------------------------------------------------------------------
 +	void AddAndDoUndoable(Undoable *pUndo);
 +	void undo();
@@ -1524,10 +1575,10 @@ index 0000000..46f727b
 +};
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/include/wb_shell.h b/GeneralsMD/Code/Tools/WorldBuilder/include/wb_shell.h
 new file mode 100644
-index 0000000..5d3174d
+index 0000000..f0850b4
 --- /dev/null
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/include/wb_shell.h
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,65 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm)
 +**	Copyright 2025 Electronic Arts Inc.
@@ -1576,6 +1627,14 @@ index 0000000..5d3174d
 +	{
 +		(void)missingName; (void)map; (void)pickedGlobalIndex;
 +		return -1;
++	}
++
++	/// A map object names a unit template the game does not have. Ask for a replacement: copy its template name to
++	/// nameOut (at most cap bytes, with the terminator) and return true; false when the user keeps the unit as it is.
++	virtual bool replaceMissingUnit(const char *missingName, char *nameOut, int cap)
++	{
++		(void)missingName; (void)nameOut; (void)cap;
++		return false;
 +	}
 +
 +	/// The installed shell, or null.
@@ -2668,7 +2727,7 @@ index 97b4084..c689d84 100644
  		didIt = htMapEditCopy->doCliffAdjustment(ndx.x, ndx.y);
  	} else {
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/GroveTool.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/GroveTool.cpp
-index b60c9d6..4a9daea 100644
+index b60c9d6..04decd8 100644
 --- a/GeneralsMD/Code/Tools/WorldBuilder/src/GroveTool.cpp
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/src/GroveTool.cpp
 @@ -27,8 +27,8 @@
@@ -2682,7 +2741,19 @@ index b60c9d6..4a9daea 100644
  #include "Common/GlobalData.h"
  #include "GameLogic/LogicRandomValue.h"
  #include "W3DDevice/GameClient/HeightMap.h"
-@@ -111,7 +111,7 @@ void GroveTool::plantShrub( Coord3D *pos )
+@@ -64,6 +64,11 @@ Bool localIsUnderwater( Real x, Real y)
+ 		if (pTrig->pointInTrigger(iLoc)) {
+ 			Real wZ = pTrig->getPoint(0)->z;
+ 			// See if the ground height is less than the water level.
++			// Rallypoint: the map preview calls this too, and a document without a 3D view has no terrain
++			// render object; it then reports "not underwater" instead of crashing (S5).
++			if (TheTerrainRenderObject == nullptr) {
++				return false;
++			}
+ 			Real curHeight = TheTerrainRenderObject->getHeightMapHeight(x, y, nullptr);
+ 			return (curHeight<wZ);
+ 		}
+@@ -111,7 +116,7 @@ void GroveTool::plantShrub( Coord3D *pos )
  //	addObj(pos, "Shrub");
  }
  
@@ -2691,7 +2762,7 @@ index b60c9d6..4a9daea 100644
  {
  
  	int numTotalTrees = TheGroveOptions->getNumTrees();
-@@ -248,7 +248,7 @@ GroveTool::~GroveTool()
+@@ -248,7 +253,7 @@ GroveTool::~GroveTool()
  }
  
  /** Execute the tool on mouse down - Place an object. */
@@ -2700,7 +2771,7 @@ index b60c9d6..4a9daea 100644
  {
  	if (m != TRACK_L) return;
  	m_downPt = viewPt;
-@@ -256,7 +256,7 @@ void GroveTool::mouseDown(TTrackingMode m, CPoint viewPt, WbView* pView, CWorldB
+@@ -256,7 +261,7 @@ void GroveTool::mouseDown(TTrackingMode m, CPoint viewPt, WbView* pView, CWorldB
  }
  
  /** Execute the tool on mouse up - Place an object. */
@@ -2709,7 +2780,7 @@ index b60c9d6..4a9daea 100644
  {
  	if (m != TRACK_L) return;
  
-@@ -268,7 +268,7 @@ void GroveTool::mouseUp(TTrackingMode m, CPoint viewPt, WbView* pView, CWorldBui
+@@ -268,7 +273,7 @@ void GroveTool::mouseUp(TTrackingMode m, CPoint viewPt, WbView* pView, CWorldBui
  		box.bottom = m_downPt.y;
  		box.NormalizeRect();
  		pView->doRectFeedback(false, box);
@@ -2718,7 +2789,7 @@ index b60c9d6..4a9daea 100644
  
  		_plantGroveInBox(m_downPt, viewPt, pView);
  		if (m_headMapObj != nullptr) {
-@@ -307,7 +307,7 @@ void GroveTool::mouseUp(TTrackingMode m, CPoint viewPt, WbView* pView, CWorldBui
+@@ -307,7 +312,7 @@ void GroveTool::mouseUp(TTrackingMode m, CPoint viewPt, WbView* pView, CWorldBui
  	}
  }
  
@@ -2727,7 +2798,7 @@ index b60c9d6..4a9daea 100644
  {
  	if (m != TRACK_L) {
  		return;
-@@ -325,7 +325,7 @@ void GroveTool::mouseMoved(TTrackingMode m, CPoint viewPt, WbView* pView, CWorld
+@@ -325,7 +330,7 @@ void GroveTool::mouseMoved(TTrackingMode m, CPoint viewPt, WbView* pView, CWorld
  		box.right = m_downPt.x;
  		box.NormalizeRect();
  		pView->doRectFeedback(true, box);
@@ -3818,7 +3889,7 @@ index c179749..8405bc0 100644
 +
 +#endif
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/WHeightMapEdit.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/WHeightMapEdit.cpp
-index 4dd3db5..e6d7f50 100644
+index 4dd3db5..aec5a78 100644
 --- a/GeneralsMD/Code/Tools/WorldBuilder/src/WHeightMapEdit.cpp
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/src/WHeightMapEdit.cpp
 @@ -26,7 +26,14 @@
@@ -3898,7 +3969,18 @@ index 4dd3db5..e6d7f50 100644
  	}
  	if (anyChanges) {
  		optimizeTiles();
-@@ -1482,7 +1499,9 @@ Bool WorldHeightMapEdit::floodFill(Int xIndex, Int yIndex, Int textureClass, Boo
+@@ -803,7 +820,9 @@ void WorldHeightMapEdit::saveToFile(DataChunkOutput &chunkWriter)
+ 				chunkWriter.writeReal(TheGlobalData->m_terrainLighting[i+TIME_OF_DAY_FIRST][j].lightPos.z);
+ 			}
+ 		}
+- 		chunkWriter.writeInt(TheW3DShadowManager->getShadowColor());
++ 		// Rallypoint: TheW3DShadowManager is created by the 3D view; a document without one (wb_core, S5) writes the
++ 		// default shadow color of W3DShadowManager (0x7fa0a0a0) instead of crashing.
++ 		chunkWriter.writeInt(TheW3DShadowManager ? TheW3DShadowManager->getShadowColor() : 0x7fa0a0a0);
+ 
+ 	chunkWriter.closeDataChunk();
+ 
+@@ -1482,7 +1501,9 @@ Bool WorldHeightMapEdit::floodFill(Int xIndex, Int yIndex, Int textureClass, Boo
  		CString confirm;
  		confirm.Format(IDS_CONFIRM_REPLACE_TEXTURE, m_globalTextureClasses[curTileClass].name.str());
  		Int msg = ::AfxMessageBox(confirm, MB_YESNO);
@@ -4055,10 +4137,10 @@ index 7afc0ed..cc458e1 100644
  	if (m != TRACK_L) return;
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/WbApp.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/WbApp.cpp
 new file mode 100644
-index 0000000..76bc882
+index 0000000..3d1fa35
 --- /dev/null
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/src/WbApp.cpp
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,489 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm)
 +**	Copyright 2025 Electronic Arts Inc.
@@ -4086,13 +4168,144 @@ index 0000000..76bc882
 +#include "StdAfx.h"
 +
 +#include "Common/Debug.h"
++#include "wb_settings.h"
++#include "wb_paths.h"
++#include "wb_fs.h"
 +#include "wb_app.h"
++
++#include "W3DDevice/GameClient/W3DFileSystem.h"
++#include "Common/FramePacer.h"
++#include "Common/GlobalData.h"
++#include "WHeightMapEdit.h"
++
++#include "Common/FileSystem.h"
++#include "Common/ArchiveFileSystem.h"
++#include "Common/LocalFileSystem.h"
++#include "Common/Debug.h"
++#include "Common/StackDump.h"
++#include "Common/GameMemory.h"
++#include "Common/Science.h"
++#include "Common/ThingFactory.h"
++#include "Common/INI.h"
++#include "Common/GameAudio.h"
++#include "Common/SpecialPower.h"
++#include "Common/TerrainTypes.h"
++#include "Common/DamageFX.h"
++#include "Common/Upgrade.h"
++#include "Common/ModuleFactory.h"
++#include "Common/PlayerTemplate.h"
++#include "Common/MultiplayerSettings.h"
++#include "Common/NameKeyGenerator.h"
++
++#include "GameLogic/Armor.h"
++#include "GameLogic/CaveSystem.h"
++#include "GameLogic/CrateSystem.h"
++#include "GameLogic/ObjectCreationList.h"
++#include "GameLogic/Weapon.h"
++#include "GameLogic/RankInfo.h"
++#include "GameLogic/SidesList.h"
++#include "GameLogic/ScriptEngine.h"
++#include "GameLogic/ScriptActions.h"
++#include "GameClient/Anim2D.h"
++#include "GameClient/GameText.h"
++#include "GameClient/ParticleSys.h"
++#include "GameClient/Water.h"
++#include "GameClient/TerrainRoads.h"
++#include "GameClient/FXList.h"
++#include "GameClient/VideoPlayer.h"
++#include "GameLogic/Locomotor.h"
++
++#include "W3DDevice/Common/W3DModuleFactory.h"
++#include "W3DDevice/GameClient/W3DParticleSys.h"
++#include "MilesAudioDevice/MilesAudioManager.h"
++
++#include "Win32Device/Common/Win32LocalFileSystem.h"
++#include "Win32Device/Common/Win32BIGFileSystem.h"
++
++#include <filesystem>
 +
 +#ifdef _WIN32
 +#include <windows.h>
 +#endif
 +
 +WbApp *WbApp::s_instance = nullptr;
++
++// Moved from WorldBuilder.cpp (S5): the globals the engine libraries expect from the application.
++HWND ApplicationHWnd = nullptr;
++const char *gAppPrefix = "wb_"; /// So WB can have a different debug log file name.
++const Char *g_strFile = "data\\Generals.str";
++const Char *g_csfFile = "data\\%s\\Generals.csf";
++
++
++static SubsystemInterfaceList TheSubsystemListRecord;
++
++template<class SUBSYSTEM>
++void initSubsystem(SUBSYSTEM*& sysref, SUBSYSTEM* sys, const char* path1 = nullptr, const char* path2 = nullptr)
++{
++	sysref = sys;
++	TheSubsystemListRecord.initSubsystem(sys, path1, path2, nullptr);
++}
++
++
++
++#ifdef MEMORYPOOL_CHECKPOINTING
++static Int gFirstCP = 0;
++#endif
++
++/////////////////////////////////////////////////////////////////////////////
++// WBGameFileClass - extends the file system a bit so we can get at some
++// wb only data.  jba.
++
++class WBGameFileClass : public GameFileClass
++{
++
++public:
++	WBGameFileClass(char const *filename):GameFileClass(filename){};
++	virtual char const * Set_Name(char const *filename) override;
++};
++
++//-------------------------------------------------------------------------------------------------
++/** Sets the file name, and finds the GDI asset if present. */
++//-------------------------------------------------------------------------------------------------
++char const * WBGameFileClass::Set_Name( char const *filename )
++{
++	char const *pChar = GameFileClass::Set_Name(filename);
++	if (this->Is_Available()) {
++		return pChar; // it was found by the parent class.
++	}
++
++	if (TheFileSystem->doesFileExist(filename)) {
++		strlcpy(m_filePath, filename, ARRAY_SIZE(m_filePath));
++		m_fileExists = true;
++	}
++	return m_filename;
++}
++
++
++
++/////////////////////////////////////////////////////////////////////////////
++// WB_W3DFileSystem - extends the file system a bit so we can get at some
++// wb only data.  jba.
++
++class	WB_W3DFileSystem : public W3DFileSystem {
++	virtual FileClass * Get_File( char const *filename ) override;
++};
++
++//-------------------------------------------------------------------------------------------------
++/** Gets a file with the specified filename. */
++//-------------------------------------------------------------------------------------------------
++FileClass * WB_W3DFileSystem::Get_File( char const *filename )
++{
++	WBGameFileClass *pFile = new WBGameFileClass( filename );
++	if (!pFile->Is_Available()) {
++		pFile->Set_Name(filename);
++	}
++	return pFile;
++}
++
++
++
++
 +
 +WbApp::WbApp() :
 +	m_curTool(nullptr),
@@ -4230,12 +4443,199 @@ index 0000000..76bc882
 +	}
 +}
 +
++void WbApp::initMemory()
++{
++	static Bool done = false;
++	if (done)
++		return;
++	done = true;
++
++	// initialize the memory manager early
++	initMemoryManager();
++
++#ifdef DEBUG_LOGGING
++	// Turn on console output jba [3/20/2003]
++	DebugSetFlags(DebugGetFlags() | DEBUG_FLAG_LOG_TO_CONSOLE);
++#endif
++
++	DEBUG_LOG(("starting Worldbuilder."));
++
++#ifdef RTS_DEBUG
++	DEBUG_LOG(("RTS_DEBUG defined."));
++#endif
++#ifdef MEMORYPOOL_CHECKPOINTING
++	gFirstCP = TheMemoryPoolFactory->debugSetCheckpoint();
++#endif
++
++}
++
++Bool WbApp::init()
++{
++	initMemory();
++
++	// not part of the subsystem list, because it should normally never be reset!
++	TheNameKeyGenerator = new NameKeyGenerator;
++	TheNameKeyGenerator->init();
++
++
++	// Set the current directory: Rallypoint keeps the editor outside the game folder, and GEN_ZH_PATH names
++	// the folder with the game's .big files; without it, the app directory (WbPaths::workDir, patch 0140).
++	// The engine's file system still opens relative names against the current directory.
++	const WbPaths wbPaths;
++	{
++		std::error_code cwdEc;
++		std::filesystem::current_path(wbPaths.workDir(), cwdEc);
++	}
++
++	TheFileSystem = new FileSystem;
++
++	initSubsystem(TheLocalFileSystem, (LocalFileSystem*)new Win32LocalFileSystem);
++	initSubsystem(TheArchiveFileSystem, (ArchiveFileSystem*)new Win32BIGFileSystem);
++
++	INI ini;
++
++	initSubsystem(TheWritableGlobalData, new GlobalData(), "Data\\INI\\Default\\GameData", "Data\\INI\\GameData");
++
++	TheFramePacer = new FramePacer();
++
++#if defined(RTS_DEBUG)
++	ini.loadFileDirectory( "Data\\INI\\GameDataDebug", INI_LOAD_MULTIFILE, nullptr );
++#endif
++
++	// The selected mod, as the game loads it (GameEngine.cpp): GEN_MOD_DIR is a folder of .big/.gib archives, GEN_MOD one archive.
++	// Mod files win over the game's, so the editor shows the mod's objects, terrain, water and scripts.
++	{
++		const WbPaths::Mod mod = wbPaths.mod();
++		if (!mod.archive.empty())
++			TheWritableGlobalData->m_modBIG = mod.archive.c_str();
++		if (!mod.dir.empty())
++			TheWritableGlobalData->m_modDir = mod.dir.c_str();
++	}
++	TheArchiveFileSystem->loadMods();
++
++#ifdef DEBUG_CRASHING
++	TheWritableGlobalData->m_debugIgnoreAsserts = false;
++#endif
++
++	DEBUG_LOG(("TheWritableGlobalData %x", TheWritableGlobalData));
++	// Rallypoint: the settings file lives in the user data folder (the MFC wrapper sets its profile name here).
++	userDataPathKnown();
++
++	// ensure the user maps dir exists
++	{
++		char mapsDir[1024];
++		snprintf(mapsDir, ARRAY_SIZE(mapsDir), "%sMaps\\", TheGlobalData->getPath_UserData().str());
++		WbFs::makeDirs(WbFs::fromEngine(mapsDir));
++	}
++
++	// read the water settings from INI (must do prior to initing GameClient, apparently)
++	ini.loadFileDirectory( "Data\\INI\\Default\\Water", INI_LOAD_OVERWRITE, nullptr );
++	ini.loadFileDirectory( "Data\\INI\\Water", INI_LOAD_OVERWRITE, nullptr );
++
++	initSubsystem(TheGameText, CreateGameTextInterface());
++	initSubsystem(TheScienceStore, new ScienceStore(), "Data\\INI\\Default\\Science", "Data\\INI\\Science");
++	initSubsystem(TheMultiplayerSettings, new MultiplayerSettings(), "Data\\INI\\Default\\Multiplayer", "Data\\INI\\Multiplayer");
++	initSubsystem(TheTerrainTypes, new TerrainTypeCollection(), "Data\\INI\\Default\\Terrain", "Data\\INI\\Terrain");
++	initSubsystem(TheTerrainRoads, new TerrainRoadCollection(), "Data\\INI\\Default\\Roads", "Data\\INI\\Roads");
++
++	WorldHeightMapEdit::init();
++
++	initSubsystem(TheScriptEngine, (ScriptEngine*)(new ScriptEngine()));
++
++	TheScriptEngine->turnBreezeOff(); // stop the tree sway.
++
++	//  [2/11/2003]
++	ini.loadFileDirectory( "Data\\Scripts\\Scripts", INI_LOAD_OVERWRITE, nullptr );
++
++	initSubsystem(TheAudio, (AudioManager*)new MilesAudioManager());
++	if (!TheAudio->isMusicAlreadyLoaded())
++		return false;
++
++	initSubsystem(TheVideoPlayer, (VideoPlayerInterface*)(new VideoPlayer()));
++	initSubsystem(TheModuleFactory, (ModuleFactory*)(new W3DModuleFactory()));
++	initSubsystem(TheSidesList, new SidesList());
++	initSubsystem(TheCaveSystem, new CaveSystem());
++	initSubsystem(TheRankInfoStore, new RankInfoStore(), nullptr, "Data\\INI\\Rank");
++	initSubsystem(ThePlayerTemplateStore, new PlayerTemplateStore(), "Data\\INI\\Default\\PlayerTemplate", "Data\\INI\\PlayerTemplate");
++	initSubsystem(TheSpecialPowerStore, new SpecialPowerStore(), "Data\\INI\\Default\\SpecialPower", "Data\\INI\\SpecialPower" );
++	initSubsystem(TheParticleSystemManager, (ParticleSystemManager*)(new W3DParticleSystemManager()));
++	initSubsystem(TheFXListStore, new FXListStore(), "Data\\INI\\Default\\FXList", "Data\\INI\\FXList");
++	initSubsystem(TheWeaponStore, new WeaponStore(), nullptr, "Data\\INI\\Weapon");
++	initSubsystem(TheObjectCreationListStore, new ObjectCreationListStore(), "Data\\INI\\Default\\ObjectCreationList", "Data\\INI\\ObjectCreationList");
++	initSubsystem(TheLocomotorStore, new LocomotorStore(), nullptr, "Data\\INI\\Locomotor");
++	initSubsystem(TheDamageFXStore, new DamageFXStore(), nullptr, "Data\\INI\\DamageFX");
++	initSubsystem(TheArmorStore, new ArmorStore(), nullptr, "Data\\INI\\Armor");
++	initSubsystem(TheThingFactory, new ThingFactory(), "Data\\INI\\Default\\Object", "Data\\INI\\Object");
++	initSubsystem(TheCrateSystem, new CrateSystem(), "Data\\INI\\Default\\Crate", "Data\\INI\\Crate");
++	initSubsystem(TheUpgradeCenter, new UpgradeCenter, "Data\\INI\\Default\\Upgrade", "Data\\INI\\Upgrade");
++	initSubsystem(TheAnim2DCollection, new Anim2DCollection ); //Init's itself.
++
++	TheSubsystemListRecord.postProcessLoadAll();
++
++	TheW3DFileSystem = new WB_W3DFileSystem;
++
++	// Just to be sure - wb doesn't do well with half res terrain.
++	DEBUG_ASSERTCRASH(!TheGlobalData->m_useHalfHeightMap, ("TheGlobalData->m_useHalfHeightMap : Don't use this setting in WB."));
++	TheWritableGlobalData->m_useHalfHeightMap = false;
++
++#if ENABLE_CONFIGURABLE_SHROUD
++	// WB never uses the shroud. With shroud, terrain is black.
++	TheWritableGlobalData->m_shroudOn = FALSE;
++#endif
++
++	TheWritableGlobalData->m_isWorldBuilder = TRUE;
++
++	return true;
++}
++
++void WbApp::userDataPathKnown()
++{
++#ifndef _WIN32
++	// One INI file for the whole editor, next to the maps, the way the MFC editor keeps it.
++	WbSettings::open(WbFs::fromEngine(std::string(TheGlobalData->getPath_UserData().str()) + "WorldBuilder.ini"));
++#endif
++}
++
++void WbApp::shutdown()
++{
++	WbSettings::setString(APP_SECTION, OPEN_FILE_DIR, m_currentDirectory.str());
++	m_currentDirectory.clear();
++
++	ScriptList::reset();
++
++	TheSubsystemListRecord.shutdownAll();
++
++	WorldHeightMapEdit::shutdown();
++
++	delete TheFramePacer;
++	TheFramePacer = nullptr;
++
++	delete TheFileSystem;
++	TheFileSystem = nullptr;
++
++	delete TheW3DFileSystem;
++	TheW3DFileSystem = nullptr;
++
++	delete TheNameKeyGenerator;
++	TheNameKeyGenerator = nullptr;
++
++#ifdef MEMORYPOOL_CHECKPOINTING
++	Int lastCP = TheMemoryPoolFactory->debugSetCheckpoint();
++#endif
++#ifdef MEMORYPOOL_CHECKPOINTING
++	TheMemoryPoolFactory->debugMemoryReport(REPORT_FACTORYINFO | REPORT_CP_LEAKS | REPORT_CP_STACKTRACE, gFirstCP, lastCP);
++#endif
++	#ifdef MEMORYPOOL_DEBUG
++		TheMemoryPoolFactory->debugMemoryReport(REPORT_POOLINFO | REPORT_POOL_OVERFLOW | REPORT_SIMPLE_LEAKS, 0, 0);
++	#endif
++	shutdownMemoryManager();
++}
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/WbDocument.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/WbDocument.cpp
 new file mode 100644
-index 0000000..004e24b
+index 0000000..4653586
 --- /dev/null
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/src/WbDocument.cpp
-@@ -0,0 +1,878 @@
+@@ -0,0 +1,1588 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm)
 +**	Copyright 2025 Electronic Arts Inc.
@@ -4273,6 +4673,26 @@ index 0000000..004e24b
 +#include "CUndoable.h"
 +#include "WHeightMapEdit.h"
 +#include "wb_document.h"
++#include "wb_settings.h"
++#include "wb_fs.h"
++#include "MapPreview.h"
++#include "Compression.h"
++#include "Common/GlobalData.h"
++#include "Common/MapObject.h"
++#include "Common/MapReaderWriterInfo.h"
++#include "Common/NameKeyGenerator.h"
++#include "Common/PlayerTemplate.h"
++#include "Common/ThingFactory.h"
++#include "GameClient/GameText.h"
++#include "GameLogic/ScriptEngine.h"
++#include "W3DDevice/GameClient/HeightMap.h"
++#include "wb_app.h"
++#include "WorldBuilder.h"
++#include "wb_shell.h"
++#include <filesystem>
++#include <list>
++#include <stdexcept>
++#include "resource.h"
 +
 +#ifdef RTS_HAS_QT
 +#include "qt/panels/WBQtWaterTuningBridge.h"
@@ -5114,11 +5534,801 @@ index 0000000..004e24b
 +#endif
 +}
 +
++//
++// Output streams of the map writer. They wrote to a CFile; they write to a WbByteSink now (the MFC wrapper hands
++// in a sink over its CFile). Moved from WorldBuilderDoc.cpp (MFCFileOutputStream, CompressedCachedMFCFileOutputStream).
++//
++class WbSinkOutputStream : public OutputStream
++{
++protected:
++	WbByteSink *m_sink;
++public:
++	WbSinkOutputStream(WbByteSink *sink):m_sink(sink) {};
++	virtual Int write(const void *pData, Int numBytes) override {
++		Int numBytesWritten = 0;
++		try {
++			if (m_sink->write(pData, numBytes))
++				numBytesWritten = numBytes;
++		} catch(...) {}
++		return(numBytesWritten);
++	};
++};
++
++struct WbCachedChunk
++{
++	UnsignedByte *pData;
++	Int size;
++};
++
++class WbCompressedOutputStream : public OutputStream
++{
++protected:
++	WbByteSink *m_sink;
++	std::list<WbCachedChunk> m_cachedChunks;
++	Int m_totalBytes;
++public:
++	WbCompressedOutputStream(WbByteSink *sink):m_sink(sink), m_totalBytes(0) {};
++	virtual Int write(const void *pData, Int numBytes) override {
++		UnsignedByte *tmp = new UnsignedByte[numBytes];
++		memcpy(tmp, pData, numBytes);
++		WbCachedChunk c;
++		c.pData = tmp;
++		c.size = numBytes;
++		m_cachedChunks.push_back(c);
++		//DEBUG_LOG(("Caching %d bytes in chunk %d", numBytes, m_cachedChunks.size()));
++		m_totalBytes += numBytes;
++		return(numBytes);
++	};
++	virtual void flush() {
++		if (!m_totalBytes)
++			return;
++		UnsignedByte *srcBuffer = NEW UnsignedByte[m_totalBytes];
++		UnsignedByte *insertPos = srcBuffer;
++		while (!m_cachedChunks.empty())
++		{
++			WbCachedChunk c = m_cachedChunks.front();
++			m_cachedChunks.pop_front();
++			try {
++				//DEBUG_LOG(("Flushing %d bytes", c.size));
++				memcpy(insertPos, c.pData, c.size);
++				insertPos += c.size;
++			} catch(...) {}
++			delete[] c.pData;
++		}
++		CompressionType compressionToUse = CompressionManager::getPreferredCompression();
++		Dict *worldDict = MapObject::getWorldDict();
++		if (worldDict)
++		{
++			Bool exists = FALSE;
++			compressionToUse = (CompressionType)worldDict->getInt(TheKey_compression, &exists);
++			if (!exists || compressionToUse > COMPRESSION_MAX || compressionToUse < COMPRESSION_MIN)
++				compressionToUse = CompressionManager::getPreferredCompression();
++		}
++
++		Int compressedLen = CompressionManager::getMaxCompressedSize( m_totalBytes, compressionToUse );
++		UnsignedByte *destBuffer = NEW UnsignedByte[compressedLen];
++		compressedLen = CompressionManager::compressData( compressionToUse, srcBuffer, m_totalBytes, destBuffer, compressedLen );
++		DEBUG_LOG(("Compressed %d bytes to %d bytes - compression of %g%%", m_totalBytes, compressedLen,
++			compressedLen/(Real)m_totalBytes*100.0f));
++		DEBUG_ASSERTCRASH(compressedLen, ("Failed to compress!"));
++		if (compressedLen)
++		{
++			m_sink->write(destBuffer, compressedLen);
++		}
++		else
++		{
++			m_sink->write(srcBuffer, m_totalBytes);
++		}
++		delete[] srcBuffer;
++		srcBuffer = nullptr;
++		delete[] destBuffer;
++		destBuffer = nullptr;
++	}
++};
++
++
++
++class WbFileSink : public WbByteSink
++{
++	FILE *m_file;
++public:
++	WbFileSink(FILE *f):m_file(f) {}
++	virtual Bool write(const void *data, Int numBytes) override {
++		return fwrite(data, 1, (size_t)numBytes, m_file) == (size_t)numBytes;
++	}
++};
++
++//
++// Map file output: the store half of CWorldBuilderDoc::Serialize and the body of autoSave, moved here.
++//
++Bool WbDocument::writeMap(WbByteSink &sink, const char *previewPath)
++{
++	if (!m_heightMap)
++		return false;
++	try {
++		Int i;
++		if (previewPath) {
++			MapPreview mPreview;
++			mPreview.save(previewPath);
++		}
++
++		WbCompressedOutputStream theStream(&sink);
++		DataChunkOutput *chunkWriter = new DataChunkOutput(&theStream);
++
++
++		m_heightMap->saveToFile(*chunkWriter);
++		/***************WAYPOINTS DATA ***************/
++		chunkWriter->openDataChunk("WaypointsList", 	K_WAYPOINTS_VERSION_1);
++		chunkWriter->writeInt(this->m_numWaypointLinks);
++		for (i=0; i<m_numWaypointLinks; i++) {
++			chunkWriter->writeInt(this->m_waypointLinks[i].waypoint1);
++			chunkWriter->writeInt(this->m_waypointLinks[i].waypoint2);
++		}
++		chunkWriter->closeDataChunk();
++
++		delete chunkWriter;
++		chunkWriter = nullptr;
++		theStream.flush();
++	} catch(...) {
++		const char *msg = "WorldHeightMapEdit::WorldHeightMapEdit  height map file write failed: ";
++		AfxMessageBox(msg);
++		return false;
++	}
++	return true;
++}
++
++Bool WbDocument::saveMap(const char *path)
++{
++	if (!m_heightMap || !path)
++		return false;
++	std::FILE *f = WbFs::fopenCase(WbFs::fromEngine(path), "wb");
++	if (!f)
++		return false;
++	WbFileSink sink(f);
++	Bool ok = writeMap(sink, path);
++	std::fclose(f);
++	if (ok) {
++		m_needAutosave = false;
++		setModified(false);
++	}
++	return ok;
++}
++
++void WbDocument::autoSave()
++{
++	// srj sez: put autosave into our user data folder, not the ap dir
++	AsciiString autosave1 = TheGlobalData->getPath_UserData();
++	AsciiString autosave2 = TheGlobalData->getPath_UserData();
++	AsciiString autosave3 = TheGlobalData->getPath_UserData();
++	autosave1.concat("WorldBuilderAutoSave1.map");
++	autosave2.concat("WorldBuilderAutoSave2.map");
++	autosave3.concat("WorldBuilderAutoSave3.map");
++
++	if (m_heightMap) try {
++		// Rallypoint: CFile::GetStatus/Remove/Rename became std::filesystem (errors are ignored, as the try blocks did).
++		namespace fs = std::filesystem;
++		std::error_code ec;
++		const fs::path p1 = WbFs::fromEngine(autosave1.str());
++		const fs::path p2 = WbFs::fromEngine(autosave2.str());
++		const fs::path p3 = WbFs::fromEngine(autosave3.str());
++		if (fs::exists(p3, ec)) fs::remove(p3, ec);
++		if (fs::exists(p2, ec)) fs::rename(p2, p3, ec);
++		if (fs::exists(p1, ec)) fs::rename(p1, p2, ec);
++
++		std::FILE *theFile = WbFs::fopenCase(p1, "wb");
++		if (!theFile) {
++			throw std::runtime_error("autosave");
++		}
++		try {
++			Int i;
++			WbFileSink sink(theFile);
++			WbSinkOutputStream theStream(&sink);
++			DataChunkOutput chunkWriter(&theStream);
++
++			m_heightMap->saveToFile(chunkWriter);
++ 			/***************WAYPOINTS DATA ***************/
++			chunkWriter.openDataChunk("WaypointsList", 	K_WAYPOINTS_VERSION_1);
++			chunkWriter.writeInt(this->m_numWaypointLinks);
++			for (i=0; i<m_numWaypointLinks; i++) {
++				chunkWriter.writeInt(this->m_waypointLinks[i].waypoint1);
++				chunkWriter.writeInt(this->m_waypointLinks[i].waypoint2);
++			}
++			chunkWriter.closeDataChunk();
++
++		} catch(...) {
++		}
++		std::fclose(theFile);
++		m_needAutosave = false;
++	}	catch(...) {
++		::AfxMessageBox(IDS_NO_AUTOSAVE);
++	}
++}
++
++static bool secondGreaterThan(const std::pair<AsciiString, Int>& __t1, const std::pair<AsciiString, Int>& __t2)
++{
++	return __t1.second > __t2.second;
++}
++
++AsciiString ConvertToNonGCName(AsciiString name, Bool checkTemplate=true)
++{
++	const char* replacePrefix = "GC_";
++	const size_t offset = name.startsWith(replacePrefix) ? strlen(replacePrefix) : 0u;
++	char newName[256];
++	strlcpy(newName, name.str() + offset, ARRAY_SIZE(newName));
++	AsciiString swapName;
++	swapName.set(newName);
++	if (checkTemplate)
++	{
++		const ThingTemplate *tt = TheThingFactory->findTemplate(swapName);
++		if (tt) {
++			return swapName;
++		}
++		return AsciiString::TheEmptyString;
++	}
++	return swapName;
++}
++
++AsciiString ConvertName(AsciiString name)
++{
++	const char* replacePrefix = "Fundamentalist";
++	const size_t offset = name.startsWith(replacePrefix) ? strlen(replacePrefix) : 0u;
++	char newName[256];
++	strcpy(newName, "GLA");
++	strlcat(newName, name.str() + offset, ARRAY_SIZE(newName));
++	AsciiString swapName;
++	swapName.set(newName);
++	const ThingTemplate *tt = TheThingFactory->findTemplate(swapName);
++	if (tt) {
++		return swapName;
++	}
++	return AsciiString::TheEmptyString;
++}
++
++AsciiString ConvertFaction(AsciiString name)
++{
++	const char* replacePrefix = "FactionFundamentalist";
++	const size_t offset = name.startsWith(replacePrefix) ? strlen(replacePrefix) : 0u;
++	char newName[256];
++	strcpy(newName, "FactionGLA");
++	strlcat(newName, name.str() + offset, ARRAY_SIZE(newName));
++	AsciiString swapName;
++	swapName.set(newName);
++	const PlayerTemplate* pt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(swapName));
++	if (pt) {
++		return swapName;
++	}
++	return AsciiString::TheEmptyString;
++}
++
++void WbDocument::validate()
++{
++	DEBUG_LOG(("Validating"));
++
++	Dict swapDict;
++	Bool changed = false;
++	AsciiString swapName;
++
++	Bool needToFixTeams = false;
++
++	// verify/fix the build lists
++	for (int side=0; side<TheSidesList->getNumSides(); side++) {
++		SidesInfo *pSide = TheSidesList->getSideInfo(side);
++
++		AsciiString tmplname = pSide->getDict()->getAsciiString(TheKey_playerFaction);
++		AsciiString playername = pSide->getDict()->getAsciiString(TheKey_playerName);
++		if (tmplname.isEmpty()) {
++			continue; // Neutral player has empty template. jba. [8/8/2003]
++		}
++		const PlayerTemplate* pt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(tmplname));
++		if (!pt) {
++			DEBUG_LOG(("Player '%s' Faction '%s' could not be found in sides list!", playername.str(), tmplname.str()));
++			if (tmplname.startsWith("FactionFundamentalist")) {
++				swapName = ConvertFaction(tmplname);
++				if (swapName != AsciiString::TheEmptyString) {
++					DEBUG_LOG(("Changing Faction from %s to %s", tmplname.str(), swapName.str()));
++					pSide->getDict()->setAsciiString(TheKey_playerFaction, swapName);
++				}
++			}
++		}
++
++		BuildListInfo *pBuild = pSide->getBuildList();
++		while (pBuild) {
++			AsciiString name = pBuild->getTemplateName();
++			if (name.startsWith("Fundamentalist")) {
++				swapName = ConvertName(name);
++				if (swapName != AsciiString::TheEmptyString) {
++					DEBUG_LOG(("Changing BuildList from %s to %s", name.str(), swapName.str()));
++					pBuild->setTemplateName(swapName);
++				}
++			}
++			pBuild = pBuild->getNext();
++		}
++	}
++
++
++#define FIX_TEAM(key)																	\
++	type = teamDict->getAsciiString(key, &exists);			\
++	if (exists) {																				\
++		if (type.startsWith("Fundamentalist")) {					\
++			swapName = ConvertName(type);										\
++			if (swapName != AsciiString::TheEmptyString) {	\
++				DEBUG_LOG(("Changing Team Ref from %s to %s", type.str(), swapName.str())); \
++				teamDict->setAsciiString(key, swapName);			\
++			}																								\
++		}																									\
++	}																										\
++
++	// verify/fix the team definitions
++	Int numTeams = TheSidesList->getNumTeams();
++	for (Int team=0; team<numTeams; team++)
++	{
++		TeamsInfo *ti = TheSidesList->getTeamInfo(team);
++		Dict* teamDict = ti->getDict();
++		AsciiString type;
++		Bool exists;
++		FIX_TEAM(TheKey_teamUnitType1)
++		FIX_TEAM(TheKey_teamUnitType2)
++		FIX_TEAM(TheKey_teamUnitType3)
++		FIX_TEAM(TheKey_teamUnitType4)
++		FIX_TEAM(TheKey_teamUnitType5)
++		FIX_TEAM(TheKey_teamUnitType6)
++		FIX_TEAM(TheKey_teamUnitType7)
++	}
++
++	MapObject *pMapObj;
++	for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext())
++	{
++		// there is no validation code for these items as of yet.
++		if (pMapObj->isScorch() || pMapObj->isWaypoint() || pMapObj->isLight() || pMapObj->getFlag(FLAG_ROAD_FLAGS) || pMapObj->getFlag(FLAG_BRIDGE_FLAGS))
++		{
++			continue;
++		}
++
++		// at this point, only objects with models and teams should be left to process
++
++		// start by verifying the ThingTemplate for the object.
++		// swapDict contains a 'history' of missing model swaps done this load, so all objects with a
++		// particular name are replaced with the exact same model.
++		AsciiString name = pMapObj->getName();
++		if (pMapObj->getThingTemplate() == nullptr)
++		{
++			Bool exists = false;
++			swapName = swapDict.getAsciiString(NAMEKEY(name), &exists);
++
++			// quick hack to make loading models with "Fundamentalist" switch to "GLA"
++			if (name.startsWith("Fundamentalist")) {
++				swapName = ConvertName(name);
++				if (swapName != AsciiString::TheEmptyString) {
++					swapDict.setAsciiString(NAMEKEY(name), swapName);
++					exists = true;
++				}
++			}
++
++			// quick hack to remove "GC_" objects from Generals mission disk maps.
++			if (name.startsWith("GC_")) {
++				swapName = ConvertToNonGCName(name);
++				if (swapName != AsciiString::TheEmptyString) {
++					swapDict.setAsciiString(NAMEKEY(name), swapName);
++					exists = true;
++				}
++			}
++
++			if (!exists) {
++#ifdef RTS_WB_QT_ONLY
++				// Rallypoint: the shell asks the user for a replacement (wb_shell.h); no shell leaves the unit as it is.
++				char pickedName[256];
++				if (WbShell::get() && WbShell::get()->replaceMissingUnit(name.str(), pickedName, (int)sizeof(pickedName))) {
++					const ThingTemplate* thing = TheThingFactory->findTemplate(pickedName);
++					if (thing) {
++						swapName = thing->getName();
++						swapDict.setAsciiString(NAMEKEY(name), swapName);
++					}
++				}
++#else
++				ReplaceUnitDialog dlg;
++				dlg.setMissing(name);
++				for (int i = ES_FIRST; i<ES_NUM_SORTING_TYPES; i++)	{
++					dlg.SetAllowableType((EditorSortingType)i);
++				}
++				dlg.SetFactionOnly(false);
++				if (dlg.DoModal() == IDOK) {
++					const ThingTemplate* thing = dlg.getPickedThing();
++					if (thing) {
++						swapName = thing->getName();
++						swapDict.setAsciiString(NAMEKEY(name), swapName);
++					}
++				}
++#endif
++			}
++			swapName = swapDict.getAsciiString(NAMEKEY(name), &exists);
++			if (exists)
++			{
++				const ThingTemplate *tt = TheThingFactory->findTemplate(swapName);
++				if (tt) {
++					changed = true;
++					pMapObj->setName(swapName);
++					pMapObj->setThingTemplate(tt);
++					DEBUG_LOG(("Changing Map Object from %s to %s", name.str(), swapName.str()));
++				}
++			}
++		}
++
++
++		// the following code verifies and fixes the team name, player name, and faction linkages
++		Bool exists;
++		AsciiString teamName = pMapObj->getProperties()->getAsciiString(TheKey_originalOwner, &exists);
++		if (exists) {
++			TeamsInfo *teamInfo = TheSidesList->findTeamInfo(teamName);
++			if (teamInfo) {
++				AsciiString teamOwner = teamInfo->getDict()->getAsciiString(TheKey_teamOwner);
++				SidesInfo* pSide = TheSidesList->findSideInfo(teamOwner);
++				if (pSide) {
++//					Bool hasColor = false;
++					AsciiString tmplname = pSide->getDict()->getAsciiString(TheKey_playerFaction);
++					AsciiString playername = pSide->getDict()->getAsciiString(TheKey_playerName);
++					if (tmplname.isEmpty()) {
++						continue; // Neutral player has empty template. jba. [8/8/2003]
++					}
++					const PlayerTemplate* pt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(tmplname));
++					if (!pt) {
++						DEBUG_LOG(("Player '%s' Faction '%s' could not be found in sides list!", playername.str(), tmplname.str()));
++						if (tmplname.startsWith("FactionFundamentalist")) {
++							swapName = ConvertFaction(tmplname);
++							if (swapName != AsciiString::TheEmptyString) {
++								DEBUG_LOG(("Changing Faction from %s to %s", tmplname.str(), swapName.str()));
++								pSide->getDict()->setAsciiString(TheKey_playerFaction, swapName);
++							}
++						}
++					}
++				} else {
++					needToFixTeams = true;
++					DEBUG_LOG(("Side '%s' could not be found in sides list!", teamOwner.str()));
++				}
++			} else {
++				needToFixTeams = true;
++				DEBUG_LOG(("Team '%s' could not be found in sides list!", teamName.str()));
++			}
++		} else {
++			needToFixTeams = true;
++			DEBUG_LOG(("Object '%s' does not have a team at all!", name.str()));
++		}
++	}
++	if (needToFixTeams) {
++		AfxMessageBox(IDS_NEED_TO_FIX_TEAMS, MB_OK|MB_ICONERROR);
++	}
++}
++
++//
++// The load half of CWorldBuilderDoc::Serialize, moved here. path is the .map file (the engine's file system finds it
++// case insensitively on Linux). Returns false when the file cannot be read; the old map is kept then.
++//
++Bool WbDocument::readMap(const char *path)
++{
++	m_waypointTableNeedsUpdate = true;
++	{
++		WorldHeightMapEdit *pOldHeightMap = m_heightMap;
++		CachedFileInputStream theInputStream;
++		if (!theInputStream.open(AsciiString(path)))
++			return false;
++		try {
++
++			WbApp()->selectPointerTool();
++			PolygonTrigger::deleteTriggers();
++			ChunkInputStream *pStrm = &theInputStream;
++
++			// Read the logical data (map objects, waypoints, etc.)
++			WorldHeightMap *terrainHeightMap = new WorldHeightMap(pStrm, true);
++			REF_PTR_RELEASE(terrainHeightMap);
++			pStrm->absoluteSeek(0);
++			// Read & keep the graphical data.
++			m_heightMap = NEW_REF(WorldHeightMapEdit, (pStrm));
++			pStrm->absoluteSeek(0);
++			try {
++				DataChunkInput file( pStrm );
++				if (file.isValidFileType()) {	// Backwards compatible files aren't valid data chunk files.
++					// Read the waypoints.
++					file.registerParser( "WaypointsList", AsciiString::TheEmptyString, ParseWaypointDataChunk );
++					if (!file.parse(this)) {
++						throw(ERROR_CORRUPT_FILE_FORMAT);
++					}
++				}
++			} catch(...) {
++				// just eat the error - legacy files aren't chunk format.
++			}
++			theInputStream.close();
++
++			validate();
++
++			compressWaypointIds(); // remove any unused waypoint ids.
++			WbViewPort * p3View = Get3DView();
++			if (p3View) {
++				p3View->resetRenderObjects();
++			}
++			m_heightMap->optimizeTiles(); // force to optimize tileset
++			SetHeightMap(m_heightMap, true);
++			Coord3D center;
++			center.x = MAP_XY_FACTOR*m_heightMap->getXExtent()/2;
++			center.y = MAP_XY_FACTOR*m_heightMap->getYExtent()/2;
++			center.x -= m_heightMap->getBorderSize();
++			center.y -= m_heightMap->getBorderSize();
++			/* update objects. */
++			AsciiString startingCamName = TheNameKeyGenerator->keyToName(TheKey_InitialCameraPosition);
++
++			TheLayersList->resetLayers();
++			AsciiString layerName;
++			Bool exists;
++
++			// always assign unique IDs. The things will still live in the correct layers, so this isn't
++			// an especially big deal.
++			MapObject::fastAssignAllUniqueIDs();
++
++			TheLayersList->disableUpdates();
++			MapObject *pMapObj = MapObject::getFirstMapObject();
++			while (pMapObj) {
++
++				// Then, add it to the Layers List
++				layerName = pMapObj->getProperties()->getAsciiString(TheKey_objectLayer, &exists);
++				if (exists) {
++					TheLayersList->addMapObjectToLayersList(pMapObj, layerName);
++				} else {
++					TheLayersList->addMapObjectToLayersList(pMapObj);
++				}
++
++				MapObject *pTemplateObj = 	ObjectOptions::getObjectNamed(pMapObj->getName());
++				if (pTemplateObj) {
++					pMapObj->setColor(pTemplateObj->getColor());
++				}
++				if (pMapObj->isWaypoint()) {
++					if (pMapObj->getWaypointID() >= m_curWaypointID) {
++						m_curWaypointID = pMapObj->getWaypointID();
++					}
++					if (startingCamName == pMapObj->getWaypointName()) {
++						center = *pMapObj->getLocation();
++					}
++				}
++				pMapObj = pMapObj->getNext();
++			}
++
++			PolygonTrigger* polyTrigger = PolygonTrigger::getFirstPolygonTrigger();
++			// Add the triggers to the layers list.
++			while (polyTrigger) {
++				layerName = polyTrigger->getLayerName();
++				TheLayersList->addPolygonTriggerToLayersList(polyTrigger, layerName);
++
++				polyTrigger = polyTrigger->getNext();
++			}
++
++			TheLayersList->enableUpdates();
++
++			TerrainMaterial::updateTextures(m_heightMap);
++
++			REF_PTR_RELEASE(m_undoList);
++			m_curRedo = 0;
++			std::vector<WbViewPort*> views;
++			getViews(views);
++			for (size_t viewNdx = 0; viewNdx < views.size(); ++viewNdx)
++			{
++				views[viewNdx]->setCenterInView(center.x/MAP_XY_FACTOR, center.y/MAP_XY_FACTOR);
++			}
++			REF_PTR_RELEASE(pOldHeightMap);
++			if (p3View) {
++				p3View->setDefaultCamera();
++			}
++
++		} catch(...) {
++			m_heightMap = pOldHeightMap;
++			return false;
++		}
++
++	}
++	return true;
++}
++
++//
++// The part of CWorldBuilderDoc::OnNewDocument that follows the size dialog, moved here: drops the old map, the undo
++// list, the layers, triggers and sides, and makes an empty map with the default water area.
++//
++void WbDocument::newMap(Int xExtent, Int yExtent, Int initialHeight, Int borderWidth)
++{
++	REF_PTR_RELEASE(m_heightMap);
++	REF_PTR_RELEASE(m_undoList);
++	m_curRedo = 0;
++	m_numWaypointLinks = 0;
++	m_waypointTableNeedsUpdate = true;
++	m_curWaypointID = 0;
++	WbApp()->selectPointerTool();
++
++	// Make sure that all the old units are removed from the list.
++	// Bug fix by MLL 1/14/03
++	TheLayersList->enableUpdates();
++	TheLayersList->resetLayers();
++	TheLayersList->disableUpdates();
++
++	// TheSuperHackers @bugfix Caball009 20/06/2025 Must not delete polygon triggers before calling enableUpdates.
++	PolygonTrigger::deleteTriggers();
++
++	TheSidesList->clear();
++	TheSidesList->validateSides();
++
++	WbViewPort * p3View = Get3DView();
++	if (p3View) {
++		p3View->resetRenderObjects();
++	}
++	m_heightMap = NEW_REF(WorldHeightMapEdit,(xExtent,yExtent,initialHeight, borderWidth));
++	// note - mHeight map has ref count of 1.
++
++	// Create a default water area.
++	PolygonTrigger *pTrig = newInstance(PolygonTrigger)(4);
++	ICoord3D loc;
++	pTrig->setWaterArea(true);
++	pTrig->setTriggerName("Default Water");
++	loc.x = -borderWidth*MAP_XY_FACTOR;
++	loc.y = -borderWidth*MAP_XY_FACTOR;
++	loc.z = TheGlobalData->m_waterPositionZ;
++	pTrig->addPoint(loc);
++	loc.x = (xExtent+borderWidth)*MAP_XY_FACTOR;
++	pTrig->addPoint(loc);
++	loc.y = (yExtent+borderWidth)*MAP_XY_FACTOR;
++	pTrig->addPoint(loc);
++	loc.x = -borderWidth*MAP_XY_FACTOR;
++	pTrig->addPoint(loc);
++	PolygonTrigger::addPolygonTrigger(pTrig);
++	TheLayersList->addPolygonTriggerToLayersList(pTrig, pTrig->getLayerName());
++	SetHeightMap(m_heightMap, true);
++	TerrainMaterial::updateTextures(m_heightMap);
++}
++
++//
++// Puts the view centers on the middle of the map (the loop at the end of CWorldBuilderDoc::OnNewDocument). cameraView
++// is the 3D view whose camera is reset; OnNewDocument passes the view that existed before the 3D view was created.
++//
++void WbDocument::centerViewsOnMap(WbViewPort *cameraView)
++{
++	if (!m_heightMap)
++		return;
++	std::vector<WbViewPort*> views;
++	getViews(views);
++	for (size_t viewNdx = 0; viewNdx < views.size(); ++viewNdx)
++	{
++		views[viewNdx]->setCenterInView(m_heightMap->getXExtent()/2-m_heightMap->getBorderSize(), m_heightMap->getYExtent()/2-m_heightMap->getBorderSize());
++	}
++	if (cameraView) {
++		cameraView->setDefaultCamera();
++	}
++}
++
++//
++// Map specific text: the map.str that sits next to the map file (the first lines of CWorldBuilderDoc::OnOpenDocument).
++//
++void WbDocument::initMapText(const char *mapPath)
++{
++	// clear out map-specific text
++	TheGameText->reset();
++	AsciiString s = mapPath;
++	const char* lastSep = s.reverseFind('\\');
++	const char* lastSlash = s.reverseFind('/');
++	if (lastSlash != nullptr && (lastSep == nullptr || lastSlash > lastSep))
++		lastSep = lastSlash;
++	if (lastSep != nullptr)
++	{
++		s.truncateTo(lastSep - s.str() + 1);
++	}
++	s.concat("map.str");
++	DEBUG_LOG(("Looking for map-specific text in [%s]", s.str()));
++	TheGameText->initMapStringFile(s);
++}
++
++Bool WbDocument::loadMap(const char *path)
++{
++	initMapText(path);
++	return readMap(path);
++}
++
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilder.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilder.cpp
-index ffe344c..2762696 100644
+index ffe344c..0d0ea2c 100644
 --- a/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilder.cpp
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilder.cpp
-@@ -217,53 +217,9 @@ static Int gFirstCP = 0;
+@@ -88,21 +88,9 @@
+ #include "Win32Device/Common/Win32BIGFileSystem.h"
+ 
+ 
+-static SubsystemInterfaceList TheSubsystemListRecord;
+-
+-template<class SUBSYSTEM>
+-void initSubsystem(SUBSYSTEM*& sysref, SUBSYSTEM* sys, const char* path1 = nullptr, const char* path2 = nullptr)
+-{
+-	sysref = sys;
+-	TheSubsystemListRecord.initSubsystem(sys, path1, path2, nullptr);
+-}
+-
+-
+-#define APP_SECTION "WorldbuilderApp"
+-#define OPEN_FILE_DIR "OpenDirectory"
++// Rallypoint: APP_SECTION and OPEN_FILE_DIR are in wb_app.h (S5).
+ 
+ Win32Mouse *TheWin32Mouse = nullptr;
+-const char *gAppPrefix = "wb_"; /// So WB can have a different debug log file name.
+ #ifdef RTS_HAS_QT
+ #include "qt/WBQtBridge.h"		// Phase 1 MFC -> Qt coexistence (experimental; opaque facade, no Qt headers leak here)
+ #include "qt/WBQtChromeBridge.h"
+@@ -111,62 +99,6 @@ const char *gAppPrefix = "wb_"; /// So WB can have a different debug log file na
+ #include "qt/panels/WBQtEntityFinderBridge.h"
+ #include "qt/WBQtToast.h"
+ #endif
+-const Char *g_strFile = "data\\Generals.str";
+-const Char *g_csfFile = "data\\%s\\Generals.csf";
+-
+-/////////////////////////////////////////////////////////////////////////////
+-// WBGameFileClass - extends the file system a bit so we can get at some
+-// wb only data.  jba.
+-
+-class WBGameFileClass : public GameFileClass
+-{
+-
+-public:
+-	WBGameFileClass(char const *filename):GameFileClass(filename){};
+-	virtual char const * Set_Name(char const *filename) override;
+-};
+-
+-//-------------------------------------------------------------------------------------------------
+-/** Sets the file name, and finds the GDI asset if present. */
+-//-------------------------------------------------------------------------------------------------
+-char const * WBGameFileClass::Set_Name( char const *filename )
+-{
+-	char const *pChar = GameFileClass::Set_Name(filename);
+-	if (this->Is_Available()) {
+-		return pChar; // it was found by the parent class.
+-	}
+-
+-	if (TheFileSystem->doesFileExist(filename)) {
+-		strlcpy(m_filePath, filename, ARRAY_SIZE(m_filePath));
+-		m_fileExists = true;
+-	}
+-	return m_filename;
+-}
+-
+-
+-
+-/////////////////////////////////////////////////////////////////////////////
+-// WB_W3DFileSystem - extends the file system a bit so we can get at some
+-// wb only data.  jba.
+-
+-class	WB_W3DFileSystem : public W3DFileSystem {
+-	virtual FileClass * Get_File( char const *filename ) override;
+-};
+-
+-//-------------------------------------------------------------------------------------------------
+-/** Gets a file with the specified filename. */
+-//-------------------------------------------------------------------------------------------------
+-FileClass * WB_W3DFileSystem::Get_File( char const *filename )
+-{
+-	WBGameFileClass *pFile = new WBGameFileClass( filename );
+-	if (!pFile->Is_Available()) {
+-		pFile->Set_Name(filename);
+-	}
+-	return pFile;
+-}
+-
+-
+-
+ #ifdef RTS_HAS_QT
+ 	// Stage 3: bring up Qt (QApplication + theme) BEFORE ProcessShellCommand opens any
+ 	// command-line / double-clicked map. That map's validation runs the missing-unit and
+@@ -181,7 +113,7 @@ FileClass * WB_W3DFileSystem::Get_File( char const *filename )
+ // The one and only CWorldBuilderApp object
+ 
+ static CWorldBuilderApp theApp;
+-HWND ApplicationHWnd = nullptr;
++// ApplicationHWnd is defined in WbApp.cpp (S5).
+ 
+ /**
+ 	* The ApplicationHInstance is needed for the WOL code,
+@@ -212,73 +144,39 @@ BEGIN_MESSAGE_MAP(CWorldBuilderApp, CWinApp)
+ END_MESSAGE_MAP()
+ 
+ /////////////////////////////////////////////////////////////////////////////
+-static Int gFirstCP = 0;
+ 
  // CWorldBuilderApp construction
  
  CWorldBuilderApp::CWorldBuilderApp() :
@@ -5174,23 +6384,201 @@ index ffe344c..2762696 100644
  }
  
  /////////////////////////////////////////////////////////////////////////////
-@@ -271,14 +227,7 @@ CWorldBuilderApp::CWorldBuilderApp() :
+ // CWorldBuilderApp destructor
  
- CWorldBuilderApp::~CWorldBuilderApp()
+-CWorldBuilderApp::~CWorldBuilderApp()
++// Rallypoint: WbApp::init calls this once the user data folder is known. MFC keeps its INI file there (<user data>/WorldBuilder.ini).
++void CWorldBuilderApp::userDataPathKnown()
  {
 -	m_curTool = nullptr;
 -	m_selTool = nullptr;
--
++	char buf[_MAX_PATH];
++#if 1
++	// srj sez: put INI into our user data folder, not the ap dir
++	free((void*)m_pszProfileName);
++	strlcpy(buf, TheGlobalData->getPath_UserData().str(), ARRAY_SIZE(buf));
++	strlcat(buf, "WorldBuilder.ini", ARRAY_SIZE(buf));
++#else
++	strlcat(buf, "//", ARRAY_SIZE(buf));
++	strlcat(buf, m_pszProfileName, ARRAY_SIZE(buf));
++	free((void*)m_pszProfileName);
++#endif
++	m_pszProfileName = (const char *)malloc(strlen(buf)+2);
++	strcpy((char*)m_pszProfileName, buf);
++}
+ 
 -	for (Int i=0; i<NUM_VIEW_TOOLS; i++) {
 -		if (m_tools[i]) {
 -			m_tools[i] = nullptr;
 -		}
 -	}
++CWorldBuilderApp::~CWorldBuilderApp()
++{
 +	// The tool pointers are cleared by ~WbApp.
  	_exit(0);
  }
  
-@@ -640,69 +589,6 @@ BOOL CWorldBuilderApp::OnCmdMsg(UINT nID, int nCode, void* pExtra,
+@@ -301,22 +199,8 @@ BOOL CWorldBuilderApp::InitInstance()
+ 	// initialization
+ 	SetUnhandledExceptionFilter(UnHandledExceptionFilter);
+ 
+-	// initialize the memory manager early
+-	initMemoryManager();
+-
+-#ifdef DEBUG_LOGGING
+-	// Turn on console output jba [3/20/2003]
+-	DebugSetFlags(DebugGetFlags() | DEBUG_FLAG_LOG_TO_CONSOLE);
+-#endif
+-
+-	DEBUG_LOG(("starting Worldbuilder."));
+-
+-#ifdef RTS_DEBUG
+-	DEBUG_LOG(("RTS_DEBUG defined."));
+-#endif
+-#ifdef MEMORYPOOL_CHECKPOINTING
+-	gFirstCP = TheMemoryPoolFactory->debugSetCheckpoint();
+-#endif
++	// initialize the memory manager early (WbApp::initMemory, WbApp.cpp)
++	initMemory();
+ 
+ 	SplashScreen loadWindow;
+ 	loadWindow.Create(IDD_LOADING, loadWindow.GetDesktopWindow());
+@@ -328,132 +212,20 @@ BOOL CWorldBuilderApp::InitInstance()
+ 	loadWindow.setTextOutputLocation(rect);
+ 	loadWindow.outputText(IDS_SPLASH_LOADING);
+ 
+-	// not part of the subsystem list, because it should normally never be reset!
+-	TheNameKeyGenerator = new NameKeyGenerator;
+-	TheNameKeyGenerator->init();
+-
+ #ifdef _AFXDLL
+ 	Enable3dControls();			// Call this when using MFC in a shared DLL
+ #else
+ 	Enable3dControlsStatic();	// Call this when linking to MFC statically
+ #endif
+ 
+-	// Set the current directory: Rallypoint keeps the editor outside the game folder, and GEN_ZH_PATH names
+-	// the folder with the game's .big files; without it, the app directory (WbPaths::workDir, patch 0140).
+-	// The engine's file system still opens relative names against the current directory.
+-	char buf[_MAX_PATH];
+-	const WbPaths wbPaths;
+-	::SetCurrentDirectory(wbPaths.workDir().string().c_str());
+-
+-	TheFileSystem = new FileSystem;
+-
+-	initSubsystem(TheLocalFileSystem, (LocalFileSystem*)new Win32LocalFileSystem);
+-	initSubsystem(TheArchiveFileSystem, (ArchiveFileSystem*)new Win32BIGFileSystem);
+-
+ 	// Just for kicks, get the HINSTANCE that WOL would need
+ 	// if we were going to use it, which we aren't.
+ 	ApplicationHInstance = AfxGetInstanceHandle();
+ 
+-	INI ini;
+-
+-	initSubsystem(TheWritableGlobalData, new GlobalData(), "Data\\INI\\Default\\GameData", "Data\\INI\\GameData");
+-
+-	TheFramePacer = new FramePacer();
+-
+-#if defined(RTS_DEBUG)
+-	ini.loadFileDirectory( "Data\\INI\\GameDataDebug", INI_LOAD_MULTIFILE, nullptr );
+-#endif
+-
+-	// The selected mod, as the game loads it (GameEngine.cpp): GEN_MOD_DIR is a folder of .big/.gib archives, GEN_MOD one archive.
+-	// Mod files win over the game's, so the editor shows the mod's objects, terrain, water and scripts.
+-	{
+-		const WbPaths::Mod mod = wbPaths.mod();
+-		if (!mod.archive.empty())
+-			TheWritableGlobalData->m_modBIG = mod.archive.c_str();
+-		if (!mod.dir.empty())
+-			TheWritableGlobalData->m_modDir = mod.dir.c_str();
+-	}
+-	TheArchiveFileSystem->loadMods();
+-
+-#ifdef DEBUG_CRASHING
+-	TheWritableGlobalData->m_debugIgnoreAsserts = false;
+-#endif
+-
+-	DEBUG_LOG(("TheWritableGlobalData %x", TheWritableGlobalData));
+-#if 1
+-	// srj sez: put INI into our user data folder, not the ap dir
+-	free((void*)m_pszProfileName);
+-	strlcpy(buf, TheGlobalData->getPath_UserData().str(), ARRAY_SIZE(buf));
+-	strlcat(buf, "WorldBuilder.ini", ARRAY_SIZE(buf));
+-#else
+-	strlcat(buf, "//", ARRAY_SIZE(buf));
+-	strlcat(buf, m_pszProfileName, ARRAY_SIZE(buf));
+-	free((void*)m_pszProfileName);
+-#endif
+-	m_pszProfileName = (const char *)malloc(strlen(buf)+2);
+-	strcpy((char*)m_pszProfileName, buf);
+-
+-	// ensure the user maps dir exists
+-	snprintf(buf, ARRAY_SIZE(buf), "%sMaps\\", TheGlobalData->getPath_UserData().str());
+-	WbFs::makeDirs(WbFs::fromEngine(buf));
+-
+-	// read the water settings from INI (must do prior to initing GameClient, apparently)
+-	ini.loadFileDirectory( "Data\\INI\\Default\\Water", INI_LOAD_OVERWRITE, nullptr );
+-	ini.loadFileDirectory( "Data\\INI\\Water", INI_LOAD_OVERWRITE, nullptr );
+-
+-	initSubsystem(TheGameText, CreateGameTextInterface());
+-	initSubsystem(TheScienceStore, new ScienceStore(), "Data\\INI\\Default\\Science", "Data\\INI\\Science");
+-	initSubsystem(TheMultiplayerSettings, new MultiplayerSettings(), "Data\\INI\\Default\\Multiplayer", "Data\\INI\\Multiplayer");
+-	initSubsystem(TheTerrainTypes, new TerrainTypeCollection(), "Data\\INI\\Default\\Terrain", "Data\\INI\\Terrain");
+-	initSubsystem(TheTerrainRoads, new TerrainRoadCollection(), "Data\\INI\\Default\\Roads", "Data\\INI\\Roads");
+-
+-	WorldHeightMapEdit::init();
+-
+-	initSubsystem(TheScriptEngine, (ScriptEngine*)(new ScriptEngine()));
+-
+-	TheScriptEngine->turnBreezeOff(); // stop the tree sway.
+-
+-	//  [2/11/2003]
+-	ini.loadFileDirectory( "Data\\Scripts\\Scripts", INI_LOAD_OVERWRITE, nullptr );
+-
+-	initSubsystem(TheAudio, (AudioManager*)new MilesAudioManager());
+-	if (!TheAudio->isMusicAlreadyLoaded())
++	// The engine start-up: file systems, game data, INI files, subsystems (WbApp::init, WbApp.cpp).
++	if (!init())
+ 		return FALSE;
+ 
+-	initSubsystem(TheVideoPlayer, (VideoPlayerInterface*)(new VideoPlayer()));
+-	initSubsystem(TheModuleFactory, (ModuleFactory*)(new W3DModuleFactory()));
+-	initSubsystem(TheSidesList, new SidesList());
+-	initSubsystem(TheCaveSystem, new CaveSystem());
+-	initSubsystem(TheRankInfoStore, new RankInfoStore(), nullptr, "Data\\INI\\Rank");
+-	initSubsystem(ThePlayerTemplateStore, new PlayerTemplateStore(), "Data\\INI\\Default\\PlayerTemplate", "Data\\INI\\PlayerTemplate");
+-	initSubsystem(TheSpecialPowerStore, new SpecialPowerStore(), "Data\\INI\\Default\\SpecialPower", "Data\\INI\\SpecialPower" );
+-	initSubsystem(TheParticleSystemManager, (ParticleSystemManager*)(new W3DParticleSystemManager()));
+-	initSubsystem(TheFXListStore, new FXListStore(), "Data\\INI\\Default\\FXList", "Data\\INI\\FXList");
+-	initSubsystem(TheWeaponStore, new WeaponStore(), nullptr, "Data\\INI\\Weapon");
+-	initSubsystem(TheObjectCreationListStore, new ObjectCreationListStore(), "Data\\INI\\Default\\ObjectCreationList", "Data\\INI\\ObjectCreationList");
+-	initSubsystem(TheLocomotorStore, new LocomotorStore(), nullptr, "Data\\INI\\Locomotor");
+-	initSubsystem(TheDamageFXStore, new DamageFXStore(), nullptr, "Data\\INI\\DamageFX");
+-	initSubsystem(TheArmorStore, new ArmorStore(), nullptr, "Data\\INI\\Armor");
+-	initSubsystem(TheThingFactory, new ThingFactory(), "Data\\INI\\Default\\Object", "Data\\INI\\Object");
+-	initSubsystem(TheCrateSystem, new CrateSystem(), "Data\\INI\\Default\\Crate", "Data\\INI\\Crate");
+-	initSubsystem(TheUpgradeCenter, new UpgradeCenter, "Data\\INI\\Default\\Upgrade", "Data\\INI\\Upgrade");
+-	initSubsystem(TheAnim2DCollection, new Anim2DCollection ); //Init's itself.
+-
+-	TheSubsystemListRecord.postProcessLoadAll();
+-
+-	TheW3DFileSystem = new WB_W3DFileSystem;
+-
+-	// Just to be sure - wb doesn't do well with half res terrain.
+-	DEBUG_ASSERTCRASH(!TheGlobalData->m_useHalfHeightMap, ("TheGlobalData->m_useHalfHeightMap : Don't use this setting in WB."));
+-	TheWritableGlobalData->m_useHalfHeightMap = false;
+-
+-#if ENABLE_CONFIGURABLE_SHROUD
+-	// WB never uses the shroud. With shroud, terrain is black.
+-	TheWritableGlobalData->m_shroudOn = FALSE;
+-#endif
+-
+-	TheWritableGlobalData->m_isWorldBuilder = TRUE;
+-
+ 	// Change the registry key under which our settings are stored.
+ 	// TODO: You should modify this string to be something appropriate
+ 	// such as the name of your company or organization.
+@@ -640,69 +412,6 @@ BOOL CWorldBuilderApp::OnCmdMsg(UINT nID, int nCode, void* pExtra,
  	return CWinApp::OnCmdMsg(nID, nCode, pExtra, pHandlerInfo);
  }
  
@@ -5260,11 +6648,64 @@ index ffe344c..2762696 100644
  /////////////////////////////////////////////////////////////////////////////
  // CAboutDlg dialog used for App About
  
+@@ -761,38 +470,8 @@ void CWorldBuilderApp::OnAppAbout()
+ 
+ int CWorldBuilderApp::ExitInstance()
+ {
+-
+-	WbSettings::setString(APP_SECTION, OPEN_FILE_DIR, m_currentDirectory.str());
+-	m_currentDirectory.clear();
+-
+-	ScriptList::reset();
+-
+-	TheSubsystemListRecord.shutdownAll();
+-
+-	WorldHeightMapEdit::shutdown();
+-
+-	delete TheFramePacer;
+-	TheFramePacer = nullptr;
+-
+-	delete TheFileSystem;
+-	TheFileSystem = nullptr;
+-
+-	delete TheW3DFileSystem;
+-	TheW3DFileSystem = nullptr;
+-
+-	delete TheNameKeyGenerator;
+-	TheNameKeyGenerator = nullptr;
+-
+-#ifdef MEMORYPOOL_CHECKPOINTING
+-	Int lastCP = TheMemoryPoolFactory->debugSetCheckpoint();
+-#endif
+-#ifdef MEMORYPOOL_CHECKPOINTING
+-	TheMemoryPoolFactory->debugMemoryReport(REPORT_FACTORYINFO | REPORT_CP_LEAKS | REPORT_CP_STACKTRACE, gFirstCP, lastCP);
+-#endif
+-	#ifdef MEMORYPOOL_DEBUG
+-		TheMemoryPoolFactory->debugMemoryReport(REPORT_POOLINFO | REPORT_POOL_OVERFLOW | REPORT_SIMPLE_LEAKS, 0, 0);
+-	#endif
+-	shutdownMemoryManager();
++	// The engine shut-down is WbApp::shutdown (WbApp.cpp).
++	shutdown();
+ 
+ 	return CWinApp::ExitInstance();
+ }
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilderDoc.cpp b/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilderDoc.cpp
-index f9b9b37..76610d0 100644
+index f9b9b37..f85e4cd 100644
 --- a/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilderDoc.cpp
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/src/WorldBuilderDoc.cpp
-@@ -139,17 +139,15 @@ END_MESSAGE_MAP()
+@@ -89,11 +89,6 @@ enum DIRECTION
+ 	PREFER_BOTTOM,
+ };
+ 
+-static bool secondGreaterThan(const std::pair<AsciiString, Int>& __t1, const std::pair<AsciiString, Int>& __t2)
+-{
+-	return __t1.second > __t2.second;
+-}
+-
+ static void FindIndexNearest(CWorldBuilderDoc* pDoc, const Coord3D* point, CPoint* outNdx, DIRECTION pref );
+ static Bool IndexInRect(CWorldBuilderDoc* pDoc, const Coord3D* bl, const Coord3D* tl, const Coord3D* br, const Coord3D* tr, CPoint* index);
+ static Bool AddUniqueAndNeighbors(CWorldBuilderDoc* pDoc, const Coord3D* bl, const Coord3D* tl, const Coord3D* br, const Coord3D* tr, CPoint ndx, VecHeightMapIndexes* allIndices);
+@@ -139,17 +134,15 @@ END_MESSAGE_MAP()
  /////////////////////////////////////////////////////////////////////////////
  // CWorldBuilderDoc construction/destruction
  
@@ -5280,17 +6721,17 @@ index f9b9b37..76610d0 100644
 -	m_linkCenters(true)
 +// Rallypoint: the members are initialised by WbDocument (wb_document.h).
 +static WbDocument *activeWbDocument()
- {
++{
 +	return CWorldBuilderDoc::GetActiveDoc();
 +}
 +
 +CWorldBuilderDoc::CWorldBuilderDoc()
-+{
+ {
 +	WbDocument::setActiveDocProvider(&activeWbDocument);
  }
  
  CWorldBuilderDoc::~CWorldBuilderDoc()
-@@ -159,8 +157,24 @@ CWorldBuilderDoc::~CWorldBuilderDoc()
+@@ -159,8 +152,24 @@ CWorldBuilderDoc::~CWorldBuilderDoc()
  		gAlreadyOpen = false;
  	}
  #endif
@@ -5317,16 +6758,512 @@ index f9b9b37..76610d0 100644
  }
  
  #ifdef RTS_HAS_QT
-@@ -352,7 +366,7 @@ void CWorldBuilderDoc::Serialize(CArchive& ar)
- 				if (file.isValidFileType()) {	// Backwards compatible files aren't valid data chunk files.
- 					// Read the waypoints.
- 					file.registerParser( "WaypointsList", AsciiString::TheEmptyString, ParseWaypointDataChunk );
+@@ -171,28 +180,6 @@ CWorldBuilderDoc::~CWorldBuilderDoc()
+ /////////////////////////////////////////////////////////////////////////////
+ // CWorldBuilderDoc serialization
+ 
+-class MFCFileOutputStream : public OutputStream
+-{
+-protected:
+-	CFile *m_file;
+-public:
+-	MFCFileOutputStream(CFile *pFile):m_file(pFile) {};
+-	virtual Int write(const void *pData, Int numBytes) override {
+-		Int numBytesWritten = 0;
+-		try {
+-			m_file->Write(pData, numBytes);
+-			numBytesWritten = numBytes;
+-		} catch(...) {}
+-		return(numBytesWritten);
+-	};
+-};
+-
+-struct CachedChunk
+-{
+-	UnsignedByte *pData;
+-	Int size;
+-};
+-
+ class CachedMFCFileOutputStream : public OutputStream
+ {
+ protected:
+@@ -227,462 +214,36 @@ public:
+ 	}
+ };
+ 
+-class CompressedCachedMFCFileOutputStream : public OutputStream
++// Rallypoint: the file format work is in WbDocument::writeMap and readMap (WbDocument.cpp). Here MFC hands over its CFile.
++class MFCFileSink : public WbByteSink
+ {
+ protected:
+ 	CFile *m_file;
+-	std::list<CachedChunk> m_cachedChunks;
+-	Int m_totalBytes;
+ public:
+-	CompressedCachedMFCFileOutputStream(CFile *pFile):m_file(pFile), m_totalBytes(0) {};
+-	virtual Int write(const void *pData, Int numBytes) override {
+-		UnsignedByte *tmp = new UnsignedByte[numBytes];
+-		memcpy(tmp, pData, numBytes);
+-		CachedChunk c;
+-		c.pData = tmp;
+-		c.size = numBytes;
+-		m_cachedChunks.push_back(c);
+-		//DEBUG_LOG(("Caching %d bytes in chunk %d", numBytes, m_cachedChunks.size()));
+-		m_totalBytes += numBytes;
+-		return(numBytes);
++	MFCFileSink(CFile *pFile):m_file(pFile) {};
++	virtual Bool write(const void *pData, Int numBytes) override {
++		try {
++			m_file->Write(pData, numBytes);
++			return true;
++		} catch(...) {}
++		return false;
+ 	};
+-	virtual void flush() {
+-		if (!m_totalBytes)
+-			return;
+-		UnsignedByte *srcBuffer = NEW UnsignedByte[m_totalBytes];
+-		UnsignedByte *insertPos = srcBuffer;
+-		while (!m_cachedChunks.empty())
+-		{
+-			CachedChunk c = m_cachedChunks.front();
+-			m_cachedChunks.pop_front();
+-			try {
+-				//DEBUG_LOG(("Flushing %d bytes", c.size));
+-				memcpy(insertPos, c.pData, c.size);
+-				insertPos += c.size;
+-			} catch(...) {}
+-			delete[] c.pData;
+-		}
+-		CompressionType compressionToUse = CompressionManager::getPreferredCompression();
+-		Dict *worldDict = MapObject::getWorldDict();
+-		if (worldDict)
+-		{
+-			Bool exists = FALSE;
+-			compressionToUse = (CompressionType)worldDict->getInt(TheKey_compression, &exists);
+-			if (!exists || compressionToUse > COMPRESSION_MAX || compressionToUse < COMPRESSION_MIN)
+-				compressionToUse = CompressionManager::getPreferredCompression();
+-		}
+-
+-		Int compressedLen = CompressionManager::getMaxCompressedSize( m_totalBytes, compressionToUse );
+-		UnsignedByte *destBuffer = NEW UnsignedByte[compressedLen];
+-		compressedLen = CompressionManager::compressData( compressionToUse, srcBuffer, m_totalBytes, destBuffer, compressedLen );
+-		DEBUG_LOG(("Compressed %d bytes to %d bytes - compression of %g%%", m_totalBytes, compressedLen,
+-			compressedLen/(Real)m_totalBytes*100.0f));
+-		DEBUG_ASSERTCRASH(compressedLen, ("Failed to compress!"));
+-		if (compressedLen)
+-		{
+-			m_file->Write(destBuffer, compressedLen);
+-		}
+-		else
+-		{
+-			m_file->Write(srcBuffer, m_totalBytes);
+-		}
+-		delete[] srcBuffer;
+-		srcBuffer = nullptr;
+-		delete[] destBuffer;
+-		destBuffer = nullptr;
+-	}
+ };
+ 
+-
+ void CWorldBuilderDoc::Serialize(CArchive& ar)
+ {
+ 	ar.Flush();
+ 	m_waypointTableNeedsUpdate = true;
+ 	if (ar.IsStoring() && m_heightMap)
+ 	{
+-		try {
+-			Int i;
+-			MapPreview mPreview;
+-			mPreview.save(ar.GetFile()->GetFilePath());
+-
+-			CompressedCachedMFCFileOutputStream theStream(ar.GetFile());
+-			DataChunkOutput *chunkWriter = new DataChunkOutput(&theStream);
+-
+-
+-			m_heightMap->saveToFile(*chunkWriter);
+- 			/***************WAYPOINTS DATA ***************/
+-			chunkWriter->openDataChunk("WaypointsList", 	K_WAYPOINTS_VERSION_1);
+-			chunkWriter->writeInt(this->m_numWaypointLinks);
+-			for (i=0; i<m_numWaypointLinks; i++) {
+-				chunkWriter->writeInt(this->m_waypointLinks[i].waypoint1);
+-				chunkWriter->writeInt(this->m_waypointLinks[i].waypoint2);
+-			}
+-			chunkWriter->closeDataChunk();
+-
+-			delete chunkWriter;
+-			chunkWriter = nullptr;
+-			theStream.flush();
+-		} catch(...) {
+-			const char *msg = "WorldHeightMapEdit::WorldHeightMapEdit  height map file write failed: ";
+-			AfxMessageBox(msg);
+-			return;
+-		}
++		MFCFileSink sink(ar.GetFile());
++		CString pth = ar.GetFile()->GetFilePath();
++		writeMap(sink, (const char *)pth);
+ 	}
+ 	else
+ 	{
+-		WorldHeightMapEdit *pOldHeightMap = m_heightMap;
+ 		CString pth = ar.GetFile()->GetFilePath();
+-		CachedFileInputStream theInputStream;
+-		if (theInputStream.open(AsciiString((const char *)pth)))
+-		try {
+-
+-			WbApp()->selectPointerTool();
+-			PolygonTrigger::deleteTriggers();
+-			ChunkInputStream *pStrm = &theInputStream;
+-
+-			// Read the logical data (map objects, waypoints, etc.)
+-			WorldHeightMap *terrainHeightMap = new WorldHeightMap(pStrm, true);
+-			REF_PTR_RELEASE(terrainHeightMap);
+-			pStrm->absoluteSeek(0);
+-			// Read & keep the graphical data.
+-			m_heightMap = NEW_REF(WorldHeightMapEdit, (pStrm));
+-			pStrm->absoluteSeek(0);
+-			try {
+-				DataChunkInput file( pStrm );
+-				if (file.isValidFileType()) {	// Backwards compatible files aren't valid data chunk files.
+-					// Read the waypoints.
+-					file.registerParser( "WaypointsList", AsciiString::TheEmptyString, ParseWaypointDataChunk );
 -					if (!file.parse(this)) {
-+					if (!file.parse(static_cast<WbDocument*>(this))) {
- 						throw(ERROR_CORRUPT_FILE_FORMAT);
- 					}
- 				}
-@@ -859,39 +873,6 @@ BOOL CWorldBuilderDoc::DoSave(LPCTSTR lpszPathName, BOOL bReplace)
+-						throw(ERROR_CORRUPT_FILE_FORMAT);
+-					}
+-				}
+-			} catch(...) {
+-				// just eat the error - legacy files aren't chunk format.
+-			}
+-			theInputStream.close();
+-
+-			validate();
+-
+-			compressWaypointIds(); // remove any unused waypoint ids.
+-			WbView3d * p3View = Get3DView();
+-			if (p3View) {
+-				p3View->resetRenderObjects();
+-			}
+-			m_heightMap->optimizeTiles(); // force to optimize tileset
+-			SetHeightMap(m_heightMap, true);
+-			Coord3D center;
+-			center.x = MAP_XY_FACTOR*m_heightMap->getXExtent()/2;
+-			center.y = MAP_XY_FACTOR*m_heightMap->getYExtent()/2;
+-			center.x -= m_heightMap->getBorderSize();
+-			center.y -= m_heightMap->getBorderSize();
+-			/* update objects. */
+-			AsciiString startingCamName = TheNameKeyGenerator->keyToName(TheKey_InitialCameraPosition);
+-
+-			TheLayersList->resetLayers();
+-			AsciiString layerName;
+-			Bool exists;
+-
+-			// always assign unique IDs. The things will still live in the correct layers, so this isn't
+-			// an especially big deal.
+-			MapObject::fastAssignAllUniqueIDs();
+-
+-			TheLayersList->disableUpdates();
+-			MapObject *pMapObj = MapObject::getFirstMapObject();
+-			while (pMapObj) {
+-
+-				// Then, add it to the Layers List
+-				layerName = pMapObj->getProperties()->getAsciiString(TheKey_objectLayer, &exists);
+-				if (exists) {
+-					TheLayersList->addMapObjectToLayersList(pMapObj, layerName);
+-				} else {
+-					TheLayersList->addMapObjectToLayersList(pMapObj);
+-				}
+-
+-				MapObject *pTemplateObj = 	ObjectOptions::getObjectNamed(pMapObj->getName());
+-				if (pTemplateObj) {
+-					pMapObj->setColor(pTemplateObj->getColor());
+-				}
+-				if (pMapObj->isWaypoint()) {
+-					if (pMapObj->getWaypointID() >= m_curWaypointID) {
+-						m_curWaypointID = pMapObj->getWaypointID();
+-					}
+-					if (startingCamName == pMapObj->getWaypointName()) {
+-						center = *pMapObj->getLocation();
+-					}
+-				}
+-				pMapObj = pMapObj->getNext();
+-			}
+-
+-			PolygonTrigger* polyTrigger = PolygonTrigger::getFirstPolygonTrigger();
+-			// Add the triggers to the layers list.
+-			while (polyTrigger) {
+-				layerName = polyTrigger->getLayerName();
+-				TheLayersList->addPolygonTriggerToLayersList(polyTrigger, layerName);
+-
+-				polyTrigger = polyTrigger->getNext();
+-			}
+-
+-			TheLayersList->enableUpdates();
+-
+-			TerrainMaterial::updateTextures(m_heightMap);
+-
+-			REF_PTR_RELEASE(m_undoList);
+-			m_curRedo = 0;
+-			POSITION pos = GetFirstViewPosition();
+-			while (pos != nullptr)
+-			{
+-				CView* pView = GetNextView(pos);
+-				WbView* pWView = (WbView *)pView;
+-				ASSERT_VALID(pWView);
+-				pWView->setCenterInView(center.x/MAP_XY_FACTOR, center.y/MAP_XY_FACTOR);
+-			}
+-			REF_PTR_RELEASE(pOldHeightMap);
+-			if (p3View) {
+-				p3View->setDefaultCamera();
+-			}
+-
+-		} catch(...) {
+-			m_heightMap = pOldHeightMap;
+-		}
+-
+-		// note - mHeight map has ref count of 1.
+-	}
+-}
+-
+-AsciiString ConvertToNonGCName(AsciiString name, Bool checkTemplate=true)
+-{
+-	const char* replacePrefix = "GC_";
+-	const size_t offset = name.startsWith(replacePrefix) ? strlen(replacePrefix) : 0u;
+-	char newName[256];
+-	strlcpy(newName, name.str() + offset, ARRAY_SIZE(newName));
+-	AsciiString swapName;
+-	swapName.set(newName);
+-	if (checkTemplate)
+-	{
+-		const ThingTemplate *tt = TheThingFactory->findTemplate(swapName);
+-		if (tt) {
+-			return swapName;
+-		}
+-		return AsciiString::TheEmptyString;
+-	}
+-	return swapName;
+-}
+-
+-AsciiString ConvertName(AsciiString name)
+-{
+-	const char* replacePrefix = "Fundamentalist";
+-	const size_t offset = name.startsWith(replacePrefix) ? strlen(replacePrefix) : 0u;
+-	char newName[256];
+-	strcpy(newName, "GLA");
+-	strlcat(newName, name.str() + offset, ARRAY_SIZE(newName));
+-	AsciiString swapName;
+-	swapName.set(newName);
+-	const ThingTemplate *tt = TheThingFactory->findTemplate(swapName);
+-	if (tt) {
+-		return swapName;
+-	}
+-	return AsciiString::TheEmptyString;
+-}
+-
+-AsciiString ConvertFaction(AsciiString name)
+-{
+-	const char* replacePrefix = "FactionFundamentalist";
+-	const size_t offset = name.startsWith(replacePrefix) ? strlen(replacePrefix) : 0u;
+-	char newName[256];
+-	strcpy(newName, "FactionGLA");
+-	strlcat(newName, name.str() + offset, ARRAY_SIZE(newName));
+-	AsciiString swapName;
+-	swapName.set(newName);
+-	const PlayerTemplate* pt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(swapName));
+-	if (pt) {
+-		return swapName;
+-	}
+-	return AsciiString::TheEmptyString;
+-}
+-
+-void CWorldBuilderDoc::validate()
+-{
+-	DEBUG_LOG(("Validating"));
+-
+-	Dict swapDict;
+-	Bool changed = false;
+-	AsciiString swapName;
+-
+-	Bool needToFixTeams = false;
+-
+-	// verify/fix the build lists
+-	for (int side=0; side<TheSidesList->getNumSides(); side++) {
+-		SidesInfo *pSide = TheSidesList->getSideInfo(side);
+-
+-		AsciiString tmplname = pSide->getDict()->getAsciiString(TheKey_playerFaction);
+-		AsciiString playername = pSide->getDict()->getAsciiString(TheKey_playerName);
+-		if (tmplname.isEmpty()) {
+-			continue; // Neutral player has empty template. jba. [8/8/2003]
+-		}
+-		const PlayerTemplate* pt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(tmplname));
+-		if (!pt) {
+-			DEBUG_LOG(("Player '%s' Faction '%s' could not be found in sides list!", playername.str(), tmplname.str()));
+-			if (tmplname.startsWith("FactionFundamentalist")) {
+-				swapName = ConvertFaction(tmplname);
+-				if (swapName != AsciiString::TheEmptyString) {
+-					DEBUG_LOG(("Changing Faction from %s to %s", tmplname.str(), swapName.str()));
+-					pSide->getDict()->setAsciiString(TheKey_playerFaction, swapName);
+-				}
+-			}
+-		}
+-
+-		BuildListInfo *pBuild = pSide->getBuildList();
+-		while (pBuild) {
+-			AsciiString name = pBuild->getTemplateName();
+-			if (name.startsWith("Fundamentalist")) {
+-				swapName = ConvertName(name);
+-				if (swapName != AsciiString::TheEmptyString) {
+-					DEBUG_LOG(("Changing BuildList from %s to %s", name.str(), swapName.str()));
+-					pBuild->setTemplateName(swapName);
+-				}
+-			}
+-			pBuild = pBuild->getNext();
+-		}
+-	}
+-
+-
+-#define FIX_TEAM(key)																	\
+-	type = teamDict->getAsciiString(key, &exists);			\
+-	if (exists) {																				\
+-		if (type.startsWith("Fundamentalist")) {					\
+-			swapName = ConvertName(type);										\
+-			if (swapName != AsciiString::TheEmptyString) {	\
+-				DEBUG_LOG(("Changing Team Ref from %s to %s", type.str(), swapName.str())); \
+-				teamDict->setAsciiString(key, swapName);			\
+-			}																								\
+-		}																									\
+-	}																										\
+-
+-	// verify/fix the team definitions
+-	Int numTeams = TheSidesList->getNumTeams();
+-	for (Int team=0; team<numTeams; team++)
+-	{
+-		TeamsInfo *ti = TheSidesList->getTeamInfo(team);
+-		Dict* teamDict = ti->getDict();
+-		AsciiString type;
+-		Bool exists;
+-		FIX_TEAM(TheKey_teamUnitType1)
+-		FIX_TEAM(TheKey_teamUnitType2)
+-		FIX_TEAM(TheKey_teamUnitType3)
+-		FIX_TEAM(TheKey_teamUnitType4)
+-		FIX_TEAM(TheKey_teamUnitType5)
+-		FIX_TEAM(TheKey_teamUnitType6)
+-		FIX_TEAM(TheKey_teamUnitType7)
+-	}
+-
+-	MapObject *pMapObj;
+-	for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext())
+-	{
+-		// there is no validation code for these items as of yet.
+-		if (pMapObj->isScorch() || pMapObj->isWaypoint() || pMapObj->isLight() || pMapObj->getFlag(FLAG_ROAD_FLAGS) || pMapObj->getFlag(FLAG_BRIDGE_FLAGS))
+-		{
+-			continue;
+-		}
+-
+-		// at this point, only objects with models and teams should be left to process
+-
+-		// start by verifying the ThingTemplate for the object.
+-		// swapDict contains a 'history' of missing model swaps done this load, so all objects with a
+-		// particular name are replaced with the exact same model.
+-		AsciiString name = pMapObj->getName();
+-		if (pMapObj->getThingTemplate() == nullptr)
+-		{
+-			Bool exists = false;
+-			swapName = swapDict.getAsciiString(NAMEKEY(name), &exists);
+-
+-			// quick hack to make loading models with "Fundamentalist" switch to "GLA"
+-			if (name.startsWith("Fundamentalist")) {
+-				swapName = ConvertName(name);
+-				if (swapName != AsciiString::TheEmptyString) {
+-					swapDict.setAsciiString(NAMEKEY(name), swapName);
+-					exists = true;
+-				}
+-			}
+-
+-			// quick hack to remove "GC_" objects from Generals mission disk maps.
+-			if (name.startsWith("GC_")) {
+-				swapName = ConvertToNonGCName(name);
+-				if (swapName != AsciiString::TheEmptyString) {
+-					swapDict.setAsciiString(NAMEKEY(name), swapName);
+-					exists = true;
+-				}
+-			}
+-
+-			if (!exists) {
+-				ReplaceUnitDialog dlg;
+-				dlg.setMissing(name);
+-				for (int i = ES_FIRST; i<ES_NUM_SORTING_TYPES; i++)	{
+-					dlg.SetAllowableType((EditorSortingType)i);
+-				}
+-				dlg.SetFactionOnly(false);
+-				if (dlg.DoModal() == IDOK) {
+-					const ThingTemplate* thing = dlg.getPickedThing();
+-					if (thing) {
+-						swapName = thing->getName();
+-						swapDict.setAsciiString(NAMEKEY(name), swapName);
+-					}
+-				}
+-			}
+-			swapName = swapDict.getAsciiString(NAMEKEY(name), &exists);
+-			if (exists)
+-			{
+-				const ThingTemplate *tt = TheThingFactory->findTemplate(swapName);
+-				if (tt) {
+-					changed = true;
+-					pMapObj->setName(swapName);
+-					pMapObj->setThingTemplate(tt);
+-					DEBUG_LOG(("Changing Map Object from %s to %s", name.str(), swapName.str()));
+-				}
+-			}
+-		}
+-
+-
+-		// the following code verifies and fixes the team name, player name, and faction linkages
+-		Bool exists;
+-		AsciiString teamName = pMapObj->getProperties()->getAsciiString(TheKey_originalOwner, &exists);
+-		if (exists) {
+-			TeamsInfo *teamInfo = TheSidesList->findTeamInfo(teamName);
+-			if (teamInfo) {
+-				AsciiString teamOwner = teamInfo->getDict()->getAsciiString(TheKey_teamOwner);
+-				SidesInfo* pSide = TheSidesList->findSideInfo(teamOwner);
+-				if (pSide) {
+-//					Bool hasColor = false;
+-					AsciiString tmplname = pSide->getDict()->getAsciiString(TheKey_playerFaction);
+-					AsciiString playername = pSide->getDict()->getAsciiString(TheKey_playerName);
+-					if (tmplname.isEmpty()) {
+-						continue; // Neutral player has empty template. jba. [8/8/2003]
+-					}
+-					const PlayerTemplate* pt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(tmplname));
+-					if (!pt) {
+-						DEBUG_LOG(("Player '%s' Faction '%s' could not be found in sides list!", playername.str(), tmplname.str()));
+-						if (tmplname.startsWith("FactionFundamentalist")) {
+-							swapName = ConvertFaction(tmplname);
+-							if (swapName != AsciiString::TheEmptyString) {
+-								DEBUG_LOG(("Changing Faction from %s to %s", tmplname.str(), swapName.str()));
+-								pSide->getDict()->setAsciiString(TheKey_playerFaction, swapName);
+-							}
+-						}
+-					}
+-				} else {
+-					needToFixTeams = true;
+-					DEBUG_LOG(("Side '%s' could not be found in sides list!", teamOwner.str()));
+-				}
+-			} else {
+-				needToFixTeams = true;
+-				DEBUG_LOG(("Team '%s' could not be found in sides list!", teamName.str()));
+-			}
+-		} else {
+-			needToFixTeams = true;
+-			DEBUG_LOG(("Object '%s' does not have a team at all!", name.str()));
+-		}
+-	}
+-	if (needToFixTeams) {
+-		AfxMessageBox(IDS_NEED_TO_FIX_TEAMS, MB_OK|MB_ICONERROR);
++		readMap((const char *)pth);
+ 	}
+ }
+ 
+@@ -859,92 +420,6 @@ BOOL CWorldBuilderDoc::DoSave(LPCTSTR lpszPathName, BOOL bReplace)
  }
  
  
@@ -5363,10 +7300,63 @@ index f9b9b37..76610d0 100644
 -	return true;
 -}
 -
- void CWorldBuilderDoc::autoSave()
- {
- 	// srj sez: put autosave into our user data folder, not the ap dir
-@@ -963,93 +944,19 @@ void CWorldBuilderDoc::Dump(CDumpContext& dc) const
+-void CWorldBuilderDoc::autoSave()
+-{
+-	// srj sez: put autosave into our user data folder, not the ap dir
+-	AsciiString autosave1 = TheGlobalData->getPath_UserData();
+-	AsciiString autosave2 = TheGlobalData->getPath_UserData();
+-	AsciiString autosave3 = TheGlobalData->getPath_UserData();
+-	autosave1.concat("WorldBuilderAutoSave1.map");
+-	autosave2.concat("WorldBuilderAutoSave2.map");
+-	autosave3.concat("WorldBuilderAutoSave3.map");
+-
+-	if (m_heightMap) try {
+-		CFileStatus status;
+-		try {
+-			if (CFile::GetStatus(autosave3.str(), status)) {
+-				CFile::Remove(autosave3.str());
+-			}
+-		} catch(...) {}
+-		try {
+-			if (CFile::GetStatus(autosave2.str(), status)) {
+-				CFile::Rename(autosave2.str(), autosave3.str());
+-			}
+-		} catch(...){}
+-		try {
+-			if (CFile::GetStatus(autosave1.str(), status)) {
+-				CFile::Rename(autosave1.str(), autosave2.str());
+-			}
+-		} catch(...){}
+-
+-		CFile theFile(autosave1.str(), CFile::modeCreate|CFile::modeWrite|CFile::shareDenyWrite|CFile::typeBinary);
+-		try {
+-			Int i;
+-			MFCFileOutputStream theStream(&theFile);
+-			DataChunkOutput chunkWriter(&theStream);
+-
+-			m_heightMap->saveToFile(chunkWriter);
+- 			/***************WAYPOINTS DATA ***************/
+-			chunkWriter.openDataChunk("WaypointsList", 	K_WAYPOINTS_VERSION_1);
+-			chunkWriter.writeInt(this->m_numWaypointLinks);
+-			for (i=0; i<m_numWaypointLinks; i++) {
+-				chunkWriter.writeInt(this->m_waypointLinks[i].waypoint1);
+-				chunkWriter.writeInt(this->m_waypointLinks[i].waypoint2);
+-			}
+-			chunkWriter.closeDataChunk();
+-
+-		} catch(...) {
+-		}
+-		theFile.Close();
+-		m_needAutosave = false;
+-	}	catch(...) {
+-		::AfxMessageBox(IDS_NO_AUTOSAVE);
+-	}
+-}
+-
+ /////////////////////////////////////////////////////////////////////////////
+ // CWorldBuilderDoc diagnostics
+ 
+@@ -963,93 +438,19 @@ void CWorldBuilderDoc::Dump(CDumpContext& dc) const
  /////////////////////////////////////////////////////////////////////////////
  // CWorldBuilderDoc commands
  
@@ -5463,7 +7453,7 @@ index f9b9b37..76610d0 100644
  }
  
  void CWorldBuilderDoc::OnTogglePitchAndRotation()
-@@ -1063,21 +970,7 @@ void CWorldBuilderDoc::OnTogglePitchAndRotation()
+@@ -1063,21 +464,7 @@ void CWorldBuilderDoc::OnTogglePitchAndRotation()
  
  void CWorldBuilderDoc::OnUpdateEditUndo(CCmdUI* pCmdUI)
  {
@@ -5486,7 +7476,74 @@ index f9b9b37..76610d0 100644
  }
  
  
-@@ -1372,70 +1265,6 @@ BOOL CWorldBuilderDoc::OnNewDocument()
+@@ -1308,134 +695,16 @@ BOOL CWorldBuilderDoc::OnNewDocument()
+ 			WBQtWaterTuning_ApplyGameData(iniPath.str());
+ #endif
+ 	}
+-	REF_PTR_RELEASE(m_heightMap);
+-	REF_PTR_RELEASE(m_undoList);
+-	m_curRedo = 0;
+-	m_numWaypointLinks = 0;
+-	m_waypointTableNeedsUpdate = true;
+-	m_curWaypointID = 0;
+-	WbApp()->selectPointerTool();
+-
+-	// Make sure that all the old units are removed from the list.
+-	// Bug fix by MLL 1/14/03
+-	TheLayersList->enableUpdates();
+-	TheLayersList->resetLayers();
+-	TheLayersList->disableUpdates();
+-
+-	// TheSuperHackers @bugfix Caball009 20/06/2025 Must not delete polygon triggers before calling enableUpdates.
+-	PolygonTrigger::deleteTriggers();
+-
+-	TheSidesList->clear();
+-	TheSidesList->validateSides();
+-
+-	WbView3d * p3View = Get3DView();
+-	if (p3View) {
+-		p3View->resetRenderObjects();
+-	}
++	WbViewPort * p3View = Get3DView();
++	newMap(hi.xExtent, hi.yExtent, hi.initialHeight, hi.borderWidth);
+ 	firstTime = false;
+-	m_heightMap = NEW_REF(WorldHeightMapEdit,(hi.xExtent,hi.yExtent,hi.initialHeight, hi.borderWidth));
+-	// note - mHeight map has ref count of 1.
+-
+-	// Create a default water area.
+-	PolygonTrigger *pTrig = newInstance(PolygonTrigger)(4);
+-	ICoord3D loc;
+-	pTrig->setWaterArea(true);
+-	pTrig->setTriggerName("Default Water");
+-	loc.x = -hi.borderWidth*MAP_XY_FACTOR;
+-	loc.y = -hi.borderWidth*MAP_XY_FACTOR;
+-	loc.z = TheGlobalData->m_waterPositionZ;
+-	pTrig->addPoint(loc);
+-	loc.x = (hi.xExtent+hi.borderWidth)*MAP_XY_FACTOR;
+-	pTrig->addPoint(loc);
+-	loc.y = (hi.yExtent+hi.borderWidth)*MAP_XY_FACTOR;
+-	pTrig->addPoint(loc);
+-	loc.x = -hi.borderWidth*MAP_XY_FACTOR;
+-	pTrig->addPoint(loc);
+-	PolygonTrigger::addPolygonTrigger(pTrig);
+-	TheLayersList->addPolygonTriggerToLayersList(pTrig, pTrig->getLayerName());
+-	SetHeightMap(m_heightMap, true);
+-	TerrainMaterial::updateTextures(m_heightMap);
+ 
+ 	Create3DView();
+ 
+-	POSITION pos = GetFirstViewPosition();
+-	while (pos != nullptr)
+-	{
+-		CView* pView = GetNextView(pos);
+-		WbView* pWView = (WbView *)pView;
+-		ASSERT_VALID(pWView);
+-		pWView->setCenterInView(m_heightMap->getXExtent()/2-m_heightMap->getBorderSize(), m_heightMap->getYExtent()/2-m_heightMap->getBorderSize());
+-	}
+-	if (p3View) {
+-		p3View->setDefaultCamera();
+-	}
++	centerViewsOnMap(p3View);
  	return TRUE;
  }
  
@@ -5557,7 +7614,26 @@ index f9b9b37..76610d0 100644
  
  BOOL CWorldBuilderDoc::OnOpenDocument(LPCTSTR lpszPathName)
  {
-@@ -1477,164 +1306,12 @@ BOOL CWorldBuilderDoc::OnOpenDocument(LPCTSTR lpszPathName)
+@@ -1454,17 +723,7 @@ BOOL CWorldBuilderDoc::OnOpenDocument(LPCTSTR lpszPathName)
+ 		strlcpy(buf, std::filesystem::current_path(cwdEc).string().c_str(), ARRAY_SIZE(buf));
+ 	}
+ 
+-	// clear out map-specific text
+-	TheGameText->reset();
+-	AsciiString s = lpszPathName;
+-	const char* lastSep = s.reverseFind('\\');
+-	if (lastSep != nullptr)
+-	{
+-		s.truncateTo(lastSep - s.str() + 1);
+-	}
+-	s.concat("map.str");
+-	DEBUG_LOG(("Looking for map-specific text in [%s]", s.str()));
+-	TheGameText->initMapStringFile(s);
++	initMapText(lpszPathName);
+ 
+ 	WbApp()->setCurrentDirectory(AsciiString(buf));
+ 	::SetCurrentDirectory(WbPaths().workDir().string().c_str());
+@@ -1477,164 +736,12 @@ BOOL CWorldBuilderDoc::OnOpenDocument(LPCTSTR lpszPathName)
  	return TRUE;
  }
  
@@ -5722,7 +7798,7 @@ index f9b9b37..76610d0 100644
  
  void CWorldBuilderDoc::OnEditLinkCenters()
  {
-@@ -1688,301 +1365,6 @@ void CWorldBuilderDoc::OnUpdateWindow2dwindow(CCmdUI* pCmdUI)
+@@ -1688,301 +795,6 @@ void CWorldBuilderDoc::OnUpdateWindow2dwindow(CCmdUI* pCmdUI)
  */
  }
  
@@ -6024,7 +8100,7 @@ index f9b9b37..76610d0 100644
  
  
  void CWorldBuilderDoc::OnViewReloadtextures()
-@@ -2657,86 +2039,6 @@ writeRawDict( theLogFile, "Scripts",d );
+@@ -2657,86 +1469,6 @@ writeRawDict( theLogFile, "Scripts",d );
  	}
  }
  
@@ -6111,7 +8187,7 @@ index f9b9b37..76610d0 100644
  
  void CWorldBuilderDoc::OnRemoveclifftexmapping()
  {
-@@ -2757,36 +2059,6 @@ void CWorldBuilderDoc::OnRemoveclifftexmapping()
+@@ -2757,36 +1489,6 @@ void CWorldBuilderDoc::OnRemoveclifftexmapping()
  	}
  }
  
@@ -7235,10 +9311,10 @@ index 0000000..bd45517
 +};
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wbcore/src/wb_core_linkcheck.cpp b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/src/wb_core_linkcheck.cpp
 new file mode 100644
-index 0000000..fab86d5
+index 0000000..30df8f8
 --- /dev/null
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/src/wb_core_linkcheck.cpp
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,67 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm)
 +**	Copyright 2025 Electronic Arts Inc.
@@ -7257,18 +9333,53 @@ index 0000000..fab86d5
 +**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 +*/
 +
-+// wb_core_linkcheck.cpp: a program that only exists to link all of wb_core against the engine libraries, so
-+// unresolved symbols show up at build time (a static library never reports them). It does nothing when run.
++// wb_core_linkcheck.cpp: links all of wb_core against the engine libraries, so unresolved symbols show up at build
++// time (a static library never reports them). Run without arguments it does nothing. With WB_CORE_SMOKE=<map path>
++// and GEN_ZH_PATH set to a Zero Hour folder it runs the start-up and a document round trip without any window:
++// WbApp::init(), a new 40x40 map, save, load, shutdown.
 +//
 +// Rallypoint: written for S5 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
 +
 +#include "StdAfx.h"
 +#include "wb_app.h"
 +#include "wb_document.h"
++#include "WHeightMapEdit.h"
++#include <cstdio>
++#include <cstdlib>
 +
 +int main(int argc, char **argv)
 +{
 +	(void)argc; (void)argv;
++	const char *out = std::getenv("WB_CORE_SMOKE");
++	if (!out)
++		return 0;
++
++	WbApp app;
++	if (!app.init()) {
++		std::fprintf(stderr, "WbApp::init failed\n");
++		return 2;
++	}
++	std::fprintf(stderr, "init ok\n");
++	{
++		WbDocument doc;
++		doc.newMap(40, 40, 16, 10);
++		WbDocument::setActiveDoc(&doc);	// MapPreview, DrawObject and the undo records ask for the active document
++		WbApp::instance()->selectPointerTool();
++		std::fprintf(stderr, "new map %dx%d\n", doc.GetHeightMap()->getXExtent(), doc.GetHeightMap()->getYExtent());
++		if (!doc.saveMap(out)) {
++			std::fprintf(stderr, "save failed\n");
++			return 3;
++		}
++		std::fprintf(stderr, "saved %s\n", out);
++		WbDocument doc2;
++		WbDocument::setActiveDoc(&doc2);
++		if (!doc2.loadMap(out)) {
++			std::fprintf(stderr, "load failed\n");
++			return 4;
++		}
++		std::fprintf(stderr, "loaded %dx%d\n", doc2.GetHeightMap()->getXExtent(), doc2.GetHeightMap()->getYExtent());
++	}
++	app.shutdown();
 +	return 0;
 +}
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wbcore/src/wb_core_ui.cpp b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/src/wb_core_ui.cpp
