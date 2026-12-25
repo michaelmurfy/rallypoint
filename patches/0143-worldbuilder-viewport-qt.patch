@@ -1,0 +1,4398 @@
+--- a/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake
++++ b/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake
+@@ -101,6 +101,9 @@
+ 
+ target_precompile_headers(wb_core PRIVATE ${WB_CORE_PCH})
+ 
++# Rallypoint: the Qt viewport widget and its demo (S7, patch 0143); does nothing without Qt 6.
++add_subdirectory(qtviewport)
++
+ target_link_libraries(wb_core PUBLIC ${WB_CORE_LIBS})
+ 
+ # Link check: all of wb_core plus the engine libraries z_generals links, so unresolved symbols are reported. Not part of
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/CMakeLists.txt b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/CMakeLists.txt
+new file mode 100644
+index 0000000..5e035e2
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/CMakeLists.txt
+@@ -0,0 +1,46 @@
++# Rallypoint: the Qt viewport of the WorldBuilder port (S7 of docs/worldbuilder-qt/PLAN.md, patch 0143).
++# Included from wb_core.cmake (RTS_WB_QT_ONLY) after the wb_core target exists. Needs Qt 6 Widgets; without it the
++# directory does nothing.
++#
++#   wb_viewport_core   WbView3dCore (the 3D view without MFC or Qt) and WbViewportBackend (plain C++ face of it)
++#   wb_viewport        WbViewportWidget (QWidget); this is what the Qt shell (S8) links
++#   wb_viewport_demo   QApplication + QMainWindow around the widget (EXCLUDE_FROM_ALL):
++#                      cmake --build <dir> --target wb_viewport_demo
++
++find_package(Qt6 6.4 QUIET COMPONENTS Widgets)
++if(NOT Qt6_FOUND)
++    message(STATUS "wb_viewport: Qt 6 Widgets not found, the Qt viewport is not built")
++    return()
++endif()
++
++add_library(wb_viewport_core STATIC
++    WbView3dCore.cpp
++    WbView3dCore.h
++    WbViewportBackend.cpp
++    WbViewportBackend.h
++)
++target_include_directories(wb_viewport_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
++target_link_libraries(wb_viewport_core PUBLIC wb_core)
++target_precompile_headers(wb_viewport_core PRIVATE ${WB_CORE_PCH})
++
++# The widget translation unit sees Qt and nothing of the engine (WbViewportBackend.h is plain C++).
++set(CMAKE_AUTOMOC ON)
++add_library(wb_viewport STATIC
++    WbViewportWidget.cpp
++    WbViewportWidget.h
++)
++target_include_directories(wb_viewport PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
++target_link_libraries(wb_viewport PUBLIC Qt6::Widgets wb_viewport_core)
++set_target_properties(wb_viewport PROPERTIES POSITION_INDEPENDENT_CODE ON)
++
++if(UNIX AND NOT APPLE AND TARGET z_generals)
++    add_library(wb_viewport_demo_engine STATIC demo/wb_demo_engine.cpp demo/wb_demo_engine.h)
++    target_include_directories(wb_viewport_demo_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/demo)
++    target_link_libraries(wb_viewport_demo_engine PUBLIC wb_core)
++    target_precompile_headers(wb_viewport_demo_engine PRIVATE ${WB_CORE_PCH})
++    set_target_properties(wb_viewport_demo_engine PROPERTIES EXCLUDE_FROM_ALL ON)
++    add_executable(wb_viewport_demo EXCLUDE_FROM_ALL demo/wb_viewport_demo.cpp)
++    get_target_property(_wb_viewport_libs z_generals LINK_LIBRARIES)
++    target_link_libraries(wb_viewport_demo PRIVATE wb_viewport "$<LINK_LIBRARY:WHOLE_ARCHIVE,wb_viewport_demo_engine>"
++        "$<LINK_LIBRARY:WHOLE_ARCHIVE,wb_viewport_core>" "$<LINK_LIBRARY:WHOLE_ARCHIVE,wb_core>" ${_wb_viewport_libs})
++endif()
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbView3dCore.cpp b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbView3dCore.cpp
+new file mode 100644
+index 0000000..254affb
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbView3dCore.cpp
+@@ -0,0 +1,2640 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// WbView3dCore.cpp: the 3D view without MFC (S7 of docs/worldbuilder-qt/PLAN.md, design in docs/worldbuilder-qt/S7-DESIGN.md).
++//
++// Origin: wbview3d.cpp and wbview.cpp (Steven Johnson, Aug 2001; EA's WorldBuilder). Most function bodies are the originals
++// with `CRect`/`GetClientRect` replaced by the stored view size, `Invalidate(false)` by invalidateView(false),
++// `CMainFrame::GetMainFrame()->handleCameraChange()` by cameraChanged() and `WbDoc()` by the document pointer. Not copied:
++// the message handlers, the menu commands and the GDI label drawing (drawLabels).
++//
++// Rallypoint: written for S7 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#include "StdAfx.h"
++#include "wb_settings.h"
++#include "wb_app.h"
++#include "wb_document.h"
++#include "wb_shell.h"
++#include "resource.h"
++#include "wwmath.h"
++#include "ww3d.h"
++#include "scene.h"
++#include "rendobj.h"
++#include "camera.h"
++#include "intersec.h"
++#include "W3DDevice/GameClient/W3DAssetManager.h"
++#include "W3DDevice/GameClient/Module/W3DModelDraw.h"
++#include "W3DDevice/GameClient/Module/W3DTreeDraw.h"
++#include "agg_def.h"
++#include "part_ldr.h"
++#include "hanim.h"
++#include "dx8wrapper.h"
++#include "dx8indexbuffer.h"
++#include "dx8vertexbuffer.h"
++#include "dx8renderer.h"
++#include "dx8fvf.h"
++#include "vertmaterial.h"
++#include "rect.h"
++#include "mesh.h"
++#include "meshmdl.h"
++#include "line3d.h"
++#include "dynamesh.h"
++#include "sphereobj.h"
++#include "ringobj.h"
++#include "surfaceclass.h"
++#include "vector2i.h"
++#include "decalsys.h"
++#include "shattersystem.h"
++#include "light.h"
++#include "texproject.h"
++#include "predlod.h"
++#include "WHeightMapEdit.h"
++#include "W3DDevice/GameClient/WorldHeightMap.h"
++#include "W3DDevice/GameClient/W3DShaderManager.h"
++#include "W3DDevice/GameClient/W3DDynamicLight.h"
++#include "WBHeightMap.h"
++#include "W3DDevice/GameClient/W3DScene.h"
++#include "W3DDevice/Common/W3DConvert.h"
++#include "W3DDevice/GameClient/W3DShadow.h"
++#include "DrawObject.h"
++#include "Common/MapObject.h"
++#include "Common/GlobalData.h"
++#include "WbView3dCore.h"
++#include "Common/Debug.h"
++#include "Common/FramePacer.h"
++#include "Common/ThingFactory.h"
++#include "GameClient/Water.h"
++#include "Common/WellKnownKeys.h"
++#include "Common/ThingTemplate.h"
++#include "Common/Language.h"
++#include "Common/FileSystem.h"
++#include "Common/PlayerTemplate.h"
++#include "GameLogic/SidesList.h"
++#include "GameLogic/TerrainLogic.h"
++#include "GameClient/View.h"
++#include "CUndoable.h"
++#include "LayersList.h"
++#include "WaypointTool.h"
++#include "PolygonTool.h"
++
++// ----------------------------------------------------------------------------
++// Constants:
++// ----------------------------------------------------------------------------
++#ifndef MAIN_FRAME_SECTION
++#define MAIN_FRAME_SECTION "MainFrame"	// the settings section MainFrm.h names
++#endif
++
++#define SAMPLE_DYNAMIC_LIGHT	1
++#ifdef SAMPLE_DYNAMIC_LIGHT
++static W3DDynamicLight * theDynamicLight = nullptr;
++static Real theLightXOffset = 0.1f;
++static Real theLightYOffset = 0.07f;
++static Int theFlashCount = 0;
++#endif
++
++// GlobalLightOptions.h is an MFC dialog header; the three values setLighting takes are all the core needs of it.
++struct GlobalLightOptions { enum {K_TERRAIN=1, K_OBJECTS=2, K_BOTH=3}; };
++
++Bool WbView3dCore::m_snapToGrid = false;
++
++// The W3DShadowManager accesses TheTacticalView, so we have to create
++// a stub class & object in Worldbuilder for it to access.
++class PlaceholderView : public View
++{
++protected:
++	Int m_width, m_height;																			///< Dimensions of the view
++	Int m_originX, m_originY;																		///< Location of top/left view corner
++
++protected:
++	virtual View *prependViewToList( View *list ) override {return nullptr;};		///< Prepend this view to the given list, return the new list
++	virtual View *getNextView() override { return nullptr; }				///< Return next view in the set
++public:
++
++	virtual void init() override {};
++
++	virtual UnsignedInt getID() override { return 1; }
++
++	virtual Drawable *pickDrawable( const ICoord2D *screen, Bool forceAttack, PickType pickType ) override {return nullptr;};			///< pick drawable given the screen pixel coords
++
++	/// all drawables in the 2D screen region will call the 'callback'
++	virtual Int iterateDrawablesInRegion( IRegion2D *screenRegion,
++																				Bool (*callback)( Drawable *draw, void *userData ),
++																				void *userData ) override {return 0;};
++  virtual WorldToScreenReturn worldToScreenTriReturn( const Coord3D *w, ICoord2D *s ) override { return WTS_INVALID; };	///< Transform world coordinate "w" into screen coordinate "s"
++	virtual void screenToTerrain( const ICoord2D *screen, Coord3D *world ) override {};  ///< transform screen coord to a point on the 3D terrain
++	virtual void screenToWorldAtZ( const ICoord2D *s, Coord3D *w, Real z ) override {};  ///< transform screen point to world point at the specified world Z value
++	virtual void getScreenCornerWorldPointsAtZ( Coord3D *topLeft, Coord3D *topRight,
++																							Coord3D *bottomRight, Coord3D *bottomLeft,
++																							Real z ) override {};
++
++	virtual void drawView() override {};															///< Render the world visible in this view.
++	virtual void updateView() override {};															///< Render the world visible in this view.
++	virtual void stepView() override {}; ///< Update view for every fixed time step
++
++	virtual void setZoomLimited( Bool limit ) override {}			///< limit the zoom height
++	virtual Bool isZoomLimited() const override { return TRUE; }							///< get status of zoom limit
++
++	virtual void setWidth( Int width ) override { m_width = width; }
++	virtual Int getWidth() override { return m_width; }
++	virtual void setHeight( Int height ) override { m_height = height; }
++	virtual Int getHeight() override { return m_height; }
++	virtual void setOrigin( Int x, Int y) override { m_originX=x; m_originY=y;}				///< Sets location of top-left view corner on display
++	virtual void getOrigin( Int *x, Int *y) override { *x=m_originX; *y=m_originY;}			///< Return location of top-left view corner on display
++
++	virtual void forceRedraw() override { }
++
++	virtual Bool isDoingScriptedCamera() override { return false; }
++	virtual void stopDoingScriptedCamera() override {}
++
++	virtual void lookAt( const Coord3D *o ) override {};											///< Center the view on the given coordinate
++	virtual void initHeightForMap() override {};												///<  Init the camera height for the map at the current position.
++	virtual void scrollBy( Coord2D *delta ){};														///< Shift the view by the given delta
++	virtual void moveCameraTo(const Coord3D *o, Int frames, Int shutter,
++														Bool orient, Real easeIn, Real easeOut) override {lookAt(o);};
++	virtual void moveCameraAlongWaypointPath(Waypoint *way, Int frames, Int shutter,
++														Bool orient, Real easeIn, Real easeOut) override {};
++	virtual Bool isCameraMovementFinished() override {return true;};
++	virtual void resetCamera(const Coord3D *location, Int frames, Real easeIn, Real easeOut) override {}; ///< Move camera to location, and reset to default angle & zoom.
++	virtual void rotateCamera(Real rotations, Int frames, Real easeIn, Real easeOut) override {}; ///< Rotate camera about current viewpoint.
++	virtual void rotateCameraTowardObject(ObjectID id, Int milliseconds, Int holdMilliseconds, Real easeIn, Real easeOut) override {};	///< Rotate camera to face an object, and hold on it
++	virtual void cameraModFinalZoom(Real finalZoom, Real easeIn, Real easeOut) override {};			 ///< Final zoom for current camera movement.
++	virtual void cameraModRollingAverage(Int framesToAverage) override {}; ///< Number of frames to average movement for current camera movement.
++	virtual void cameraModFinalTimeMultiplier(Int finalMultiplier) override {}; ///< Final time multiplier for current camera movement.
++	virtual void cameraModFinalPitch(Real finalPitch, Real easeIn, Real easeOut) override {};		 ///< Final pitch for current camera movement.
++	virtual void cameraModFreezeTime() override {}					///< Freezes time during the next camera movement.
++	virtual void cameraModFreezeAngle() override {}					///< Freezes time during the next camera movement.
++	virtual void cameraModLookToward(Coord3D *pLoc) override {}			///< Sets a look at point during camera movement.
++	virtual void cameraModFinalLookToward(Coord3D *pLoc) override {}			///< Sets a look at point during camera movement.
++	virtual void cameraModFinalMoveTo(Coord3D *pLoc) override { };			///< Sets a final move to.
++	virtual Bool isTimeFrozen() override { return false;}					///< Freezes time during the next camera movement.
++	virtual Int	 getTimeMultiplier() override {return 1;};				///< Get the time multiplier.
++	virtual void setTimeMultiplier(Int multiple) override {}; ///< Set the time multiplier.
++	virtual void setDefaultView(Real pitch, Real angle, Real maxHeight) override {};
++	virtual void zoomCamera( Real finalZoom, Int milliseconds, Real easeIn, Real easeOut ) override {};
++	virtual void pitchCamera( Real finalPitch, Int milliseconds, Real easeIn, Real easeOut ) override {};
++
++	virtual void setAngle( Real angle ) override {};																///< Rotate the view around the up axis to the given angle
++	virtual Real getAngle() override { return 0; }
++	virtual void setPitch( Real angle ) override {};																	///< Rotate the view around the horizontal axis to the given angle
++	virtual Real getPitch() override { return 0; }							///< Return current camera pitch
++	virtual void setAngleToDefault() override {}											///< Set the view angle back to default
++	virtual void setPitchToDefault() override {}											///< Set the view pitch back to default
++	virtual void getPosition(Coord3D *pos) {}											///< Return camera position
++
++	virtual Real getHeightAboveGround() override { return 1; }
++	virtual void setHeightAboveGround(Real z) override { }
++	virtual Real getZoom() override { return 1; }
++	virtual void setZoom(Real z) override { }
++	virtual void zoomIn() {  }																			///< Zoom in, closer to the ground, limit to min
++	virtual void zoomOut() {  }																		///< Zoom out, farther away from the ground, limit to max
++	virtual void setZoomToDefault() override { }														///< Set zoom to default value
++	virtual Real getMaxZoom() { return 0.0f; }
++	virtual void setOkToAdjustHeight( Bool val ) override { }						///< Set this to adjust camera height
++
++	virtual Real getTerrainHeightAtPivot() override { return 0.0f; }
++	virtual Real getCurrentHeightAboveGround() override { return 0.0f; }
++
++	virtual void getLocation ( ViewLocation *location ) override {};								///< write the view's current location in to the view location object
++	virtual void setLocation ( const ViewLocation *location ) override {};								///< set the view's current location from to the view location object
++
++	virtual ObjectID getCameraLock() const override { return INVALID_ID; }
++	virtual void setCameraLock(ObjectID id) override {  }
++	virtual void snapToCameraLock() override {  }
++	virtual void setSnapMode( CameraLockType lockType, Real lockDist ) override {  }
++
++	virtual Drawable *getCameraLockDrawable() const override { return nullptr; }
++	virtual void setCameraLockDrawable(Drawable *drawable) override { }
++
++	virtual void setMouseLock( Bool mouseLocked ) override {}					///< lock/unlock the mouse input to the tactical view
++	virtual Bool isMouseLocked() override { return FALSE; }			///< is the mouse input locked to the tactical view?
++
++	virtual void setFieldOfView( Real angle ) override {};							///< Set the horizontal field of view angle
++	virtual Real getFieldOfView() override {return 0;};										///< Get the horizontal field of view angle
++
++	virtual Bool setViewFilterMode(enum FilterModes) override {return FALSE;}	///<stub
++	virtual void setViewFilterPos(const Coord3D *pos) override {};	///<stub
++	virtual void setFadeParameters(Int fadeFrames, Int direction) override {};	///<stub
++	virtual void set3DWireFrameMode(Bool enable) override { }; ///<stub
++	virtual Bool setViewFilter(		enum FilterTypes m_viewFilterMode) override { return FALSE;}	///<stub
++	virtual enum FilterModes	 getViewFilterMode() override {return (enum FilterModes)0;}			///< Turns on viewport special effect (black & white mode)
++	virtual enum FilterTypes	 getViewFilterType() override {return (enum FilterTypes)0;}			///< Turns on viewport special effect (black & white mode)
++
++	virtual void shake( const Coord3D *epicenter, CameraShakeType shakeType ) override {};
++
++	virtual Real getFXPitch() const override { return 1.0f; }
++	virtual void forceCameraAreaConstraintRecalc() override { }
++	virtual void rotateCameraTowardPosition(const Coord3D *pLoc, Int milliseconds, Real easeIn, Real easeOut, Bool reverseRotation) override {};	///< Rotate camera to face an object, and hold on it
++
++	virtual void setGuardBandBias( const Coord2D *gb ) override {};
++
++};
++
++PlaceholderView bogusTacticalView;
++
++
++
++// ----------------------------------------------------------------------------
++// Customized scene for worldbuilder preview window.
++// ----------------------------------------------------------------------------
++
++class SkeletonSceneClass : public RTS3DScene
++{
++public:
++	SkeletonSceneClass() : m_testPass(nullptr) { }
++	virtual ~SkeletonSceneClass() override { REF_PTR_RELEASE(m_testPass); }
++
++	void					Set_Material_Pass(MaterialPassClass * pass)	{ REF_PTR_SET(m_testPass, pass); }
++	virtual void Remove_Render_Object(RenderObjClass * obj) override;
++
++	Bool safeContains(RenderObjClass *obj);
++
++protected:
++	MaterialPassClass *m_testPass;
++};
++
++
++Bool SkeletonSceneClass::safeContains(RenderObjClass *obj)
++{
++	Bool found = false;
++	SceneIterator *sceneIter = Create_Iterator();
++	sceneIter->First();
++	while(!sceneIter->Is_Done()) {
++		if (obj==sceneIter->Current_Item()) {
++			found = true;
++			break;
++		}
++		sceneIter->Next();
++	}
++	Destroy_Iterator(sceneIter);
++	return found;
++}
++
++// ----------------------------------------------------------------------------
++
++void SkeletonSceneClass::Remove_Render_Object(RenderObjClass * obj)
++{
++	if (RenderList.Contains(obj)) {
++		RenderObjClass *refPtr = nullptr;
++		REF_PTR_SET(refPtr, obj); // ref it, as when it gets removed from the scene, may get deleted otherwise.
++		RTS3DScene::Remove_Render_Object(obj);
++		REF_PTR_RELEASE(refPtr);
++	}
++}
++void WbView3dCore::setObjTracking(MapObject *pMapObj,  Coord3D pos, Real angle, Bool show)
++{
++	if (!m_ww3dInited) return;
++	m_showObjToolTrackingObj = show;
++	if (!show) return;
++	Real scale;
++	AsciiString modelName = getModelNameAndScale(pMapObj, &scale, BODY_PRISTINE);
++	if (modelName != m_objectToolTrackingModelName) {
++		m_objectToolTrackingModelName = modelName;
++		REF_PTR_RELEASE(m_objectToolTrackingObj);
++		m_objectToolTrackingObj = m_assetManager->Create_Render_Obj( modelName.str(), scale, 0);
++	}
++	if (m_objectToolTrackingObj == nullptr) {
++		return;
++	}
++	pos.z += m_heightMapRenderObj->getHeightMapHeight(pos.x, pos.y, nullptr);
++	Matrix3D renderObjPos(true);	// init to identity
++	renderObjPos.Translate(pos.x, pos.y, pos.z);
++	renderObjPos.Rotate_Z(angle);
++	m_objectToolTrackingObj->Set_Transform( renderObjPos );
++}
++
++// ----------------------------------------------------------------------------
++// WbView3dCore
++// ----------------------------------------------------------------------------
++
++// ----------------------------------------------------------------------------
++WbView3dCore::WbView3dCore() :
++	m_doc(nullptr),
++	m_assetManager(nullptr),
++	m_scene(nullptr),
++	m_overlayScene(nullptr),
++	m_baseBuildScene(nullptr),
++	m_transparentObjectsScene(nullptr),
++	m_camera(nullptr),
++	m_heightMapRenderObj(nullptr),
++	m_objectToolTrackingObj(nullptr),
++	m_showObjToolTrackingObj(false),
++	m_mouseWheelOffset(0),
++	m_groundLevel(10),
++	m_actualWinSize(0, 0),
++	m_cameraAngle(0.0),
++	m_FXPitch(1.0f),
++	m_actualHeightAboveGround(0.0f),
++	m_doPitch(false),
++	m_centerPt(15,40,0),
++	m_time(0),
++	m_updateCount(0),
++	m_drawObject(nullptr),
++	m_layer(nullptr),
++	m_buildLayer(nullptr),
++	m_intersector(nullptr),
++	m_showWireframe(false),
++	m_ww3dInited(false),
++	m_needToLoadRoads(false),
++	m_buildRedMultiplier(0),
++	m_curTrackingZ(10),
++	m_projection(false),
++	m_showEntireMap(false),
++	m_showShadows(false),
++	m_showMapBoundaries(false),
++	m_showAmbientSounds(false),
++	m_showSoundCircles(false),
++	m_showBoundingBoxes(false),
++	m_showSightRanges(false),
++	m_showWeaponRanges(false),
++	m_highlightTestArt(false),
++	m_showLetterbox(false),
++	m_pickPixels(4),
++	m_partialMapSize(129),
++	m_visible(true),
++	m_dirty(true),
++	m_captured(false),
++	m_cleanupHookSet(false),
++	m_trackingMode(TRACK_NONE),
++	m_hysteresis(0),
++	m_lockAngle(false),
++	m_doLockAngle(false),
++	m_doRectFeedback(false),
++	m_doRulerFeedback(RULER_NONE),
++	m_rulerLength(0),
++	m_doLightFeedback(false),
++	m_pickConstraint(ES_NONE)
++{
++	m_mouseDownPoint.x = m_mouseDownPoint.y = 0;
++	m_mouseDownDocPoint.zero();
++	m_feedbackBox.left = m_feedbackBox.top = m_feedbackBox.right = m_feedbackBox.bottom = 0;
++	m_rulerPoints[0].zero();
++	m_rulerPoints[1].zero();
++	for (Int i = 0; i < 3; ++i)
++		m_lightDirection[i].zero();
++	m_cameraSource.Set(0, 0, 0);
++	m_cameraTarget.Set(0, 0, 0);
++
++	m_cameraOffset.x = m_cameraOffset.y = m_cameraOffset.z = 1;
++
++	for (Int i=0; i<MAX_GLOBAL_LIGHTS; i++)
++	{
++		m_globalLight[i] = NEW_REF( LightClass, (LightClass::DIRECTIONAL) );
++		m_lightFeedbackMesh[i]=nullptr;
++	}
++
++	m_showWaypoints = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowWaypoints", 1) != 0);
++	m_showPolygonTriggers = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowPolygonTriggers", 1) != 0);
++	m_showObjects = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowObjectIcons", 1) != 0);
++	m_showNames = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowNames", 1) != 0);
++	m_snapToGrid = (WbSettings::getInt(MAIN_FRAME_SECTION, "SnapToGrid", 0) != 0);
++	m_showTerrain = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowTerrain", 1) != 0);
++
++	m_showWireframe = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowWireframe", 0) != 0);
++	m_showEntireMap = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowEntireMap", 1) != 0);
++	m_projection = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowTopDownView", 0) != 0);
++	m_showShadows = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowShadows", 1) != 0);
++	TheWritableGlobalData->m_useShadowDecals = m_showShadows;
++	TheWritableGlobalData->m_useShadowVolumes = m_showShadows;
++	TheWritableGlobalData->m_showSoftWaterEdge = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowSoftWater", 1) != 0);
++	TheWritableGlobalData->m_use3WayTerrainBlends = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowExtraBlends", 1) > 1 ? 2 : 1);
++	setShowModels(WbSettings::getInt(MAIN_FRAME_SECTION, "ShowModels", 1) != 0);
++	m_showBoundingBoxes = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowBoundingBoxes", 0) != 0);
++	m_showSightRanges = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowSightRanges", 0) != 0);
++	m_showWeaponRanges = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowWeaponRanges", 0) != 0);
++	setShowGarrisoned(WbSettings::getInt(MAIN_FRAME_SECTION, "ShowGarrisoned", 0) != 0);
++	m_highlightTestArt = (WbSettings::getInt(MAIN_FRAME_SECTION, "HighlightTestArt", 0) != 0);
++	m_showLetterbox = (WbSettings::getInt(MAIN_FRAME_SECTION, "ShowLetterbox", 0) != 0);
++	// the settings WbView3d::OnCreate read
++	m_showMapBoundaries = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowMapBoundaries", 0) != 0;
++	m_showAmbientSounds = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowAmbientSounds", 0) != 0;
++	m_showSoundCircles = WbSettings::getInt(MAIN_FRAME_SECTION, "ShowSoundCircles", 0) != 0;
++	m_partialMapSize = WbSettings::getInt("GameOptions", "partialMapSize", 97);
++}
++
++// ----------------------------------------------------------------------------
++WbView3dCore::~WbView3dCore()
++{
++	shutdownEngine();
++	for (Int i=0; i<MAX_GLOBAL_LIGHTS; i++)
++	{
++		if (m_lightFeedbackMesh[i] != nullptr)
++		{	m_lightFeedbackMesh[i]->Remove();
++			REF_PTR_RELEASE(m_lightFeedbackMesh[i]);
++		}
++		REF_PTR_RELEASE(m_globalLight[i]);
++	}
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::shutdownEngine()
++{
++	if (!m_ww3dInited)
++		return;
++	if (m_cleanupHookSet) {
++		DX8Wrapper::SetCleanupHook(nullptr);
++		m_cleanupHookSet = false;
++	}
++	REF_PTR_RELEASE(m_drawObject);
++	REF_PTR_RELEASE(m_heightMapRenderObj);
++	W3DShaderManager::shutdown();
++	shutdownWW3D();
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::shutdownWW3D()
++{
++	delete m_intersector;
++	m_intersector = nullptr;
++
++	delete m_layer;
++	m_layer = nullptr;
++
++	delete m_buildLayer;
++	m_buildLayer = nullptr;
++
++	if (m_ww3dInited) {
++		m_lightList.Reset_List();
++
++		if (m_assetManager) {
++			PredictiveLODOptimizerClass::Free();	/// @todo: where does this need to be done?
++			m_assetManager->Free_Assets();
++			delete m_assetManager;
++			m_assetManager = nullptr;
++		}
++
++		if (TheW3DShadowManager)
++		{
++			TheW3DShadowManager->removeAllShadows();
++			delete TheW3DShadowManager;
++			TheW3DShadowManager=nullptr;
++		}
++		REF_PTR_RELEASE(m_transparentObjectsScene);
++		REF_PTR_RELEASE(m_overlayScene);
++		REF_PTR_RELEASE(m_baseBuildScene);
++		REF_PTR_RELEASE(m_objectToolTrackingObj);
++		REF_PTR_RELEASE(m_scene);
++		REF_PTR_RELEASE(m_camera);
++		REF_PTR_RELEASE(m_heightMapRenderObj);
++		REF_PTR_RELEASE(m_drawObject);
++		for (Int i=0; i<MAX_GLOBAL_LIGHTS; i++)
++			REF_PTR_RELEASE(m_globalLight[i]);
++#ifdef SAMPLE_DYNAMIC_LIGHT
++		REF_PTR_RELEASE(theDynamicLight);
++#endif
++		WW3D::Shutdown();
++
++		WWMath::Shutdown();
++	}
++	m_ww3dInited = false;
++}
++
++//=============================================================================
++/** Releases all w3d assets, to prepare for Reset device call. */
++void WbView3dCore::ReleaseResources()
++{
++	if (TheTerrainRenderObject) {
++		TheTerrainRenderObject->ReleaseResources();
++	}
++	if (m_drawObject) {
++		m_drawObject->freeMapResources();
++	}
++}
++
++//=============================================================================
++/** Reallocates all W3D assets after a reset.. */
++void WbView3dCore::ReAcquireResources()
++{
++	if (TheTerrainRenderObject) {
++		TheTerrainRenderObject->ReAcquireResources();
++		TheTerrainRenderObject->loadRoadsAndBridges(nullptr,FALSE);
++		TheTerrainRenderObject->worldBuilderUpdateBridgeTowers( m_assetManager, m_scene );
++	}
++	if (m_drawObject)
++		m_drawObject->initData();
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::resize(Int width, Int height)
++{
++	if (width < 1) width = 1;
++	if (height < 1) height = 1;
++	if (m_actualWinSize.x == width && m_actualWinSize.y == height) {
++		return;
++	}
++	bogusTacticalView.setWidth(width);
++	bogusTacticalView.setHeight(height);
++	bogusTacticalView.setOrigin(0,0);
++	m_actualWinSize.x = width;
++	m_actualWinSize.y = height;
++	if (m_ww3dInited) {
++		WW3D::Set_Device_Resolution(m_actualWinSize.x, m_actualWinSize.y, true);
++		if (m_camera)
++			m_camera->Set_Aspect_Ratio((float)m_actualWinSize.x/(float)m_actualWinSize.y);
++	}
++	invalidateView(false);
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::invalidateView(Bool)
++{
++	m_dirty = true;
++	if (onInvalidate)
++		onInvalidate();
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::setViewCursor(Int cursorResourceId)
++{
++	if (WbShell *shell = WbShell::get())
++		shell->setToolCursor(cursorResourceId);
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::rulerFeedbackInfo(Coord3D &point1, Coord3D &point2, Real dist)
++{
++	m_rulerPoints[0] = point1;
++	m_rulerPoints[1] = point2;
++	m_rulerLength = dist;
++}
++
++void WbView3dCore::doLightFeedback(Bool doFeedback, Coord3D direction, Int lightIndex)
++{
++	m_doLightFeedback = doFeedback;
++	if (m_doLightFeedback)
++		m_lightDirection[lightIndex] = direction;
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::snapPoint(Coord3D *thePt)
++{
++	if (m_snapToGrid || m_lockAngle) {
++		thePt->x = MAP_XY_FACTOR*floor(thePt->x/MAP_XY_FACTOR+0.5);
++		thePt->y = MAP_XY_FACTOR*floor(thePt->y/MAP_XY_FACTOR+0.5);
++	}
++}
++
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::initAssets()
++{
++
++	m_assetManager = new W3DAssetManager;
++	m_assetManager->Register_Prototype_Loader(&_ParticleEmitterLoader );
++	m_assetManager->Register_Prototype_Loader(&_AggregateLoader);
++	m_assetManager->Set_WW3D_Load_On_Demand(true);
++}
++
++// ----------------------------------------------------------------------------
++#define TERRAIN_SAMPLE_SIZE 40.0f
++static Real getHeightAroundPos(WBHeightMap *heightMap, Real x, Real y)
++{
++	Real terrainHeight = heightMap->getHeightMapHeight(x, y, nullptr);
++
++	// find best approximation of max terrain height we can see
++	Real terrainHeightMax = terrainHeight;
++	terrainHeightMax = max(terrainHeightMax, heightMap->getHeightMapHeight(x+TERRAIN_SAMPLE_SIZE, y-TERRAIN_SAMPLE_SIZE, nullptr));
++	terrainHeightMax = max(terrainHeightMax, heightMap->getHeightMapHeight(x-TERRAIN_SAMPLE_SIZE, y-TERRAIN_SAMPLE_SIZE, nullptr));
++	terrainHeightMax = max(terrainHeightMax, heightMap->getHeightMapHeight(x+TERRAIN_SAMPLE_SIZE, y+TERRAIN_SAMPLE_SIZE, nullptr));
++	terrainHeightMax = max(terrainHeightMax, heightMap->getHeightMapHeight(x-TERRAIN_SAMPLE_SIZE, y+TERRAIN_SAMPLE_SIZE, nullptr));
++
++	return terrainHeightMax;
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::setupCamera()
++{
++	Matrix3D camtransform(1);
++	float zOffset = - m_mouseWheelOffset / 1200;
++	Real zoom = 1.0f;
++	if (zOffset != 0) {
++		Real zPos = (m_cameraOffset.length()-m_groundLevel)/m_cameraOffset.length();
++		Real zAbs = zOffset + zPos;
++		if (zAbs<0) zAbs = -zAbs;
++		if (zAbs<0.01) zAbs = 0.01f;
++		//DEBUG_LOG(("zOffset = %.2f, zAbs = %.2f, zPos = %.2f", zOffset, zAbs, zPos));
++		if (zOffset > 0) {
++			zOffset *= zAbs;
++		}	else if (zOffset < -0.3f) {
++			zOffset = -0.15f + zOffset/2.0f;
++		}
++		if (zOffset < -0.6f) {
++			zOffset = -0.3f + zOffset/2.0f;
++		}
++		//DEBUG_LOG(("zOffset = %.2f", zOffset));
++		zoom = zAbs;
++	}
++
++/////////////////////////////////////////////////////////////////
++	Vector3 sourcePos, targetPos;
++
++	Real angle = m_cameraAngle;
++	Real pitch = 0;
++	Coord3D pos;
++	pos.x = m_centerPt.X* MAP_XY_FACTOR;
++	pos.y = m_centerPt.Y* MAP_XY_FACTOR;
++	pos.z = m_centerPt.Z* MAP_XY_FACTOR;
++
++	Real groundLevel = m_heightMapRenderObj?getHeightAroundPos(m_heightMapRenderObj, pos.x, pos.y) : 0;
++
++	// set position of camera itself
++	/*
++	sourcePos.X = m_cameraOffset.x;
++	sourcePos.Y = m_cameraOffset.y;
++	sourcePos.Z = m_cameraOffset.z;
++	*/
++	sourcePos.X = m_cameraOffset.x * zoom;
++	sourcePos.Y = m_cameraOffset.y * zoom;
++	sourcePos.Z = m_cameraOffset.z * zoom;
++
++	// camera looking at origin
++	targetPos.X = 0;
++	targetPos.Y = 0;
++	targetPos.Z = 0;
++
++
++	Real factor = 1.0 - (groundLevel/sourcePos.Z );
++
++	// construct a matrix to rotate around the up vector by the given angle
++	Matrix3D angleTransform( Vector3( 0.0f, 0.0f, 1.0f ), angle );
++
++	// construct a matrix to rotate around the horizontal vector by the given angle
++	Matrix3D pitchTransform( Vector3( 1.0f, 0.0f, 0.0f ), pitch );
++
++	// rotate camera position (pitch, then angle)
++#ifdef ALLOW_TEMPORARIES
++	sourcePos = pitchTransform * sourcePos;
++	sourcePos = angleTransform * sourcePos;
++#else
++	pitchTransform.mulVector3(sourcePos);
++	angleTransform.mulVector3(sourcePos);
++#endif
++	//sourcePos *= factor+zOffset;
++	sourcePos *= factor;
++
++	// translate to current XY position
++	sourcePos.X += pos.x;
++	sourcePos.Y += pos.y;
++	sourcePos.Z += pos.z+groundLevel;
++
++	targetPos.X += pos.x;
++	targetPos.Y += pos.y;
++	targetPos.Z += pos.z+groundLevel;
++
++	// do fxPitch adjustment
++	Real height = sourcePos.Z - targetPos.Z;
++	height *= m_FXPitch;
++	targetPos.Z = sourcePos.Z - height;
++
++	// Just for kicks, lets see how high we are above the ground
++	m_actualHeightAboveGround = m_cameraOffset.z * zoom - groundLevel;
++	m_cameraSource = sourcePos;
++	m_cameraTarget = targetPos;
++	/*
++	DEBUG_LOG(("Camera: pos=(%g,%g) height=%g pitch=%g FXPitch=%g yaw=%g groundLevel=%g",
++		targetPos.X, targetPos.Y,
++		m_actualHeightAboveGround,
++		pitch,
++		m_FXPitch,
++		angle, m_groundLevel));
++		*/
++
++	// build new camera transform
++	camtransform.Make_Identity();
++	if (factor < 0) { //WST 11/11/02. Fix camera flipping over when near the ground too early
++		targetPos = sourcePos + (sourcePos-targetPos);
++	}
++	camtransform.Look_At( sourcePos, targetPos, 0 );
++	/////////////////////////////////////////////////////////////
++	targetPos.Z = 0;
++	Real lookDistance = (targetPos-sourcePos).Length();
++	Real nearZ, farZ;
++	if (lookDistance < 300) lookDistance = 300;
++	m_camera->Get_Clip_Planes(nearZ, farZ);
++	m_camera->Set_Clip_Planes(lookDistance/200, lookDistance*3);
++
++	if (m_heightMapRenderObj) {
++		if (m_projection) {
++			camtransform.Make_Identity();
++			camtransform.Set_Translation(Vector3(targetPos.X, targetPos.Y, lookDistance));
++			m_heightMapRenderObj->setFlattenHeights(true);
++			//m_camera->Set_Projection_Type(CameraClass::ORTHO);
++		} else {
++			m_heightMapRenderObj->setFlattenHeights(false);
++			//m_camera->Set_Projection_Type(CameraClass::PERSPECTIVE);
++		}
++	}
++	m_camera->Set_Transform( camtransform );
++	if (m_heightMapRenderObj) {
++		m_heightMapRenderObj->setDrawEntireMap(m_showEntireMap);
++	}
++// not needed, handled in OnSize
++//	m_camera->Set_Aspect_Ratio((float)m_actualWinSize.x/(float)m_actualWinSize.y);
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::init3dScene()
++{
++	// build scene
++	REF_PTR_RELEASE(m_overlayScene);
++	REF_PTR_RELEASE(m_transparentObjectsScene);
++	REF_PTR_RELEASE(m_baseBuildScene);
++	REF_PTR_RELEASE(m_scene);
++	REF_PTR_RELEASE(m_camera);
++	REF_PTR_RELEASE(m_heightMapRenderObj);
++
++	m_scene = NEW_REF(SkeletonSceneClass,());
++#ifdef SAMPLE_DYNAMIC_LIGHT
++	REF_PTR_RELEASE(theDynamicLight);
++	theDynamicLight = NEW_REF(W3DDynamicLight, ());
++	Real red = 1;
++	Real green = 1;
++	Real blue = 0;
++	if(red==0 && blue==0 && green==0) {
++		red = green = blue = 1;
++	}
++	theDynamicLight->Set_Ambient( Vector3( red, green, blue ) );
++	theDynamicLight->Set_Diffuse( Vector3( red, green, blue) );
++	theDynamicLight->Set_Position(Vector3(211, 363, 10));
++	theDynamicLight->Set_Far_Attenuation_Range(5, 15);
++	// Note: Don't Add_Render_Object dynamic lights.
++	m_scene->addDynamicLight( theDynamicLight );
++#endif
++	m_overlayScene = NEW_REF(SkeletonSceneClass,());
++	m_baseBuildScene = NEW_REF(SkeletonSceneClass,());
++	m_transparentObjectsScene = NEW_REF(SkeletonSceneClass,());
++//	m_scene->Set_Polygon_Mode(SceneClass::LINE);
++	m_scene->Set_Ambient_Light(Vector3(0.5f,0.5f,0.5f));
++	m_overlayScene->Set_Ambient_Light(Vector3(0.5f,0.5f,0.5f));
++	m_baseBuildScene->Set_Ambient_Light(Vector3(0.5f,0.5f,0.5f));
++
++	// Scene needs camera to be rendered with ----------------------------------
++	m_camera = NEW_REF(CameraClass,());
++
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::resetRenderObjects()
++{
++	if (!m_scene) return;
++	if (TheW3DShadowManager) {
++		TheW3DShadowManager->removeAllShadows();
++	}
++
++	SceneIterator *sceneIter = m_scene->Create_Iterator();
++	sceneIter->First();
++	while(!sceneIter->Is_Done()) {
++		RenderObjClass * robj = sceneIter->Current_Item();
++		robj->Add_Ref();
++		m_scene->Remove_Render_Object(robj);
++		robj->Release_Ref();
++		sceneIter->Next();
++	}
++	m_scene->Destroy_Iterator(sceneIter);
++	sceneIter = m_baseBuildScene->Create_Iterator();
++	sceneIter->First();
++	while(!sceneIter->Is_Done()) {
++		RenderObjClass * robj = sceneIter->Current_Item();
++		robj->Add_Ref();
++		m_baseBuildScene->Remove_Render_Object(robj);
++		robj->Release_Ref();
++		sceneIter->Next();
++	}
++	m_baseBuildScene->Destroy_Iterator(sceneIter);
++	MapObject *pMapObj = MapObject::getFirstMapObject();
++	// Erase references to render objs that have been removed.
++	while (pMapObj)
++	{
++		pMapObj->setRenderObj(nullptr);
++		pMapObj = pMapObj->getNext();
++	}
++
++	Int i;
++	for (i=0; i<TheSidesList->getNumSides(); i++) {
++		SidesInfo *pSide = TheSidesList->getSideInfo(i);
++		BuildListInfo *pBuild = pSide->getBuildList();
++		while (pBuild) {
++			pBuild->setRenderObj(nullptr);
++			pBuild = pBuild->getNext();
++		}
++	}
++
++	m_needToLoadRoads = true; // load roads next time we redraw.
++
++	if (TheW3DShadowManager)
++		TheW3DShadowManager->Reset();
++
++	updateLights();
++	if (m_heightMapRenderObj) {
++		m_scene->Add_Render_Object(m_heightMapRenderObj);
++		m_heightMapRenderObj->removeAllTrees();
++		m_heightMapRenderObj->removeAllProps();
++	}
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::stepTimeOfDay()
++{
++	TheWritableGlobalData->m_timeOfDay = (TimeOfDay)(TheGlobalData->m_timeOfDay+1);
++	if (TheGlobalData->m_timeOfDay >= TIME_OF_DAY_COUNT) {
++		TheWritableGlobalData->m_timeOfDay = TIME_OF_DAY_FIRST;
++	}
++	resetRenderObjects();
++	invalObjectInView(nullptr);
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::setLighting(const GlobalData::TerrainLighting *tl, Int whichLighting, Int whichLight)
++{
++	if (whichLighting == GlobalLightOptions::K_TERRAIN) {
++		TheWritableGlobalData->m_terrainLighting[TheGlobalData->m_timeOfDay][whichLight]= *tl;
++	} else if (whichLighting == GlobalLightOptions::K_OBJECTS) {
++		TheWritableGlobalData->m_terrainObjectsLighting[TheGlobalData->m_timeOfDay][whichLight]	= *tl;
++	} else if (whichLighting == GlobalLightOptions::K_BOTH) {
++		TheWritableGlobalData->m_terrainObjectsLighting[TheGlobalData->m_timeOfDay][whichLight]	= *tl;
++		TheWritableGlobalData->m_terrainLighting[TheGlobalData->m_timeOfDay][whichLight]	= *tl;
++	}
++	const GlobalData::TerrainLighting *ol = &TheGlobalData->m_terrainObjectsLighting[TheGlobalData->m_timeOfDay][whichLight];
++	TheWritableGlobalData->setTimeOfDay(TheGlobalData->m_timeOfDay);
++	if( m_globalLight ) {
++		m_globalLight[whichLight]->Set_Ambient( Vector3( 0.0f, 0.0f, 0.0f ) );
++		m_globalLight[whichLight]->Set_Diffuse( Vector3(ol->diffuse.red, ol->diffuse.green, ol->diffuse.blue ) );
++		m_globalLight[whichLight]->Set_Specular( Vector3(0,0,0) );
++		Matrix3D mtx;
++		mtx.Set(Vector3(1,0,0), Vector3(0,1,0), Vector3(ol->lightPos.x, ol->lightPos.y, ol->lightPos.z), Vector3(0,0,0));
++		m_globalLight[whichLight]->Set_Transform(mtx);
++		if( m_scene && whichLight == 0) {	//only let the first light contribute to ambient
++			m_scene->Set_Ambient_Light( Vector3(ol->ambient.red, ol->ambient.green, ol->ambient.blue) );
++			m_baseBuildScene->Set_Ambient_Light( Vector3(ol->ambient.red, ol->ambient.green, ol->ambient.blue) );
++		}
++	}
++	if(TheTerrainRenderObject) {
++		TheTerrainRenderObject->setTimeOfDay(TheGlobalData->m_timeOfDay);
++	}
++	if (TheW3DShadowManager) {
++		TheW3DShadowManager->setTimeOfDay(TheGlobalData->m_timeOfDay);
++	}
++	m_needToLoadRoads = true; // load roads next time we redraw.
++	invalidateView(false);
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::updateLights()
++{
++	++m_updateCount;
++
++	// Update lights list.
++	m_lightList.Reset_List();
++
++	{
++		TheWritableGlobalData->setTimeOfDay(TheGlobalData->m_timeOfDay);
++		const GlobalData::TerrainLighting *ol = &TheGlobalData->m_terrainObjectsLighting[TheGlobalData->m_timeOfDay][0];
++
++		if( m_scene )
++		{
++			m_scene->Set_Ambient_Light( Vector3(ol->ambient.red, ol->ambient.green, ol->ambient.blue) );
++			m_baseBuildScene->Set_Ambient_Light( Vector3(ol->ambient.red, ol->ambient.green, ol->ambient.blue) );
++		}
++
++		if (TheW3DShadowManager) {
++			TheW3DShadowManager->setTimeOfDay(TheGlobalData->m_timeOfDay);
++		}
++
++		for (Int i=0; i<MAX_GLOBAL_LIGHTS; i++)
++		{
++
++			if( m_globalLight[i] )
++			{
++				ol = &TheGlobalData->m_terrainObjectsLighting[TheGlobalData->m_timeOfDay][i];
++				m_globalLight[i]->Set_Ambient( Vector3( 0.0f, 0.0f, 0.0f ) );
++				m_globalLight[i]->Set_Diffuse( Vector3(ol->diffuse.red, ol->diffuse.green, ol->diffuse.blue ) );
++				m_globalLight[i]->Set_Specular( Vector3(0,0,0) );
++				Matrix3D mtx;
++				mtx.Set(Vector3(1,0,0), Vector3(0,1,0), Vector3(ol->lightPos.x, ol->lightPos.y, ol->lightPos.z), Vector3(0,0,0));
++				m_globalLight[i]->Set_Transform(mtx);
++ 				m_scene->setGlobalLight(m_globalLight[i],i);
++ 				m_baseBuildScene->setGlobalLight(m_globalLight[i],i);
++			}
++		}
++		if(TheTerrainRenderObject) {
++			TheTerrainRenderObject->setTimeOfDay(TheGlobalData->m_timeOfDay);
++		}
++
++
++	}
++
++	MapObject *pMapObj = MapObject::getFirstMapObject();
++	while (pMapObj && m_heightMapRenderObj) {
++		if (pMapObj->isLight()) {
++			Coord3D loc = *pMapObj->getLocation();
++			loc.z += m_heightMapRenderObj->getHeightMapHeight(loc.x, loc.y, nullptr);
++			RenderObjClass *renderObj= pMapObj->getRenderObj();
++			if (renderObj) {
++				m_scene->Remove_Render_Object(renderObj);
++				pMapObj->setRenderObj(nullptr);
++			}
++			// It is a light, and handled at the device level.  jba.
++			LightClass* lightP = NEW_REF(LightClass, (LightClass::POINT));
++
++			Dict *props = pMapObj->getProperties();
++
++			Real lightHeightAboveTerrain, lightInnerRadius, lightOuterRadius;
++			RGBColor lightAmbientColor, lightDiffuseColor;
++			lightHeightAboveTerrain = props->getReal(TheKey_lightHeightAboveTerrain);
++			lightInnerRadius = props->getReal(TheKey_lightInnerRadius);
++			lightOuterRadius = props->getReal(TheKey_lightOuterRadius);
++			lightAmbientColor.setFromInt(props->getInt(TheKey_lightAmbientColor));
++			lightDiffuseColor.setFromInt(props->getInt(TheKey_lightDiffuseColor));
++
++			lightP->Set_Ambient( Vector3( lightAmbientColor.red, lightAmbientColor.green, lightAmbientColor.blue ) );
++			lightP->Set_Diffuse( Vector3(  lightDiffuseColor.red, lightDiffuseColor.green, lightDiffuseColor.blue) );
++
++			lightP->Set_Position(Vector3(loc.x, loc.y, loc.z+lightHeightAboveTerrain));
++
++			lightP->Set_Far_Attenuation_Range(lightInnerRadius, lightOuterRadius);
++
++			m_lightList.Add(lightP);
++ 			m_scene->Add_Render_Object(lightP);
++			pMapObj->setRenderObj(lightP);
++			REF_PTR_RELEASE( lightP );
++		}
++		pMapObj = pMapObj->getNext();
++	}
++
++	--m_updateCount;
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::updateScorches()
++{
++	TheTerrainRenderObject->clearAllScorches();
++	MapObject *pMapObj;
++	for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext())
++	{
++		if (pMapObj->isScorch())
++		{
++			const Coord3D *pos = pMapObj->getLocation();
++			Real radius = pMapObj->getProperties()->getReal(TheKey_objectRadius);
++			Scorches type = (Scorches) pMapObj->getProperties()->getInt(TheKey_scorchType);
++
++			Vector3 loc(pos->x, pos->y, pos->z);
++			TheTerrainRenderObject->addScorch(loc, radius, type);
++		}
++	}
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::updateTrees()
++{
++	TheTerrainRenderObject->removeAllTrees();
++	TheTerrainRenderObject->removeAllProps();
++	MapObject *pMapObj;
++	for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext())
++	{
++		const ThingTemplate *tTemplate;
++
++		tTemplate = pMapObj->getThingTemplate();
++		if (tTemplate && tTemplate->isKindOf(KINDOF_OPTIMIZED_TREE) )
++		{
++			Real scale = tTemplate->getAssetScale();
++			const ModuleInfo& mi = tTemplate->getDrawModuleInfo();
++			if (mi.getCount() > 0)
++			{
++				const ModuleData* mdd = mi.getNthData(0);
++				AsciiString name = KEYNAME(mdd->getModuleTagNameKey());
++				const W3DTreeDrawModuleData* md = mdd ? mdd->getAsW3DTreeDrawModuleData(): nullptr;
++				if (md)
++				{
++					Coord3D pos = *pMapObj->getLocation();
++					if (m_heightMapRenderObj) {
++						pos.z += m_heightMapRenderObj->getHeightMapHeight(pos.x, pos.y, nullptr);
++						TheTerrainRenderObject->addTree((DrawableID)(size_t)pMapObj, pos, scale, pMapObj->getAngle(),
++							0.0f /*no random scaling*/, md);
++					}
++				}
++			}
++		}
++	}
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::invalidateCellInView(int xIndex, int yIndex)
++{
++	if (!m_ww3dInited) return;
++	invalidateView(false);	/// @todo be smarter about invaling the area
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::updateFenceListObjects(MapObject *pObject)
++{
++	if (!m_ww3dInited) return;
++	MapObject *pMapObj;
++	for (pMapObj = pObject; pMapObj; pMapObj = pMapObj->getNext())
++	{
++
++		Coord3D loc = *pMapObj->getLocation();
++		loc.z += m_heightMapRenderObj->getHeightMapHeight(loc.x, loc.y, nullptr);
++
++		RenderObjClass *renderObj=nullptr;
++		REF_PTR_SET( renderObj, pMapObj->getRenderObj() );
++		if (!renderObj) {
++			Real scale = 1.0;
++			AsciiString modelName = getModelNameAndScale(pMapObj, &scale, BODY_PRISTINE);
++			// set render object, or create if we need to
++			if( renderObj == nullptr && modelName.isEmpty() == FALSE &&
++					strncmp( modelName.str(), "No ", 3 ) )
++			{
++
++				renderObj = m_assetManager->Create_Render_Obj( modelName.str(), scale, 0);
++
++			}
++		}
++
++		if (renderObj) {
++			pMapObj->setRenderObj(renderObj);
++
++			// set item's position to loc, and get scale from item and apply it.
++
++			Matrix3D renderObjPos(true);	// init to identity
++			renderObjPos.Translate(loc.x, loc.y, loc.z);
++			renderObjPos.Rotate_Z(pMapObj->getAngle());
++			renderObj->Set_Transform( renderObjPos );
++
++
++			m_scene->Add_Render_Object(renderObj);
++
++			REF_PTR_RELEASE(renderObj); // belongs to m_scene now.
++		}
++	}
++
++	invalidateView(false);
++}
++
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::removeFenceListObjects(MapObject *pObject)
++{
++	if (!m_ww3dInited) return;
++	MapObject *pMapObj;
++	for (pMapObj = pObject; pMapObj; pMapObj = pMapObj->getNext())
++	{
++		if (pMapObj->getRenderObj()) {
++			m_scene->Remove_Render_Object(pMapObj->getRenderObj());
++			pMapObj->setRenderObj(nullptr);
++		}
++	}
++
++	invalidateView(false);
++}
++
++// ----------------------------------------------------------------------------
++/// @todo srj -- this is a terrible hack, since things can have multiple models, and it's private info. fix later.
++AsciiString WbView3dCore::getBestModelName(const ThingTemplate* tt, const ModelConditionFlags& c)
++{
++	if (tt)
++	{
++		const ModuleInfo& mi = tt->getDrawModuleInfo();
++		if (mi.getCount() > 0)
++		{
++//		const W3DModelDrawModuleData* md = dynamic_cast<const W3DModelDrawModuleData*>(mi->getNthData(0));
++			const ModuleData* mdd = mi.getNthData(0);
++			const W3DModelDrawModuleData* md = mdd ? mdd->getAsW3DModelDrawModuleData() : nullptr;
++			if (md)
++			{
++				return md->getBestModelNameForWB(c);
++			}
++
++			// TheSuperHackers @bugfix ViTeXFTW 15/02/2026 Fix tree objects not showing a preview in
++			// WB object placer. The W3DTreeDraw module stores its model name differently from W3DModelDraw.
++			const W3DTreeDrawModuleData* treeData = mdd ? mdd->getAsW3DTreeDrawModuleData() : nullptr;
++			if (treeData)
++			{
++				return treeData->m_modelName;
++			}
++		}
++	}
++	// removing this crash as sounds can (and should) have no model - jkmcd
++	return AsciiString::TheEmptyString;
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::invalBuildListItemInView(BuildListInfo *pBuildToInval)
++{
++	if (!m_ww3dInited) return;
++	Int i;
++	Bool found = false;
++
++	for (i=0; i<TheSidesList->getNumSides(); i++) {
++		SidesInfo *pSide = TheSidesList->getSideInfo(i);
++
++		// find which player color we should use
++		Int playerColor = 0xFFFFFF;
++		const Dict *sideDict = pSide->getDict();
++		if (sideDict)
++		{
++			Bool exists = false;
++			Int color = sideDict->getInt(TheKey_playerColor, &exists);
++			if (exists)
++			{
++				playerColor = color;
++			}
++		}
++
++
++		for (BuildListInfo *pBuild = pSide->getBuildList(); pBuild; pBuild = pBuild->getNext()) {
++			if (pBuildToInval == pBuild) {
++				found = true;
++			}
++			if (!found && pBuildToInval) {
++				continue;
++			}
++			if (!BuildListTool::isActive() && !pBuild->isInitiallyBuilt()) {
++				continue;
++			}
++			// Update.
++			Coord3D loc = *pBuild->getLocation();
++			loc.z += m_heightMapRenderObj->getHeightMapHeight(loc.x, loc.y, nullptr);
++			RenderObjClass *renderObj=nullptr;
++			Shadow			*shadowObj=nullptr;
++			// Build list render obj is not refcounted, so check & make sure it exists in the scene.
++			if (pBuild->getRenderObj()) {
++				if (!m_baseBuildScene->safeContains(pBuild->getRenderObj())) {
++					pBuild->setRenderObj(nullptr);
++				}
++			}
++
++			REF_PTR_SET(renderObj, pBuild->getRenderObj());
++			if (!renderObj) {
++				Real scale = 1.0;
++				AsciiString thingName = pBuild->getTemplateName();
++				const ThingTemplate *tTemplate = TheThingFactory->findTemplate(thingName);
++
++				AsciiString modelName = "No Model Name";
++				if (tTemplate) {
++					ModelConditionFlags state;
++					state.clear();
++					modelName = getBestModelName(tTemplate, state);
++					scale = tTemplate->getAssetScale();
++				}
++				// set render object, or create if we need to
++				if( renderObj == nullptr && modelName.isEmpty() == FALSE &&
++						strncmp( modelName.str(), "No ", 3 ) )
++				{
++
++					renderObj = m_assetManager->Create_Render_Obj( modelName.str(), scale, playerColor);
++					if( m_showShadows  && tTemplate->getShadowType() != SHADOW_NONE)
++					{
++						//add correct type of shadow
++						Shadow::ShadowTypeInfo shadowInfo;
++						shadowInfo.allowUpdates=FALSE;	//shadow image will never update
++						shadowInfo.allowWorldAlign=TRUE;	//shadow image will wrap around world objects
++						strlcpy(shadowInfo.m_ShadowName, tTemplate->getShadowTextureName().str(), ARRAY_SIZE(shadowInfo.m_ShadowName));
++						DEBUG_ASSERTCRASH(shadowInfo.m_ShadowName[0] != '\0', ("this should be validated in ThingTemplate now"));
++						shadowInfo.m_type=(ShadowType)tTemplate->getShadowType();
++						shadowInfo.m_sizeX=tTemplate->getShadowSizeX();
++						shadowInfo.m_sizeY=tTemplate->getShadowSizeY();
++						shadowInfo.m_offsetX=tTemplate->getShadowOffsetX();
++						shadowInfo.m_offsetY=tTemplate->getShadowOffsetY();
++						shadowObj=TheW3DShadowManager->addShadow(renderObj, &shadowInfo);
++					}
++				}
++			}
++			if (renderObj) {
++				pBuild->setRenderObj(renderObj);
++				pBuild->setShadowObj(shadowObj);
++				// set item's position to loc.
++				Matrix3D renderObjPos(true);	// init to identity
++				renderObjPos.Translate(loc.x, loc.y, loc.z);
++				renderObjPos.Rotate_Z(pBuild->getAngle());
++				renderObj->Set_Transform( renderObjPos );
++
++				m_baseBuildScene->Add_Render_Object(renderObj);
++
++				REF_PTR_RELEASE(renderObj); // belongs to m_scene now.
++			}
++			if (found) break;
++		}
++	}
++
++	// Build list render obj is not refcounted, so check & make sure it exists in the scene.
++	if (!found && pBuildToInval && pBuildToInval->getRenderObj()) {
++		if (!m_baseBuildScene->safeContains(pBuildToInval->getRenderObj())) {
++			pBuildToInval->setRenderObj(nullptr);
++		}
++	}
++	if (!found && pBuildToInval && pBuildToInval->getRenderObj()) {
++		m_baseBuildScene->Remove_Render_Object(pBuildToInval->getRenderObj());
++		pBuildToInval->setRenderObj(nullptr);
++	}
++	invalidateView(false);
++}
++
++
++AsciiString WbView3dCore::getModelNameAndScale(MapObject *pMapObj, Real *scale, BodyDamageType curDamageState)
++{
++	ModelConditionFlags state;
++	switch (curDamageState)
++	{
++			case BODY_PRISTINE:
++			default:
++				state.clear();
++				break;
++
++			case BODY_DAMAGED:
++				state.set(MODELCONDITION_DAMAGED);
++				break;
++
++			case BODY_REALLYDAMAGED:
++				state.set(MODELCONDITION_REALLY_DAMAGED);
++				break;
++
++			case BODY_RUBBLE:
++				state.set(MODELCONDITION_RUBBLE);
++				break;
++	}
++
++	if (getShowGarrisoned())
++	{
++		state.set(MODELCONDITION_GARRISONED);
++	}
++	Int objWeather = 0;
++	Bool exists;
++	if (pMapObj && pMapObj->getProperties())
++	{
++		objWeather = pMapObj->getProperties()->getInt(TheKey_objectWeather, &exists);
++	}
++	switch (objWeather)
++	{
++		default:
++		case 0:
++			if (TheGlobalData->m_weather == WEATHER_SNOWY)
++			{
++				state.set(MODELCONDITION_SNOW);
++			}
++			break;
++		case 2:
++			state.set(MODELCONDITION_SNOW);
++			break;
++	}
++
++	Int objTime = 0;
++	if (pMapObj && pMapObj->getProperties())
++	{
++		objTime = pMapObj->getProperties()->getInt(TheKey_objectTime, &exists);
++	}
++	switch (objTime)
++	{
++		default:
++		case 0:
++			if (TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT)
++			{
++				state.set(MODELCONDITION_NIGHT);
++			}
++			break;
++		case 2:
++			state.set(MODELCONDITION_NIGHT);
++			break;
++	}
++
++	AsciiString modelName;
++	*scale = 1.0f;
++
++#ifdef LOAD_TEST_ASSETS
++	char buffer[ _MAX_PATH ];
++
++	if (strncmp(TEST_STRING, pMapObj->getName().str(), strlen(TEST_STRING)) == 0)
++	{
++		/* Handle test art models here */
++		strlcpy(buffer, pMapObj->getName().str(), ARRAY_SIZE(buffer));
++
++		Int i;
++		for (i=0; buffer[i]; i++) {
++			if (buffer[i] == '/') {
++				i++;
++				break;
++			}
++		}
++		modelName = buffer+i;
++	}
++#endif
++
++	if (modelName.isEmpty())
++	{
++		modelName = "No Model Name"; // must be this while GDF exists (it's the default)
++		const ThingTemplate *tTemplate;
++
++		tTemplate = pMapObj->getThingTemplate();
++		if( tTemplate && !(pMapObj->getFlags() & FLAG_DONT_RENDER))
++		{
++
++			// get visual data from the thing template
++			modelName = getBestModelName(tTemplate, state);
++			*scale = tTemplate->getAssetScale();
++
++		}
++	}
++	return modelName;
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::invalObjectInView(MapObject *pMapObjIn)
++{
++	if (!m_ww3dInited) return;
++	++m_updateCount;
++	Bool updateAllTrees = false;
++	if (m_heightMapRenderObj == nullptr) {
++		m_heightMapRenderObj = NEW_REF(WBHeightMap,());
++
++		m_scene->Add_Render_Object(m_heightMapRenderObj);
++	}
++	if (pMapObjIn == nullptr) {
++		invalBuildListItemInView(nullptr);
++	}
++	Bool found = false;
++	Bool isRoad = false;
++	Bool isLight = false;
++	Bool isScorch = false;
++	if (pMapObjIn == nullptr)
++		isScorch = true;
++	MapObject *pMapObj;
++	for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext())
++	{
++		if (found) break;
++		if (pMapObjIn == pMapObj)
++			found = true;
++		if (pMapObjIn != nullptr && !found) {
++			continue;
++		}
++		if (pMapObj->getFlags() & (FLAG_ROAD_FLAGS|FLAG_BRIDGE_FLAGS)) {
++			isRoad = true;
++			continue; // Roads don't create drawable objects.
++		}
++		if (pMapObj->isLight() ) {
++			isLight = true;
++			continue; // Lights don't create drawable objects.
++		}
++		if (pMapObj->isScorch()) {
++			if (pMapObj == pMapObjIn) {
++				isScorch = true;
++			}
++			continue;
++		}
++
++
++		Coord3D loc = *pMapObj->getLocation();
++		loc.z += m_heightMapRenderObj->getHeightMapHeight(loc.x, loc.y, nullptr);
++
++		const ThingTemplate *tTemplate = pMapObj->getThingTemplate();
++		if (tTemplate && tTemplate->isKindOf(KINDOF_OPTIMIZED_TREE)) {
++			if (!m_heightMapRenderObj->updateTreePosition((DrawableID)(size_t)pMapObj, loc, pMapObj->getAngle())) {
++				// Couldn't find it, so update them all. [5/27/2003]
++				updateAllTrees = true;
++			}
++			if (found) break;
++		}
++
++		RenderObjClass *renderObj=nullptr;
++		Shadow		   *shadowObj=nullptr;
++
++		REF_PTR_SET( renderObj, pMapObj->getRenderObj() );
++		Int playerColor = 0xFFFFFF;
++		BodyDamageType curDamageState = BODY_PRISTINE;
++		Bool isVehicle = false;
++
++		Bool exists;
++		if (tTemplate && !(pMapObj->getFlags() & FLAG_DONT_RENDER))
++		{
++			isVehicle = tTemplate->isKindOf(KINDOF_VEHICLE);
++			AsciiString objectTeamName = pMapObj->getProperties()->getAsciiString(TheKey_originalOwner, &exists);
++			if (exists) {
++				TeamsInfo *teamInfo = TheSidesList->findTeamInfo(objectTeamName);
++				if (teamInfo) {
++					AsciiString teamOwner = teamInfo->getDict()->getAsciiString(TheKey_teamOwner);
++					SidesInfo* pSide = TheSidesList->findSideInfo(teamOwner);
++					if (pSide) {
++						Bool hasColor = false;
++						Int color = pSide->getDict()->getInt(TheKey_playerColor, &hasColor);
++						if (hasColor) {
++							playerColor = color;
++						} else {
++							AsciiString tmplname = pSide->getDict()->getAsciiString(TheKey_playerFaction);
++							const PlayerTemplate* pt = ThePlayerTemplateStore->findPlayerTemplate(NAMEKEY(tmplname));
++							if (pt) {
++								playerColor = pt->getPreferredColor()->getAsInt();
++							}
++						}
++					}
++				}
++			}
++		}
++		Int health = 100;
++		health = pMapObj->getProperties()->getInt(TheKey_objectInitialHealth, &exists);
++		Real ratio = health/100.0;
++		if (ratio > TheGlobalData->m_unitDamagedThresh)
++		{
++			curDamageState = BODY_PRISTINE;
++		}
++		else if (ratio > TheGlobalData->m_unitReallyDamagedThresh)
++		{
++			curDamageState = BODY_DAMAGED;
++		}
++		else if (ratio > 0.0f)
++		{
++			curDamageState = BODY_REALLYDAMAGED;
++		}
++		else
++		{
++			curDamageState = BODY_RUBBLE;
++		}
++
++
++		if (!renderObj) {
++			Real scale = 1.0;
++			AsciiString modelName = getModelNameAndScale(pMapObj, &scale, curDamageState);
++			// set render object, or create if we need to
++			if( renderObj == nullptr && modelName.isEmpty() == FALSE &&
++					strncmp( modelName.str(), "No ", 3 ) )
++			{
++
++				if (!getShowModels()) {
++					continue;
++				}
++				renderObj = m_assetManager->Create_Render_Obj( modelName.str(), scale, playerColor);
++				if( m_showShadows )
++				{
++					Shadow::ShadowTypeInfo shadowInfo;
++					shadowInfo.allowUpdates=FALSE;	//shadow image will never update
++					shadowInfo.allowWorldAlign=TRUE;	//shadow image will wrap around world objects
++					if (tTemplate && tTemplate->getShadowType() != SHADOW_NONE && !(pMapObj->getFlags() & FLAG_DONT_RENDER))
++					{	//add correct type of shadow
++						strlcpy(shadowInfo.m_ShadowName, tTemplate->getShadowTextureName().str(), ARRAY_SIZE(shadowInfo.m_ShadowName));
++						DEBUG_ASSERTCRASH(shadowInfo.m_ShadowName[0] != '\0', ("this should be validated in ThingTemplate now"));
++						shadowInfo.m_type=(ShadowType)tTemplate->getShadowType();
++						shadowInfo.m_sizeX=tTemplate->getShadowSizeX();
++						shadowInfo.m_sizeY=tTemplate->getShadowSizeY();
++						shadowInfo.m_offsetX=tTemplate->getShadowOffsetX();
++						shadowInfo.m_offsetY=tTemplate->getShadowOffsetY();
++						shadowObj=TheW3DShadowManager->addShadow(renderObj, &shadowInfo);
++					} else if (!tTemplate) {
++						shadowInfo.m_type=(ShadowType)SHADOW_VOLUME;
++						shadowObj=TheW3DShadowManager->addShadow(renderObj, &shadowInfo);
++					}
++				}
++			}
++		}
++
++		if (renderObj && !(pMapObj->getFlags() & FLAG_DONT_RENDER)) {
++			pMapObj->setRenderObj(renderObj);
++			pMapObj->setShadowObj(shadowObj);
++
++			// set item's position to loc, and get scale from item and apply it.
++
++			Matrix3D renderObjPos(true);	// init to identity
++			renderObjPos.Translate(loc.x, loc.y, loc.z);
++			renderObjPos.Rotate_Z(pMapObj->getAngle());
++			renderObj->Set_Transform( renderObjPos );
++
++			if (isVehicle) {
++				// note that this affects our orientation, but NOT our position... specifically,
++				// it does NOT force us to "stick" to the ground!
++				Matrix3D mtx;
++				Coord3D terrainNormal;
++				m_heightMapRenderObj->getHeightMapHeight(loc.x, loc.y, &terrainNormal );
++				makeAlignToNormalMatrix(pMapObj->getAngle(), loc, terrainNormal, mtx);
++				renderObj->Set_Transform( mtx );
++			}
++
++			m_scene->Add_Render_Object(renderObj);
++
++			REF_PTR_RELEASE(renderObj); // belongs to m_scene now.
++		} else if (renderObj) {
++			m_scene->Remove_Render_Object(renderObj);
++		}
++		if (found) break;
++	}
++	if (!found && pMapObjIn) {
++		if (pMapObjIn->getFlags() & (FLAG_ROAD_FLAGS|FLAG_BRIDGE_FLAGS)) {
++			isRoad = true;
++		}
++		const ThingTemplate *tTemplate = pMapObjIn->getThingTemplate();
++		if (tTemplate && tTemplate->isKindOf(KINDOF_OPTIMIZED_TREE)) {
++			updateAllTrees = true;
++		}
++	}
++	if (!found && pMapObjIn && pMapObjIn->getRenderObj()) {
++		if( m_showShadows ) {
++			resetRenderObjects();
++			invalObjectInView(nullptr);
++			--m_updateCount;
++			return;
++		}
++		m_scene->Remove_Render_Object(pMapObjIn->getRenderObj());
++		pMapObjIn->setRenderObj(nullptr);
++	}
++
++	if (isRoad) {
++		m_needToLoadRoads = true; // load roads next time we redraw.
++	}
++	if (updateAllTrees) {
++		updateTrees();
++	}
++	if (isLight) {
++		updateLights();
++	}
++	if (isScorch) {
++		updateScorches();
++	}
++	invalidateView(false);
++
++	--m_updateCount;
++}
++
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::updateHeightMapInView(WorldHeightMap *htMap, Bool partial, const IRegion2D &partialRange)
++{
++	if (!m_ww3dInited) return;
++	if (htMap == nullptr)
++		return;
++	++m_updateCount;
++
++	if (m_heightMapRenderObj == nullptr) {
++		m_heightMapRenderObj = NEW_REF(WBHeightMap,());
++		m_scene->Add_Render_Object(m_heightMapRenderObj);
++		partial = false;
++	}
++
++
++	if (m_heightMapRenderObj) {
++
++		Int curTicks = ::GetTickCount();
++
++		RefRenderObjListIterator lightListIt(&m_lightList);
++		if (partial) {
++			m_heightMapRenderObj->doPartialUpdate(partialRange, htMap, &lightListIt);
++		} else {
++			if (m_showEntireMap) {
++				htMap->setDrawOrg(0, 0);
++				htMap->setDrawWidth(htMap->getXExtent());
++				htMap->setDrawHeight(htMap->getYExtent());
++				m_heightMapRenderObj->initHeightData(htMap->getXExtent(), htMap->getYExtent(), htMap, &lightListIt);
++			} else {
++				htMap->setDrawWidth(std::min(m_partialMapSize, htMap->getXExtent()));
++				htMap->setDrawHeight(std::min(m_partialMapSize, htMap->getYExtent()));
++				m_heightMapRenderObj->initHeightData(htMap->getDrawWidth(), htMap->getDrawHeight(), htMap, &lightListIt);
++			}
++			m_heightMapRenderObj->updateViewImpassableAreas();
++		}
++		curTicks = GetTickCount() - curTicks;
++		if (curTicks < 1) curTicks = 1;
++	}
++
++	invalObjectInView(nullptr);	// update all the map objects, to account for ground changes
++
++	--m_updateCount;
++}
++
++
++// ----------------------------------------------------------------------------
++Bool WbView3dCore::initEngine(void *hwnd, Int width, Int height)
++{
++	// only want to do once per instance
++	if (m_ww3dInited) {
++		return true;
++	}
++	if (width < 1) width = 1;
++	if (height < 1) height = 1;
++	m_actualWinSize.x = width;
++	m_actualWinSize.y = height;
++	TheTacticalView = &bogusTacticalView;
++
++	m_ww3dInited = true;
++
++	WWMath::Init();
++
++	WW3D::Set_Prelit_Mode(WW3D::PRELIT_MODE_VERTEX);
++
++	initAssets();
++	WW3D::Init((HWND)hwnd);
++	WW3D::Set_Prelit_Mode( WW3D::PRELIT_MODE_LIGHTMAP_MULTI_PASS );
++	WW3D::Set_Collision_Box_Display_Mask(0x00);	///<set to 0xff to make collision boxes visible
++
++	bogusTacticalView.setWidth(m_actualWinSize.x);
++	bogusTacticalView.setHeight(m_actualWinSize.y);
++	bogusTacticalView.setOrigin(0,0);
++	if (WW3D::Set_Render_Device(0, m_actualWinSize.x, m_actualWinSize.y, 32, true, true) != WW3D_ERROR_OK)
++	{
++		// Getting the device at the default bit depth (32) didn't work, so try
++		// getting a 16 bit display.  (Voodoo 1-3 only supported 16 bit.) jba.
++		if (WW3D::Set_Render_Device(0, m_actualWinSize.x, m_actualWinSize.y, 16, true, true) != WW3D_ERROR_OK)
++		{
++			DEBUG_CRASH(("Couldn't set render device."));
++			m_ww3dInited = true;	// shutdownWW3D() releases what was made
++			shutdownWW3D();
++			return false;
++		}
++	}
++
++	WW3D::Enable_Static_Sort_Lists(true);
++	WW3D::Set_Thumbnail_Enabled(false);
++	WW3D::Set_Screen_UV_Bias( TRUE );  ///< this makes text look good :)
++
++	W3DShaderManager::init();
++	init3dScene();
++	m_camera->Set_Aspect_Ratio((float)m_actualWinSize.x/(float)m_actualWinSize.y);
++	m_layer = new LayerClass( m_scene, m_camera );
++	m_buildLayer = new LayerClass( m_baseBuildScene, m_camera );
++	m_intersector = new IntersectionClass();
++	m_drawObject = new DrawObject();
++	m_overlayScene->Add_Render_Object(m_drawObject);
++
++	TheWritableGlobalData->m_useShadowVolumes = true;
++	TheWritableGlobalData->m_useShadowDecals = true;
++	TheWritableGlobalData->m_enableBehindBuildingMarkers = false;	//this is only for the game.
++	if (TheW3DShadowManager==nullptr)
++	{	TheW3DShadowManager = new W3DShadowManager;
++		TheW3DShadowManager->init();
++	}
++	updateLights();
++	resetRenderObjects();
++
++	TheWritableGlobalData->m_useCloudMap = WbSettings::getInt("GameOptions", "cloudMap", 0);
++	WbSettings::setInt("GameOptions", "cloudMap", TheGlobalData->m_useCloudMap);	// Just in case it wasn't already there
++	DrawObject::setDoBoundaryFeedback(m_showMapBoundaries);
++	DrawObject::setDoAmbientSoundFeedback(m_showAmbientSounds);
++
++	DX8Wrapper::SetCleanupHook(this);
++	m_cleanupHookSet = true;
++	invalidateView(false);
++	return true;
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::setCenterInView(Real x, Real y)
++{
++	if (x != m_centerPt.X || y != m_centerPt.Y) {
++		m_centerPt.X = x;
++		m_centerPt.Y = y;
++		constrainCenterPt();
++		redraw();
++		updateHysteresis();
++		cameraChanged();
++	}
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::scrollInView(Real xScroll, Real yScroll, Bool end)
++{
++	m_centerPt.X += xScroll;
++	m_centerPt.Y += yScroll;
++	constrainCenterPt();
++	redraw();
++	if (end && m_doc)
++		m_doc->syncViewCenters(m_centerPt.X, m_centerPt.Y);
++	cameraChanged();
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::wheelEvent(Int zDelta)
++{
++	if (m_trackingMode != TRACK_NONE)
++		return;
++	//WST 11/21/02 New Triple speed camera zoom request by designers
++	if (getCurrentZoom() > 2.0f)
++	{
++		m_mouseWheelOffset += zDelta;
++	}
++	else if (getCurrentZoom() > 1.0f)
++	{
++		m_mouseWheelOffset += zDelta/2;
++	}
++	else
++	{
++		m_mouseWheelOffset += zDelta/8;
++	}
++	redraw();
++	updateHysteresis();
++	cameraChanged();
++}
++
++// ----------------------------------------------------------------------------
++Bool WbView3dCore::redraw()
++{
++	m_dirty = false;
++	if (m_updateCount > 0) {
++		return false;
++	}
++	if (!m_visible) {
++		return false;
++	}
++	if (!m_ww3dInited) {
++		return false;
++	}
++	if (m_heightMapRenderObj == nullptr) {
++		// no map yet (the document has not sent its height map): nothing to draw
++		return false;
++	}
++
++	setupCamera();
++
++	if (m_heightMapRenderObj) {
++		if (m_needToLoadRoads) {
++			m_heightMapRenderObj->loadRoadsAndBridges(nullptr,FALSE);
++			m_heightMapRenderObj->worldBuilderUpdateBridgeTowers( m_assetManager, m_scene );
++			m_needToLoadRoads = false;
++		}
++		++m_updateCount;
++		RefRenderObjListIterator lightListIt(&m_lightList);
++		m_heightMapRenderObj->updateCenter(m_camera, &m_cameraTarget, &lightListIt);
++		m_heightMapRenderObj->On_Frame_Update();
++		--m_updateCount;
++	}
++	if (m_drawObject) {
++		m_drawObject->setDrawObjects(m_showObjects,
++			m_showWaypoints || WaypointTool::isActive(),
++			m_showPolygonTriggers || PolygonTool::isActive(),
++			m_showBoundingBoxes, m_showSightRanges, m_showWeaponRanges, m_showSoundCircles, m_highlightTestArt, m_showLetterbox);
++	}
++
++	WW3D::Update_Logic_Frame_Time(TheFramePacer->getLogicTimeStepMilliseconds());
++	WW3D::Sync(WW3D::Get_Fractional_Sync_Milliseconds() >= WWSyncMilliseconds);
++
++	m_buildRedMultiplier += (GetTickCount()-m_time)/500.0f;
++	if (m_buildRedMultiplier>4.0f || m_buildRedMultiplier<0) {
++		m_buildRedMultiplier = 0;
++	}
++
++	render();
++
++	TheFramePacer->update();
++
++	m_time = ::GetTickCount();
++	return true;
++}
++
++// ----------------------------------------------------------------------------
++// Input. The MFC handlers were WbView::OnLButtonDown etc. (wbview.cpp).
++// ----------------------------------------------------------------------------
++
++void WbView3dCore::mouseDownEvent(TTrackingMode m, CPoint viewPt)
++{
++	// can happen if you press 2 mouse buttons.
++	if (m_trackingMode != TRACK_NONE || !m_doc)
++		return;
++
++	captureMouse(true);
++	m_mouseDownPoint = viewPt;
++	viewToDocCoords(viewPt, &m_mouseDownDocPoint);
++	m_trackingMode = m;
++	WbApp::instance()->updateCurTool(m == TRACK_R || m == TRACK_M);
++	WbApp::instance()->lockCurTool();
++	// If we have a tool, invoke it's mouse down method.
++	if (WbApp::instance()->getCurTool()) {
++		WbApp::instance()->getCurTool()->mouseDown(m, viewPt, this, m_doc);
++	}
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::mouseMoveEvent(CPoint viewPt)
++{
++	if (!m_doc)
++		return;
++	TTrackingMode m = m_trackingMode;
++	if (m_trackingMode == TRACK_NONE) {
++		// Don't lock while the mouse is up.
++		m_doLockAngle = false;
++	} else {
++		m_doLockAngle = m_lockAngle;
++	}
++	if (m_trackingMode == m && m != TRACK_NONE) {
++		WbApp::instance()->updateCurTool(false);
++		if (WbApp::instance()->getCurTool()) {
++			WbApp::instance()->getCurTool()->mouseMoved(m, viewPt, this, m_doc);
++		}
++	}
++	mouseStatusText(viewPt);
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::mouseStatusText(CPoint viewPt)
++{
++	WbShell *shell = WbShell::get();
++	if (!shell || !m_doc || !m_doc->GetHeightMap())
++		return;
++	char buf[512];
++	if (m_doRulerFeedback != RULER_NONE) {
++		// If the user is measuring stuff, no need to do the rest of the text.
++		if (m_doRulerFeedback == RULER_CIRCLE) {
++			snprintf(buf, sizeof(buf), "Diameter (in feet): %f", m_rulerLength * 2.0f);
++		} else {
++			snprintf(buf, sizeof(buf), "Length (in feet): %f", m_rulerLength);
++		}
++		shell->setMessageText(buf);
++		return;
++	}
++
++	// Generate the status text display with coordinates and height.
++	Coord3D cpt;
++	viewToDocCoords(viewPt, &cpt);
++
++	MapObject *pObj = MapObject::getFirstMapObject();
++	Int totalObjects = 0;
++	Int totalWaypoints = 0;
++	Int numSelected = 0;
++	while(pObj) {
++		if (pObj->isSelected()) {
++			numSelected++;
++		}
++		const Int flagsWeDontWant = FLAG_ROAD_FLAGS | FLAG_ROAD_CORNER_ANGLED | FLAG_BRIDGE_FLAGS | FLAG_ROAD_CORNER_TIGHT | FLAG_ROAD_JOIN;
++		Int flags = pObj->getFlags();
++		if (!(pObj->isWaypoint() || (flags & flagsWeDontWant) != 0))
++			++totalObjects;
++		else
++			++totalWaypoints;
++
++		pObj = pObj->getNext();
++	}
++
++	// See if the cursor is over an object.
++	pObj = MapObject::getFirstMapObject();
++	while (pObj) {
++		if (picked(pObj, cpt)) {
++			break;
++		}
++		pObj = pObj->getNext();
++	}
++	if (pObj==nullptr) {
++		pObj = picked3dObjectInView(viewPt);
++	}
++	Real height = TheTerrainRenderObject ? TheTerrainRenderObject->getHeightMapHeight(cpt.x, cpt.y, nullptr) : 0.0f;
++	std::string str;
++	snprintf(buf, sizeof(buf), "%d object(s), %d waypoint(s), (%.2f,%.2f), height %.2f", totalObjects, totalWaypoints, cpt.x, cpt.y, height);
++	str = buf;
++	if (numSelected) {
++		snprintf(buf, sizeof(buf), "(%d selected) ", numSelected);
++		str += buf;
++	}
++	if (pObj) {
++		// If we have an object, add the object's name and index to the status.
++		const char *pName;
++		const char *pFullName = pObj->getName().str();
++		Coord3D loc = *pObj->getLocation();
++		pName = pFullName;
++		while (*pFullName) {
++			if (*pFullName == '/') {
++				pName = pFullName+1;
++			}
++			pFullName++;
++		}
++
++		Bool exists;
++		AsciiString objectID = pObj->getProperties()->getAsciiString(TheKey_uniqueID, &exists);
++		snprintf(buf, sizeof(buf), " - object %s(%.2f,%.2f)", exists ? objectID.str() : pName, loc.x, loc.y);
++		str += buf;
++	}
++	shell->setMessageText(str.c_str());
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::mouseUpEvent(TTrackingMode m, CPoint viewPt)
++{
++	if (m_trackingMode == TRACK_NONE || !m_doc)
++		return;
++	if (m_captured)
++		captureMouse(false);
++
++	// If we were tracking a tool, call its mouseup method.
++	if (WbApp::instance()->getCurTool()) {
++		WbApp::instance()->getCurTool()->mouseUp(m, viewPt, this, m_doc);
++		WorldHeightMapEdit *pMap = m_doc->GetHeightMap();
++		if (pMap) {
++			// The MFC view raised IDS_TOO_MANY_TILES / IDS_TOO_MANY_BLENDS message boxes here; the Qt shell has no
++			// such hook yet, so the status line gets the text.
++			if (WbShell *shell = WbShell::get()) {
++				if (pMap->tooManyTextures())
++					shell->setMessageText("Too many tile textures in this map.");
++				if (pMap->tooManyBlends())
++					shell->setMessageText("Too many texture blends in this map.");
++			}
++			pMap->clearStatus();
++		}
++	}
++	WbApp::instance()->unlockCurTool();
++	// We don't update the tool while tracking down, wouldn't want the eyedropper
++	// to suddenly turn into the flood fill tool, so now we update in case a key
++	// was released while tracking.
++	WbApp::instance()->updateCurTool(false);
++	m_trackingMode = TRACK_NONE;
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::deleteSelection()
++{
++	if (!m_doc)
++		return;
++	if (PolygonTool::isActive() || m_showPolygonTriggers) {
++		if (PolygonTool::deleteSelectedPolygon()) {
++			return;
++		}
++	}
++	// create a delete undoable.
++	DeleteObjectUndoable *pUndo = new DeleteObjectUndoable(m_doc);
++	// Execute it.
++	m_doc->AddAndDoUndoable(pUndo);
++	REF_PTR_RELEASE(pUndo); // belongs to the document now.
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::keyDownEvent(Int virtualKey)
++{
++	if (virtualKey == 0x2E /*VK_DELETE*/ || virtualKey == 0x08 /*VK_BACK*/) {
++		deleteSelection();
++	}
++	WbApp::instance()->updateCurTool(false);
++	if (WbApp::instance()->getCurTool())
++		WbApp::instance()->getCurTool()->setCursor();
++}
++
++void WbView3dCore::keyUpEvent(Int)
++{
++	WbApp::instance()->updateCurTool(false);
++	if (WbApp::instance()->getCurTool())
++		WbApp::instance()->getCurTool()->setCursor();
++}
++
++// ----------------------------------------------------------------------------
++TPickedStatus WbView3dCore::picked(MapObject *pObj, Coord3D docPt)
++{
++	Coord3D cloc = *pObj->getLocation();
++	if (!m_showObjects && !pObj->isWaypoint()) {
++		return PICK_NONE;
++	}
++	if (!m_showWaypoints && !WaypointTool::isActive() && pObj->isWaypoint()) {
++		return PICK_NONE;
++	}
++
++	Bool doArrow = pObj->isSelected();
++	// Check and see if we are within 1/2 cell size of the center.
++	Coord3D cpt = docPt;
++	cpt.x -= cloc.x;
++	cpt.y -= cloc.y;
++	cpt.z = 0;
++	if (cpt.length() < 0.5f*MAP_XY_FACTOR+m_hysteresis) {
++		return PICK_CENTER;
++	}
++	if (pObj->getFlag(FLAG_ROAD_FLAGS) ||  pObj->getFlag(FLAG_BRIDGE_FLAGS) || pObj->isWaypoint()) {
++		doArrow = false;
++	}
++	// Check and see if we are within 1 cell size of the center.
++	if (doArrow && cpt.length() < 1.5f*MAP_XY_FACTOR+m_hysteresis) {
++		return PICK_ARROW;
++	}
++	return PICK_NONE;
++}
++
++// ----------------------------------------------------------------------------
++WbPickResult WbView3dCore::pickAt(CPoint pt)
++{
++	WbPickResult r;
++	if (!m_ww3dInited || !m_camera)
++		return r;
++	Coord3D p;
++	p.zero();
++	if (TheTerrainRenderObject) {
++		// A terrain-only pick; the tool pick (viewToDocCoords) may follow a locked tool's plane instead.
++		r.terrainHit = viewToDocCoords(pt, &p, false);
++		r.position = p;
++		r.position.z = TheTerrainRenderObject->getHeightMapHeight(p.x, p.y, nullptr);
++	}
++	MapObject *obj = nullptr;
++	// 2D icon style pick first (waypoints, objects without a model), then the 3D intersection.
++	for (MapObject *o = MapObject::getFirstMapObject(); o; o = o->getNext()) {
++		if (picked(o, p) != PICK_NONE) {
++			obj = o;
++			break;
++		}
++	}
++	if (!obj)
++		obj = picked3dObjectInView(pt);
++	if (obj) {
++		r.object = obj;
++		r.objectName = obj->getName();
++		Bool exists = false;
++		AsciiString id = obj->getProperties()->getAsciiString(TheKey_uniqueID, &exists);
++		if (exists)
++			r.objectId = id;
++	}
++	return r;
++}
++
++//=============================================================================
++// WbView3dCore::picked3dObjectInView
++//=============================================================================
++/** Returns true if the pixel location picks the object. */
++//=============================================================================
++MapObject *WbView3dCore::picked3dObjectInView(CPoint viewPt)
++{
++	if (!m_camera) return nullptr;
++	// This code picks on all 3d objects.
++	if (m_intersector && m_layer) {
++		ClientRect client;
++		GetClientRect(&client);
++		float logX = (Real)viewPt.x / (Real)client.Width();
++		float logY = (Real)viewPt.y / (Real)client.Height();
++		//m_intersector->Result.CollisionType = COLLISION_TYPE_0|COLLISION_TYPE_1;
++		// do the intersection using W3D intersector class
++		Bool hit = m_intersector->Intersect_Screen_Point_Layer( logX, logY, *m_layer );
++		if( hit )
++		{
++			MapObject *pObj;
++			for (pObj = MapObject::getFirstMapObject(); pObj; pObj = pObj->getNext()) {
++				if (pObj->getRenderObj() == m_intersector->Result.IntersectedRenderObject) {
++					return pObj;
++				}
++			}
++		}
++	}
++
++	return nullptr;
++}
++
++//=============================================================================
++// WbView3dCore::pickedBuildObjectInView
++//=============================================================================
++/** Returns true if the pixel location picks the object. */
++//=============================================================================
++BuildListInfo *WbView3dCore::pickedBuildObjectInView(CPoint viewPt)
++{
++	if (!m_camera) return nullptr;
++	Coord3D cpt;
++	Int i;
++	viewToDocCoords(viewPt, &cpt, false);
++ 	for (i=0; i<TheSidesList->getNumSides(); i++) {
++		SidesInfo *pSide = TheSidesList->getSideInfo(i);
++		for (BuildListInfo *pBuild = pSide->getBuildList(); pBuild; pBuild = pBuild->getNext()) {
++			Coord3D center = *pBuild->getLocation();
++			center.x -= cpt.x;
++			center.y -= cpt.y;
++			center.z = 0;
++			Real len = center.length();
++			// Check and see if we are within 1.5 cell size of the center.
++			if (len < 1.5f*MAP_XY_FACTOR) {
++				return pBuild;
++			}
++		}
++	}
++	// This code picks on all 3d build objects.
++	if (m_intersector && m_buildLayer) {
++		ClientRect client;
++		GetClientRect(&client);
++		float logX = (Real)viewPt.x / (Real)client.Width();
++		float logY = (Real)viewPt.y / (Real)client.Height();
++
++		// do the intersection using W3D intersector class
++		Bool hit = m_intersector->Intersect_Screen_Point_Layer( logX, logY, *m_buildLayer );
++		if( hit ) {
++ 			for (i=0; i<TheSidesList->getNumSides(); i++) {
++				SidesInfo *pSide = TheSidesList->getSideInfo(i);
++				for (BuildListInfo *pBuild = pSide->getBuildList(); pBuild; pBuild = pBuild->getNext()) {
++					if (pBuild->getRenderObj() == m_intersector->Result.IntersectedRenderObject) {
++						return pBuild;
++					}
++				}
++			}
++		}
++	}
++
++	return nullptr;
++}
++
++// ----------------------------------------------------------------------------
++Bool WbView3dCore::viewToDocCoords(CPoint curPt, Coord3D *newPt, Bool constrain)
++{
++	if (!m_camera) return false;
++	DEBUG_ASSERTCRASH((this),("oops"));
++//	const Int VIEW_BORDER = 3000;  // keeps you from falling off the edge of the world.
++	Bool result = false;
++	ClientRect client;
++	GetClientRect(&client);
++
++	// get our "logical" or relative screen coords
++	float logX = (Real)curPt.x / (Real)client.Width();
++	float logY = (Real)curPt.y / (Real)client.Height();
++	Vector3 intersection(0,0,0);
++	// determine the ray corresponding to the camera and distance to projection plane
++	Matrix3D camera_matrix = m_camera->Get_Transform();
++
++	Vector3 camera_location  = m_camera->Get_Position();
++
++	Vector3 rayLocation;
++	Vector3 rayDirection;
++	Vector3 rayDirectionPt;
++	// the projected ray has the same origin as the camera
++	rayLocation = camera_location;
++	// determine the location of the screen coordinate in camera-model space
++	const ViewportClass &viewport = m_camera->Get_Viewport();
++
++	Vector2 min,max;
++	m_camera->Get_View_Plane(min,max);
++	float xscale = (max.X - min.X);
++	float yscale = (max.Y - min.Y);
++
++	float zmod = -1.0; // Scene->vpd; // Note: view plane distance is now always 1.0 from the camera
++	float xmod = (-logX + 0.5 + viewport.Min.X) * zmod * xscale;// / aspect;
++	float ymod = (logY - 0.5 - viewport.Min.Y) * zmod * yscale;// * aspect;
++
++	// transform the screen coordinates by the camera's matrix into world coordinates.
++	float x = zmod * camera_matrix[0][2] + xmod * camera_matrix[0][0] + ymod * camera_matrix[0][1];
++	float y = zmod * camera_matrix[1][2] + xmod * camera_matrix[1][0] + ymod * camera_matrix[1][1];
++	float z = zmod * camera_matrix[2][2] + xmod * camera_matrix[2][0] + ymod * camera_matrix[2][1];
++
++	rayDirection.Set(x,y,z);
++	rayDirection.Normalize();
++	float MaxDistance =  m_camera->Get_Depth()*MAP_XY_FACTOR;
++	rayDirectionPt = rayLocation + rayDirection*MaxDistance;
++
++	LineSegClass ray(rayLocation, rayDirectionPt);
++
++	// Note - there are 2 ways to track.  One is for tools (like paint texture)
++	// that follow the terrain.  They want to track the terrain, so the texturing
++	// follows the cursor.  Most tools, however, don't want to jump up & down clifs
++	// and such.  So they use a fixed z plane when tracking, so things don't move
++	// depending what you move over.
++	Bool followTerrain = true;
++	if (WbApp::instance()->isCurToolLocked()) {
++		followTerrain = WbApp::instance()->getCurTool()->followsTerrain();
++	}
++	if (followTerrain && TheTerrainRenderObject) {
++		CastResultStruct castResult;
++		RayCollisionTestClass rayCollide(ray, &castResult) ;
++		if( TheTerrainRenderObject->Cast_Ray(rayCollide) )
++		{
++			// get the point of intersection according to W3D
++			intersection = castResult.ContactPoint;
++			m_curTrackingZ = intersection.Z;
++			result = true;
++		}
++	}
++	if (!result) {
++		intersection.X = Vector3::Find_X_At_Z(m_curTrackingZ, rayLocation, rayDirectionPt);
++		intersection.Y = Vector3::Find_Y_At_Z(m_curTrackingZ, rayLocation, rayDirectionPt);
++		result = true;
++	}
++	newPt->x = intersection.X;
++	newPt->y = intersection.Y;
++	newPt->z = MAGIC_GROUND_Z;
++	if (constrain) {
++#if 1
++		if (m_doLockAngle) {
++			Real dy = fabs(m_mouseDownDocPoint.y - newPt->y);
++			Real dx = fabs(m_mouseDownDocPoint.x - newPt->x);
++			if (dx>2*dy) {
++				// lock to dx.
++				newPt->y = m_mouseDownDocPoint.y;
++			} else if (dy>2*dx) {
++				//lock to dy.
++				newPt->x = m_mouseDownDocPoint.x;
++			} else {
++				// Lock to 45 degree.
++				dx = (dx+dy)/2;
++				dy = dx;
++				if (newPt->x < m_mouseDownDocPoint.x) dx = -dx;
++				if (newPt->y < m_mouseDownDocPoint.y) dy = -dy;
++				newPt->x = m_mouseDownDocPoint.x+dx;
++				newPt->y = m_mouseDownDocPoint.y+dy;
++			}
++		}
++#else
++		if (m_cameraAngle > PI) {
++			m_cameraAngle -= 2*PI;
++		}
++		if (m_cameraAngle < -PI) {
++			m_cameraAngle += 2*PI;
++		}
++		Bool flip = false;
++		// If we are looking sideways, flip the locks.
++		if (PI/4<m_cameraAngle && m_cameraAngle < 3*PI/4) {
++			flip = true;
++		}
++		if (-PI/4>m_cameraAngle && m_cameraAngle > -3*PI/4) {
++			flip = true;
++		}
++
++		if (flip) {
++			if (m_doLockVertical) {
++				newPt->y = m_mouseDownDocPoint.y;
++			} else if (m_doLockHorizontal) {
++				newPt->x = m_mouseDownDocPoint.x;
++			}
++		} else {
++			if (m_doLockHorizontal) {
++				newPt->y = m_mouseDownDocPoint.y;
++			} else if (m_doLockVertical) {
++				newPt->x = m_mouseDownDocPoint.x;
++			}
++		}
++#endif
++	}
++	return result;
++}
++
++// ----------------------------------------------------------------------------
++Bool WbView3dCore::viewToDocCoordZ(CPoint curPt, Coord3D *newPt, Real theZ)
++{
++	if (!m_camera) return false;
++	DEBUG_ASSERTCRASH((this),("oops"));
++	ClientRect client;
++	GetClientRect(&client);
++
++	// get our "logical" or relative screen coords
++	float logX = (Real)curPt.x / (Real)client.Width();
++	float logY = (Real)curPt.y / (Real)client.Height();
++	Vector3 intersection(0,0,0);
++	// determine the ray corresponding to the camera and distance to projection plane
++	Matrix3D camera_matrix = m_camera->Get_Transform();
++
++	Vector3 camera_location  = m_camera->Get_Position();
++
++	Vector3 rayLocation;
++	Vector3 rayDirection;
++	Vector3 rayDirectionPt;
++	// the projected ray has the same origin as the camera
++	rayLocation = camera_location;
++	// determine the location of the screen coordinate in camera-model space
++	const ViewportClass &viewport = m_camera->Get_Viewport();
++
++	Vector2 min,max;
++	m_camera->Get_View_Plane(min,max);
++	float xscale = (max.X - min.X);
++	float yscale = (max.Y - min.Y);
++
++	float zmod = -1.0; // Scene->vpd; // Note: view plane distance is now always 1.0 from the camera
++	float xmod = (-logX + 0.5 + viewport.Min.X) * zmod * xscale;// / aspect;
++	float ymod = (logY - 0.5 - viewport.Min.Y) * zmod * yscale;// * aspect;
++
++	// transform the screen coordinates by the camera's matrix into world coordinates.
++	float x = zmod * camera_matrix[0][2] + xmod * camera_matrix[0][0] + ymod * camera_matrix[0][1];
++	float y = zmod * camera_matrix[1][2] + xmod * camera_matrix[1][0] + ymod * camera_matrix[1][1];
++	float z = zmod * camera_matrix[2][2] + xmod * camera_matrix[2][0] + ymod * camera_matrix[2][1];
++
++	rayDirection.Set(x,y,z);
++	rayDirection.Normalize();
++	float MaxDistance =  m_camera->Get_Depth()*MAP_XY_FACTOR;
++	rayDirectionPt = rayLocation + rayDirection*MaxDistance;
++
++	LineSegClass ray(rayLocation, rayDirectionPt);
++
++	intersection.X = Vector3::Find_X_At_Z(theZ, rayLocation, rayDirectionPt);
++	intersection.Y = Vector3::Find_Y_At_Z(theZ, rayLocation, rayDirectionPt);
++
++	newPt->x = intersection.X;
++	newPt->y = intersection.Y;
++	newPt->z = theZ;
++	return true;
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::updateHysteresis()
++{
++	if (!m_camera) return;
++	ClientRect client;
++	GetClientRect(&client);
++	CPoint curPt;
++	curPt.x = (client.left+client.right)/2;
++	curPt.y = (client.bottom+client.top)/2;
++	// get our "logical" or relative screen coords
++	float logX = (Real)curPt.x / (Real)client.Width();
++	float logY = (Real)curPt.y / (Real)client.Height();
++	Vector3 intersection(0,0,0);
++	// determine the ray corresponding to the camera and distance to projection plane
++	Matrix3D camera_matrix = m_camera->Get_Transform();
++
++	Vector3 camera_location  = m_camera->Get_Position();
++
++	Vector3 rayLocation;
++	Vector3 rayDirection;
++	Vector3 rayDirectionPt;
++	// the projected ray has the same origin as the camera
++	rayLocation = camera_location;
++	// determine the location of the screen coordinate in camera-model space
++	const ViewportClass &viewport = m_camera->Get_Viewport();
++
++	Vector2 min,max;
++	m_camera->Get_View_Plane(min,max);
++	float xscale = (max.X - min.X);
++	float yscale = (max.Y - min.Y);
++
++	float zmod = -1.0; // Scene->vpd; // Note: view plane distance is now always 1.0 from the camera
++	float xmod = (-logX + 0.5 + viewport.Min.X) * zmod * xscale;// / aspect;
++	float ymod = (logY - 0.5 - viewport.Min.Y) * zmod * yscale;// * aspect;
++
++	// transform the screen coordinates by the camera's matrix into world coordinates.
++	float x = zmod * camera_matrix[0][2] + xmod * camera_matrix[0][0] + ymod * camera_matrix[0][1];
++	float y = zmod * camera_matrix[1][2] + xmod * camera_matrix[1][0] + ymod * camera_matrix[1][1];
++	float z = zmod * camera_matrix[2][2] + xmod * camera_matrix[2][0] + ymod * camera_matrix[2][1];
++
++	rayDirection.Set(x,y,z);
++	rayDirectionPt = rayLocation + rayDirection;
++
++	intersection.X = Vector3::Find_X_At_Z(m_curTrackingZ, rayLocation, rayDirectionPt);
++	intersection.Y = Vector3::Find_Y_At_Z(m_curTrackingZ, rayLocation, rayDirectionPt);
++
++	// Calculate the point offset by 3 pixels.
++	logX = (Real)(curPt.x+3) / (Real)client.Width();
++	Vector3 offset(0,0,0);
++
++	xmod = (-logX + 0.5 + viewport.Min.X) * zmod * xscale;// / aspect;
++	ymod = (logY - 0.5 - viewport.Min.Y) * zmod * yscale;// * aspect;
++
++	// transform the screen coordinates by the camera's matrix into world coordinates.
++	x = zmod * camera_matrix[0][2] + xmod * camera_matrix[0][0] + ymod * camera_matrix[0][1];
++	y = zmod * camera_matrix[1][2] + xmod * camera_matrix[1][0] + ymod * camera_matrix[1][1];
++	z = zmod * camera_matrix[2][2] + xmod * camera_matrix[2][0] + ymod * camera_matrix[2][1];
++	rayDirection.Set(x,y,z);
++	rayDirectionPt = rayLocation + rayDirection;
++	offset.X = Vector3::Find_X_At_Z(m_curTrackingZ, rayLocation, rayDirectionPt);
++	offset.Y = Vector3::Find_Y_At_Z(m_curTrackingZ, rayLocation, rayDirectionPt);
++	offset = offset - intersection;
++	m_hysteresis = offset.Length();
++
++	logX = (Real)(curPt.x) / (Real)client.Width();
++	logY = (Real)(curPt.y+3) / (Real)client.Height();
++
++	xmod = (-logX + 0.5 + viewport.Min.X) * zmod * xscale;// / aspect;
++	ymod = (logY - 0.5 - viewport.Min.Y) * zmod * yscale;// * aspect;
++
++	// transform the screen coordinates by the camera's matrix into world coordinates.
++	x = zmod * camera_matrix[0][2] + xmod * camera_matrix[0][0] + ymod * camera_matrix[0][1];
++	y = zmod * camera_matrix[1][2] + xmod * camera_matrix[1][0] + ymod * camera_matrix[1][1];
++	z = zmod * camera_matrix[2][2] + xmod * camera_matrix[2][0] + ymod * camera_matrix[2][1];
++	rayDirection.Set(x,y,z);
++	rayDirectionPt = rayLocation + rayDirection;
++	offset.X = Vector3::Find_X_At_Z(m_curTrackingZ, rayLocation, rayDirectionPt);
++	offset.Y = Vector3::Find_Y_At_Z(m_curTrackingZ, rayLocation, rayDirectionPt);
++	offset = offset - intersection;
++	if (m_hysteresis < offset.Length()) m_hysteresis = offset.Length();
++
++	CPoint pt1, pt2;
++	Coord3D loc;
++	loc.x = intersection.X;
++	loc.y = intersection.Y;
++	loc.z = intersection.Z;
++	this->docToViewCoords(loc, &pt1);
++	loc.x += MAP_XY_FACTOR*0.4f;
++	loc.y += MAP_XY_FACTOR*0.4f;
++	this->docToViewCoords(loc, &pt2);
++	Int dx = pt1.x-pt2.x;
++	if (dx<0) dx = -dx;
++	Int dy = pt1.y-pt2.y;
++	if (dy<0) dy = -dy;
++	if (dx<dy) dx = dy;
++	if (dx<4) dx = 3;
++	m_pickPixels = dx+3;
++
++}
++
++// ----------------------------------------------------------------------------
++Bool WbView3dCore::docToViewCoords(Coord3D curPt, CPoint* newPt)
++{
++	if (!m_camera) return false;
++	Bool coordInsideFrustum = true;
++	Vector3 world;
++	Vector3 screen;
++	newPt->x = -1000;
++	newPt->y = -1000;
++	if (m_heightMapRenderObj) {
++		curPt.z += m_heightMapRenderObj->getHeightMapHeight(curPt.x, curPt.y, nullptr);
++	}
++
++	world.Set( curPt.x, curPt.y, curPt.z );
++	if (m_camera->Project( screen, world ) != CameraClass::INSIDE_FRUSTUM) {
++		coordInsideFrustum = false;
++	} else {
++		coordInsideFrustum = true;
++	}
++
++	ClientRect rClient;
++	GetClientRect(&rClient);
++
++	//
++	// note that the screen coord returned from the project W3D camera
++	// gave us a screen coords that range from (-1,-1) bottom left to
++	// (1,1) top right ... we are turning that into (0,0) upper left
++	// coords now
++	//
++	Int sx, sy;
++	W3DLogicalScreenToPixelScreen( screen.X, screen.Y,
++																 &sx, &sy,
++																 rClient.right-rClient.left, rClient.bottom-rClient.top );
++
++	newPt->x = rClient.left + sx;
++	newPt->y = rClient.top + sy;
++
++	return coordInsideFrustum;
++}
++// ----------------------------------------------------------------------------
++void WbView3dCore::render()
++{
++	++m_updateCount;
++
++	if (WW3D::Begin_Render(true,true,Vector3(0.5f,0.5f,0.5f), TheWaterTransparency->m_minWaterOpacity) == WW3D_ERROR_OK)
++	{
++
++		DEBUG_ASSERTCRASH((m_heightMapRenderObj),("oops"));
++
++
++		if (m_heightMapRenderObj) {
++			m_heightMapRenderObj->Set_Hidden((m_showTerrain ? 0 : 1));
++			m_heightMapRenderObj->doTextures(true);
++		}
++		m_scene->Set_Polygon_Mode(SceneClass::FILL);
++		// Render 3D scene
++		WW3D::Render(m_scene,m_camera);
++		Vector3 amb = m_baseBuildScene->Get_Ambient_Light();
++		Vector3 newAmb(amb);
++		Real mul = m_buildRedMultiplier;
++		if (mul>2.0f) mul = 4.0f-mul;
++		Real gMul = 2.0-mul;
++		newAmb.X *= mul;
++		newAmb.Y *= gMul;
++		if (newAmb.X>1) newAmb.X = 1;
++		m_baseBuildScene->Set_Ambient_Light(newAmb);
++		WW3D::Render(m_baseBuildScene,m_camera);
++		m_baseBuildScene->Set_Ambient_Light(amb);
++
++		if (m_showWireframe) {
++			if (m_heightMapRenderObj) {
++				m_heightMapRenderObj->doTextures(false);
++				m_scene->Set_Polygon_Mode(SceneClass::LINE);
++				// Render 3D scene
++				WW3D::Render(m_scene,m_camera);
++				WW3D::Render(m_baseBuildScene,m_camera);
++				m_heightMapRenderObj->doTextures(true);
++			}
++		}
++		if (m_showObjToolTrackingObj && m_objectToolTrackingObj) {
++			m_transparentObjectsScene->Add_Render_Object(m_objectToolTrackingObj);
++			DX8TextureCategoryClass::SetForceMultiply(true);
++			TheDX8MeshRenderer.Enable_Lighting(false);
++			Real lightLevel = 1.0f;
++			m_transparentObjectsScene->Set_Ambient_Light(Vector3(lightLevel,lightLevel,lightLevel));
++			WW3D::Render(m_transparentObjectsScene, m_camera);
++			TheDX8MeshRenderer.Enable_Lighting(true);
++			DX8TextureCategoryClass::SetForceMultiply(false);
++			m_transparentObjectsScene->Remove_Render_Object(m_objectToolTrackingObj);
++		}
++
++		// Draw the 3d obj icons on top of the rest of the data.
++		WW3D::Render(m_overlayScene,m_camera);
++		//if (mytext) mytext->Render();
++
++
++		WW3D::End_Render();
++	}
++	--m_updateCount;
++}
++// ----------------------------------------------------------------------------
++void WbView3dCore::setDefaultCamera()
++{
++
++	m_mouseWheelOffset = 0;
++	m_cameraAngle = 0;
++	m_FXPitch = 1.0f;
++	if (m_centerPt.X < 0) m_centerPt.X = 0;
++	if (m_centerPt.Y < 0) m_centerPt.Y = 0;
++	WbDocument *pDoc = m_doc;
++	if (pDoc) {
++		WorldHeightMapEdit *pMap = pDoc->GetHeightMap();
++		if (pMap) {
++			if (m_centerPt.X > pMap->getXExtent()) {
++				m_centerPt.X = pMap->getXExtent();
++			}
++			if (m_centerPt.Y > pMap->getYExtent()) {
++				m_centerPt.Y = pMap->getYExtent();
++			}
++		}
++	}
++	m_groundLevel = 10.0;
++	Coord3D pos;
++	pos.x = m_centerPt.X;
++	pos.y = m_centerPt.Y;
++	pos.z = m_centerPt.Z;
++	AsciiString startingCamName = TheNameKeyGenerator->keyToName(TheKey_InitialCameraPosition);
++	MapObject *pMapObj = MapObject::getFirstMapObject();
++	while (pMapObj) {
++		if (pMapObj->isWaypoint()) {
++			if (startingCamName == pMapObj->getWaypointName()) {
++				pos = *pMapObj->getLocation();
++			}
++		}
++		pMapObj = pMapObj->getNext();
++	}
++
++	if (m_heightMapRenderObj) {
++		m_groundLevel = m_heightMapRenderObj->getHeightMapHeight(pos.x, pos.y, nullptr);
++	}
++
++	//m_cameraOffset.z = m_groundLevel+TheGlobalData->m_cameraHeight;
++	m_cameraOffset.z = m_groundLevel+TheGlobalData->m_maxCameraHeight;
++	m_cameraOffset.y = -(m_cameraOffset.z / tan(TheGlobalData->m_cameraPitch * (PI / 180.0)));
++	m_cameraOffset.x = -(m_cameraOffset.y * tan(TheGlobalData->m_cameraYaw * (PI / 180.0)));
++
++	m_cameraOffset.x *= 1.0f;
++	m_cameraOffset.y *= 1.0f;
++	m_cameraOffset.z *= 1.0f;
++	/*
++	m_cameraOffset.x *= TheGlobalData->m_maxZoom;
++	m_cameraOffset.y *= TheGlobalData->m_maxZoom;
++	m_cameraOffset.z *= TheGlobalData->m_maxZoom;
++	*/
++
++	redraw();
++	cameraChanged();
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::rotateCamera(Real delta)
++{
++	if (m_projection) return; // camera doesn't rotate in top down view.
++	m_cameraAngle += delta;
++	redraw();
++	cameraChanged();
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::pitchCamera(Real delta)
++{
++	if (m_projection) return; // camera doesn't pitch in top down view.
++	m_FXPitch += delta;
++	redraw();
++	cameraChanged();
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::setCameraPitch(Real absolutePitch)
++{
++	if (m_projection) return; // camera doesn't pitch in top down view.
++	m_FXPitch = absolutePitch;
++	redraw();
++	cameraChanged();
++}
++
++// ----------------------------------------------------------------------------
++Real WbView3dCore::getCameraPitch() const
++{
++	return m_FXPitch;
++}
++
++
++//WST 10.17.2002 ----------------------------------------------------------------------------
++Real WbView3dCore::getCurrentZoom() const
++{
++	float zOffset = - m_mouseWheelOffset / 1200; //WST 11/21/02 new triple speed camera zoom.
++	Real zoom = 1.0f;
++	if (zOffset != 0) {
++		Real zPos = (m_cameraOffset.length()-m_groundLevel)/m_cameraOffset.length();
++		Real zAbs = zOffset + zPos;
++		if (zAbs<0) zAbs = -zAbs;
++		if (zAbs<0.01) zAbs = 0.01f;
++		//DEBUG_LOG(("zOffset = %.2f, zAbs = %.2f, zPos = %.2f", zOffset, zAbs, zPos));
++		if (zOffset > 0) {
++			zOffset *= zAbs;
++		}	else if (zOffset < -0.3f) {
++			zOffset = -0.15f + zOffset/2.0f;
++		}
++		if (zOffset < -0.6f) {
++			zOffset = -0.3f + zOffset/2.0f;
++		}
++		//DEBUG_LOG(("zOffset = %.2f", zOffset));
++		zoom = zAbs;
++	}
++	return zoom;
++}
++
++// ----------------------------------------------------------------------------
++void WbView3dCore::showDocumentHeightMap()
++{
++	if (!m_ww3dInited || !m_doc || !m_doc->GetHeightMap())
++		return;
++	IRegion2D all;
++	all.lo.x = all.lo.y = all.hi.x = all.hi.y = 0;
++	updateHeightMapInView(m_doc->GetHeightMap(), false, all);
++	resetRenderObjects();
++	invalObjectInView(nullptr);
++	setDefaultCamera();
++	invalidateView(false);
++}
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbView3dCore.h b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbView3dCore.h
+new file mode 100644
+index 0000000..95d8efe
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbView3dCore.h
+@@ -0,0 +1,318 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// WbView3dCore.h: the 3D view of the editor without MFC and without Qt (S7 of docs/worldbuilder-qt/PLAN.md).
++//
++// Origin: the state and the engine-facing code of WbView (wbview.cpp) and WbView3d (wbview3d.cpp), Steven Johnson,
++// Aug 2001, EA's WorldBuilder. The MFC message handlers and menu commands are not here; the widget calls the
++// methods below instead (see docs/worldbuilder-qt/S7-DESIGN.md). The MFC build keeps wbview3d.cpp unchanged.
++//
++// Rallypoint: written for S7 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++//
++// Threading: everything here runs on the thread that called WbApp::init (the Qt GUI thread).
++
++#pragma once
++
++#include "Lib/BaseType.h"
++#include "rendobj.h"
++#include "robjlist.h"
++#include "Common/GameType.h"
++#include "Common/GlobalData.h"
++#include "Common/ModelState.h"
++#include "Common/AsciiString.h"
++#include "dx8wrapper.h"
++#include "Tool.h"
++#include "wb_viewport.h"
++
++#include <functional>
++
++enum BodyDamageType CPP_11(: Int);
++
++class WorldHeightMap;
++class WorldHeightMapEdit;
++class LayerClass;
++class IntersectionClass;
++class W3DAssetManager;
++class SkeletonSceneClass;
++class CameraClass;
++class WBHeightMap;
++class LightClass;
++class MapObject;
++class DrawObject;
++class BuildListInfo;
++class WbDocument;
++
++/// What is under one view pixel (WbView3dCore::pickAt).
++struct WbPickResult
++{
++	Bool terrainHit;		///< the pixel is over the terrain (position is valid)
++	Coord3D position;		///< terrain position in document coordinates, z is the terrain height there
++	MapObject *object;		///< the map object under the pixel, or null
++	AsciiString objectName;	///< the template name of that object ("" when none)
++	AsciiString objectId;	///< its `uniqueID` property when it has one ("" otherwise)
++	WbPickResult() : terrainHit(false), object(nullptr) { position.zero(); }
++};
++
++class WbView3dCore : public WbViewPort, public DX8_CleanupHook
++{
++public:
++	WbView3dCore();
++	virtual ~WbView3dCore() override;
++
++	// ---- host interface (the widget calls these) ----------------------------------------------------------------
++	/// The document this view shows (does not register the view with it: WbViewportWidget::setDocument does that).
++	void setDocument(WbDocument *doc) { m_doc = doc; }
++	WbDocument *document() const { return m_doc; }
++
++	/// Starts the engine's 3D side on an existing native window (the HWND from Linux_AdoptWindow on Linux).
++	/// width and height are the size of the drawing area. Call once, after WbApp::init. false on failure.
++	Bool initEngine(void *hwnd, Int width, Int height);
++	Bool engineReady() const { return m_ww3dInited; }
++	/// Releases the 3D side (the WbApp::shutdown part that belongs to the view). Safe to call twice.
++	void shutdownEngine();
++
++	/// The drawing area changed size (pixels).
++	void resize(Int width, Int height);
++	/// The window is shown or hidden; a hidden view does not draw.
++	void setVisible(Bool visible) { m_visible = visible; }
++
++	/// Draws one frame when the engine is ready, the view is visible and the document has a height map. true if drawn.
++	Bool redraw();
++	/// True when something asked for a repaint since the last redraw().
++	Bool isDirty() const { return m_dirty; }
++	/// Milliseconds the last redraw() took, and the time it ended (GetTickCount).
++	UnsignedInt lastDrawEndTick() const { return (UnsignedInt)m_time; }
++
++	// mouse (positions in view pixels, origin top left) and keys (Windows virtual key codes)
++	void mouseDownEvent(TTrackingMode button, CPoint pt);
++	void mouseMoveEvent(CPoint pt);
++	void mouseUpEvent(TTrackingMode button, CPoint pt);
++	/// delta in the unit of WM_MOUSEWHEEL (120 per notch, positive is away from the user).
++	void wheelEvent(Int delta);
++	void keyDownEvent(Int virtualKey);
++	void keyUpEvent(Int virtualKey);
++	TTrackingMode trackingMode() const { return m_trackingMode; }
++
++	/// Terrain position and object under a pixel; changes no state except the pick cache.
++	WbPickResult pickAt(CPoint pt);
++
++	/// Called after any camera change (scroll, rotate, pitch, zoom, default camera): the widget emits a signal.
++	std::function<void()> onCameraChanged;
++	/// Called when the view wants a frame (invalidateView). The widget schedules redraw().
++	std::function<void()> onInvalidate;
++
++	// ---- camera -------------------------------------------------------------------------------------------------
++	void setCameraPitch(Real absolutePitch);
++	Real getCameraPitch() const;
++	Real getCurrentZoom() const;
++	/// Sends the document's height map to the 3D scene (when both exist).
++	void showDocumentHeightMap();
++	Real getHeightAboveGround() const { return m_actualHeightAboveGround; }
++	Vector3 getCameraSource() { return m_cameraSource; }
++	Vector3 getCameraTarget() { return m_cameraTarget; }
++	Real getCameraAngle() const { return m_cameraAngle; }
++	Real centerX() const { return m_centerPt.X; }
++	Real centerY() const { return m_centerPt.Y; }
++	void togglePitchAndRotation() { m_doPitch = !m_doPitch; }
++
++	// ---- display flags (the menu of S8 sets these) --------------------------------------------------------------
++	void setShowModels(Bool show) { m_showModels = show; }
++	void setShowGarrisoned(Bool show) { m_showGarrisoned = show; }
++	void setShowObjects(Bool show) { m_showObjects = show; invalidateView(false); }
++	void setShowWaypoints(Bool show) { m_showWaypoints = show; invalidateView(false); }
++	void setShowPolygonTriggers(Bool show) { m_showPolygonTriggers = show; invalidateView(false); }
++	void setShowNames(Bool show) { m_showNames = show; }
++	void setShowTerrain(Bool show) { m_showTerrain = show; invalidateView(false); }
++	void setShowWireframe(Bool show) { m_showWireframe = show; invalidateView(false); }
++	void setShowEntireMap(Bool show) { m_showEntireMap = show; }
++	void setTopDownProjection(Bool on) { m_projection = on; invalidateView(false); }
++	void setShowBoundingBoxes(Bool toggle) { m_showBoundingBoxes = toggle; invalidateView(false); }
++	void setShowSightRanges(Bool toggle) { m_showSightRanges = toggle; invalidateView(false); }
++	void setShowWeaponRanges(Bool toggle) { m_showWeaponRanges = toggle; invalidateView(false); }
++	void setHighlightTestArt(Bool toggle) { m_highlightTestArt = toggle; invalidateView(false); }
++	void setShowLetterbox(Bool toggle) { m_showLetterbox = toggle; invalidateView(false); }
++	Bool getShowWireframe() { return m_showWireframe; }
++	Bool getShowBoundingBoxes() { return m_showBoundingBoxes; }
++	Bool getShowSightRanges() { return m_showSightRanges; }
++	Bool getShowWeaponRanges() { return m_showWeaponRanges; }
++	Bool getHighlightTestArt() { return m_highlightTestArt; }
++	Bool getShowLetterbox() { return m_showLetterbox; }
++	Bool getShowAmbientSoundsFeedback() const { return m_showAmbientSounds; }
++	void stepTimeOfDay();
++	void setLighting(const GlobalData::TerrainLighting *tl, Int whichLighting, Int whichLight = 0);
++	AsciiString getModelNameAndScale(MapObject *pMapObj, Real *scale, BodyDamageType curDamageState);
++
++	// ---- DX8_CleanupHook -----------------------------------------------------------------------------------------
++	virtual void ReleaseResources() override;
++	virtual void ReAcquireResources() override;
++
++	// ---- WbViewPort ----------------------------------------------------------------------------------------------
++	virtual Bool viewToDocCoords(CPoint curPt, Coord3D *newPt, Bool constrain = true) override;
++	virtual Bool docToViewCoords(Coord3D curPt, CPoint *newPt) override;
++	virtual Bool viewToDocCoordZ(CPoint curPt, Coord3D *newPt, Real Z) override;
++	virtual MapObject *picked3dObjectInView(CPoint viewPt) override;
++	virtual BuildListInfo *pickedBuildObjectInView(CPoint viewPt) override;
++	virtual TPickedStatus picked(MapObject *pObj, Coord3D docPt) override;
++	virtual Int getPickPixels() override { return m_pickPixels; }
++	virtual EditorSortingType GetPickConstraint() override { return m_pickConstraint; }
++	virtual void snapPoint(Coord3D *thePt) override;
++
++	virtual void invalidateView(Bool erase = true) override;
++	virtual void updateNow() override { redraw(); }
++	virtual void invalObjectInView(MapObject *pObj) override;
++	virtual void invalidateCellInView(int xIndex, int yIndex) override;
++	virtual void updateHeightMapInView(WorldHeightMap *htMap, Bool partial, const IRegion2D &partialRange) override;
++	virtual void adjustDocSize() override {}
++
++	virtual void setCenterInView(Real x, Real y) override;
++	virtual void scrollInView(Real x, Real y, Bool end) override;
++	virtual void setDefaultCamera() override;
++	virtual void rotateCamera(Real delta) override;
++	virtual void pitchCamera(Real delta) override;
++	virtual Bool isDoingPitch() override { return m_doPitch; }
++
++	virtual void setViewCursor(Int cursorResourceId) override;
++	virtual void captureMouse(Bool on) override { m_captured = on; if (onCapture) onCapture(on); }
++	virtual CPoint getActualWinSize() override { return m_actualWinSize; }
++	/// The widget grabs or releases the mouse when a tool drag starts and ends.
++	std::function<void(bool)> onCapture;
++
++	virtual void doRectFeedback(Bool doFeedback, RECT &rect) override { m_feedbackBox = rect; m_doRectFeedback = doFeedback; }
++	virtual void doRulerFeedback(int doRulerFeedback) override { m_doRulerFeedback = doRulerFeedback; }
++	virtual void rulerFeedbackInfo(Coord3D &point1, Coord3D &point2, Real dist) override;
++	virtual void doLightFeedback(Bool doFeedback, Coord3D direction, Int lightIndex) override;
++
++	virtual Bool isPolygonTriggerVisible() override { return m_showPolygonTriggers; }
++	virtual Bool isWaypointVisible() override { return m_showWaypoints; }
++	virtual Bool isNamesVisible() override { return m_showNames; }
++	virtual Bool getShowModels() override { return m_showModels; }
++	virtual Bool getShowTerrain() override { return m_showTerrain; }
++	virtual Bool getShowGarrisoned() override { return m_showGarrisoned; }
++
++	virtual void resetRenderObjects() override;
++	virtual void setObjTracking(MapObject *pMapObj, Coord3D pos, Real angle, Bool show) override;
++	virtual void removeFenceListObjects(MapObject *pObject) override;
++	virtual void updateFenceListObjects(MapObject *pObject) override;
++	virtual void invalBuildListItemInView(BuildListInfo *pBuild) override;
++	virtual DrawObject *getDrawObject() override { return m_drawObject; }
++	virtual AsciiString getBestModelName(const ThingTemplate *tt, const ModelConditionFlags &c) override;
++	virtual Bool getShowMapBoundaryFeedback() const override { return m_showMapBoundaries; }
++
++private:
++	struct ClientRect
++	{
++		Int left, top, right, bottom;
++		Int Width() const { return right - left; }
++		Int Height() const { return bottom - top; }
++	};
++	void GetClientRect(ClientRect *r) const { r->left = 0; r->top = 0; r->right = m_actualWinSize.x; r->bottom = m_actualWinSize.y; }
++	void cameraChanged() { if (onCameraChanged) onCameraChanged(); }
++
++	void initAssets();
++	void init3dScene();
++	void shutdownWW3D();
++	void render();
++	void setupCamera();
++	void updateHysteresis();
++	void updateLights();
++	void updateScorches();
++	void updateTrees();
++	void constrainCenterPt() {}
++	void mouseStatusText(CPoint viewPt);
++	void deleteSelection();
++
++	WbDocument						*m_doc;
++	W3DAssetManager					*m_assetManager;
++	SkeletonSceneClass				*m_scene;
++	SkeletonSceneClass				*m_overlayScene;
++	SkeletonSceneClass				*m_baseBuildScene;
++	SkeletonSceneClass				*m_transparentObjectsScene;
++	CameraClass						*m_camera;
++	WBHeightMap						*m_heightMapRenderObj;
++
++	RenderObjClass					*m_objectToolTrackingObj;
++	Bool							m_showObjToolTrackingObj;
++	AsciiString						m_objectToolTrackingModelName;
++
++	Real							m_mouseWheelOffset;
++	Real							m_groundLevel;
++	Coord3D							m_cameraOffset;
++	CPoint							m_actualWinSize;
++	Real							m_cameraAngle;
++	Real							m_FXPitch;
++	Bool							m_doPitch;
++	Real							m_actualHeightAboveGround;
++	Vector3							m_cameraSource;
++	Vector3							m_cameraTarget;
++	Vector3							m_centerPt;
++	Int								m_time;
++	Int								m_updateCount;
++	DrawObject						*m_drawObject;
++	RefRenderObjListClass			m_lightList;
++	LayerClass						*m_layer;
++	LayerClass						*m_buildLayer;
++	IntersectionClass				*m_intersector;
++	Bool							m_showWireframe;
++	Bool							m_ww3dInited;
++	Bool							m_needToLoadRoads;
++	LightClass						*m_globalLight[MAX_GLOBAL_LIGHTS];
++	RenderObjClass					*m_lightFeedbackMesh[MAX_GLOBAL_LIGHTS];
++	Real							m_buildRedMultiplier;
++	Real							m_curTrackingZ;
++	Bool							m_projection;
++	Bool							m_showEntireMap;
++	Bool							m_showShadows;
++	Bool							m_showMapBoundaries;
++	Bool							m_showAmbientSounds;
++	Bool							m_showSoundCircles;
++	Bool							m_showBoundingBoxes;
++	Bool							m_showSightRanges;
++	Bool							m_showWeaponRanges;
++	Bool							m_highlightTestArt;
++	Bool							m_showLetterbox;
++	Int								m_pickPixels;
++	Int								m_partialMapSize;
++	Bool							m_visible;
++	Bool							m_dirty;
++	Bool							m_captured;
++	Bool							m_cleanupHookSet;
++
++	// from WbView
++	TTrackingMode					m_trackingMode;
++	Bool							m_showObjects;
++	Bool							m_showModels;
++	Bool							m_showNames;
++	Bool							m_showGarrisoned;
++	Bool							m_showWaypoints;
++	Bool							m_showPolygonTriggers;
++	Bool							m_showTerrain;
++	Real							m_hysteresis;
++	Bool							m_lockAngle;
++	Bool							m_doLockAngle;
++	CPoint							m_mouseDownPoint;
++	Coord3D							m_mouseDownDocPoint;
++	RECT							m_feedbackBox;
++	Bool							m_doRectFeedback;
++	int								m_doRulerFeedback;
++	Coord3D							m_rulerPoints[2];
++	Real							m_rulerLength;
++	Coord3D							m_lightDirection[3];
++	Bool							m_doLightFeedback;
++	EditorSortingType				m_pickConstraint;
++	static Bool						m_snapToGrid;
++};
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportBackend.cpp b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportBackend.cpp
+new file mode 100644
+index 0000000..6fa4b56
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportBackend.cpp
+@@ -0,0 +1,155 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// WbViewportBackend.cpp: see WbViewportBackend.h.
++//
++// Rallypoint: written for S7 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#include "StdAfx.h"
++#include "WbViewportBackend.h"
++#include "WbView3dCore.h"
++#include "wb_document.h"
++#include "gfx_vulkan.h"
++
++#if defined(__linux__)
++extern "C" HWND Linux_AdoptWindow(void *display, unsigned long window);
++extern "C" void Linux_AdoptedWindowResized(HWND h, int width, int height);
++extern "C" void Linux_ReleaseWindow(HWND h);
++extern HWND ApplicationHWnd;
++#endif
++
++WbViewportBackend::WbViewportBackend() : m_core(new WbView3dCore())
++{
++	m_core->onCameraChanged = [this]() { if (onCameraChanged) onCameraChanged(); };
++	m_core->onInvalidate = [this]() { if (onInvalidate) onInvalidate(); };
++	m_core->onCapture = [this](bool on) { if (onCapture) onCapture(on); };
++}
++
++WbViewportBackend::~WbViewportBackend()
++{
++	delete m_core;
++}
++
++void *WbViewportBackend::adoptWindow(unsigned long hostWindow)
++{
++#if defined(__linux__)
++	// null Display: the engine opens its own connection, like a Qt host that cannot hand over an Xlib Display
++	HWND h = Linux_AdoptWindow(nullptr, hostWindow);
++	if (h)
++		ApplicationHWnd = h;
++	return (void *)h;
++#else
++	return (void *)hostWindow;
++#endif
++}
++
++void WbViewportBackend::windowResized(void *hwnd, int width, int height)
++{
++#if defined(__linux__)
++	if (hwnd)
++		Linux_AdoptedWindowResized((HWND)hwnd, width, height);
++#else
++	(void)hwnd; (void)width; (void)height;
++#endif
++}
++
++void WbViewportBackend::releaseWindow(void *hwnd)
++{
++#if defined(__linux__)
++	if (hwnd)
++		Linux_ReleaseWindow((HWND)hwnd);
++#else
++	(void)hwnd;
++#endif
++}
++
++void WbViewportBackend::setOffscreen(unsigned width, unsigned height) { VkGfx_SetOffscreen(width, height); }
++void WbViewportBackend::requestFrame() { VkGfx_RequestReadback(); }
++const unsigned char *WbViewportBackend::takeFrame(unsigned *width, unsigned *height) { return VkGfx_GetReadback(width, height); }
++bool WbViewportBackend::nativeRendererActive() { return VkGfx_NativeActive(); }
++
++bool WbViewportBackend::initEngine(void *hwnd, int width, int height) { return m_core->initEngine(hwnd, width, height); }
++bool WbViewportBackend::engineReady() const { return m_core->engineReady(); }
++void WbViewportBackend::shutdownEngine() { m_core->shutdownEngine(); }
++void WbViewportBackend::attachDocument(WbDocument *doc)
++{
++	WbDocument *old = m_core->document();
++	if (old == doc)
++		return;
++	if (old) {
++		old->removeViewPort(m_core);
++		if (old->viewPort3D() == m_core)
++			old->setViewPort3D(nullptr);
++	}
++	m_core->setDocument(doc);
++	if (doc) {
++		doc->addViewPort(m_core);
++		doc->setViewPort3D(m_core);
++		m_core->showDocumentHeightMap();
++	}
++}
++WbViewPort *WbViewportBackend::viewPort() const { return m_core; }
++
++void WbViewportBackend::resize(int width, int height) { m_core->resize(width, height); }
++void WbViewportBackend::setVisible(bool visible) { m_core->setVisible(visible); }
++bool WbViewportBackend::redraw() { return m_core->redraw(); }
++bool WbViewportBackend::isDirty() const { return m_core->isDirty(); }
++void WbViewportBackend::invalidate() { m_core->invalidateView(false); }
++
++static TTrackingMode toTracking(WbViewportBackend::Button b)
++{
++	switch (b) {
++		case WbViewportBackend::Left: return TRACK_L;
++		case WbViewportBackend::Middle: return TRACK_M;
++		case WbViewportBackend::Right: return TRACK_R;
++		default: return TRACK_NONE;
++	}
++}
++
++void WbViewportBackend::mouseDown(Button b, int x, int y) { m_core->mouseDownEvent(toTracking(b), CPoint(x, y)); }
++void WbViewportBackend::mouseMove(int x, int y) { m_core->mouseMoveEvent(CPoint(x, y)); }
++void WbViewportBackend::mouseUp(Button b, int x, int y) { m_core->mouseUpEvent(toTracking(b), CPoint(x, y)); }
++void WbViewportBackend::wheel(int delta) { m_core->wheelEvent(delta); }
++void WbViewportBackend::keyDown(int virtualKey) { m_core->keyDownEvent(virtualKey); }
++void WbViewportBackend::keyUp(int virtualKey) { m_core->keyUpEvent(virtualKey); }
++bool WbViewportBackend::isTracking() const { return m_core->trackingMode() != TRACK_NONE; }
++
++WbBackendPick WbViewportBackend::pick(int x, int y)
++{
++	WbPickResult r = m_core->pickAt(CPoint(x, y));
++	WbBackendPick out;
++	out.terrainHit = r.terrainHit;
++	out.x = r.position.x; out.y = r.position.y; out.z = r.position.z;
++	out.hasObject = r.object != nullptr;
++	if (out.hasObject) {
++		out.objectName = r.objectName.str();
++		out.objectId = r.objectId.str();
++	}
++	return out;
++}
++
++void WbViewportBackend::rotate(double radians) { m_core->rotateCamera((Real)radians); }
++void WbViewportBackend::pitch(double delta) { m_core->pitchCamera((Real)delta); }
++void WbViewportBackend::defaultCamera() { m_core->setDefaultCamera(); }
++void WbViewportBackend::scroll(double dx, double dy) { m_core->scrollInView((Real)dx, (Real)dy, true); }
++double WbViewportBackend::cameraAngle() const { return m_core->getCameraAngle(); }
++double WbViewportBackend::cameraPitch() const { return m_core->getCameraPitch(); }
++double WbViewportBackend::cameraZoom() const { return m_core->getCurrentZoom(); }
++double WbViewportBackend::cameraHeight() const { return m_core->getHeightAboveGround(); }
++double WbViewportBackend::centerX() const { return m_core->centerX(); }
++double WbViewportBackend::centerY() const { return m_core->centerY(); }
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportBackend.h b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportBackend.h
+new file mode 100644
+index 0000000..ab9e1cc
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportBackend.h
+@@ -0,0 +1,103 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// WbViewportBackend.h: the engine side of WbViewportWidget, with plain C++ types only (no Qt, no engine headers), so
++// the widget translation unit never sees the engine's macros (Bool, min, max) and the X11 headers stay out of both.
++// WbViewportBackend.cpp wraps WbView3dCore.
++//
++// Rallypoint: written for S7 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#pragma once
++
++#include <functional>
++#include <string>
++
++class WbDocument;
++class WbViewPort;
++class WbView3dCore;
++
++struct WbBackendPick
++{
++	bool terrainHit = false;
++	double x = 0, y = 0, z = 0;		///< document coordinates (z is the terrain height)
++	bool hasObject = false;
++	std::string objectName;			///< template name, e.g. "America/AmericaTankCrusader"
++	std::string objectId;			///< the `uniqueID` property, empty when the object has none
++};
++
++class WbViewportBackend
++{
++public:
++	WbViewportBackend();
++	~WbViewportBackend();
++
++	enum Button { None = 0, Left = 1, Middle = 2, Right = 3 };
++
++	/// Window handling. On Linux hostWindow is the X11 window id (Qt's winId()); the engine opens its own connection.
++	/// Returns the HWND the engine uses (null on failure). Call before initEngine.
++	static void *adoptWindow(unsigned long hostWindow);
++	static void windowResized(void *hwnd, int width, int height);
++	static void releaseWindow(void *hwnd);
++	/// Offscreen rendering (no surface): call before initEngine, then use requestFrame / takeFrame.
++	static void setOffscreen(unsigned width, unsigned height);
++	static void requestFrame();
++	/// RGBA8, width*height*4 bytes, valid until the next frame; null if none arrived yet.
++	static const unsigned char *takeFrame(unsigned *width, unsigned *height);
++	static bool nativeRendererActive();
++
++	bool initEngine(void *hwnd, int width, int height);
++	bool engineReady() const;
++	void shutdownEngine();
++	/// Detaches the old document and attaches the new one: addViewPort, setViewPort3D, and the core shows it.
++	void attachDocument(WbDocument *doc);
++	WbViewPort *viewPort() const;
++
++	void resize(int width, int height);
++	void setVisible(bool visible);
++	/// Draws a frame. true when a frame was drawn.
++	bool redraw();
++	bool isDirty() const;
++	void invalidate();
++
++	void mouseDown(Button b, int x, int y);
++	void mouseMove(int x, int y);
++	void mouseUp(Button b, int x, int y);
++	void wheel(int delta);
++	void keyDown(int virtualKey);
++	void keyUp(int virtualKey);
++	bool isTracking() const;
++	WbBackendPick pick(int x, int y);
++
++	void rotate(double radians);
++	void pitch(double delta);
++	void defaultCamera();
++	void scroll(double dx, double dy);
++	double cameraAngle() const;
++	double cameraPitch() const;
++	double cameraZoom() const;
++	double cameraHeight() const;
++	double centerX() const;
++	double centerY() const;
++
++	std::function<void()> onCameraChanged;
++	std::function<void()> onInvalidate;
++	std::function<void(bool)> onCapture;
++
++private:
++	WbView3dCore *m_core;
++};
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportWidget.cpp b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportWidget.cpp
+new file mode 100644
+index 0000000..c61bb0e
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportWidget.cpp
+@@ -0,0 +1,491 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// WbViewportWidget.cpp: see WbViewportWidget.h and docs/worldbuilder-qt/S7-DESIGN.md.
++//
++// Rallypoint: written for S7 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#include "WbViewportWidget.h"
++#include "WbViewportBackend.h"
++
++#include <QElapsedTimer>
++#include <QEnterEvent>
++#include <QFocusEvent>
++#include <QGuiApplication>
++#include <QKeyEvent>
++#include <QMouseEvent>
++#include <QPainter>
++#include <QShowEvent>
++#include <QThread>
++#include <QWheelEvent>
++
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++namespace {
++
++qint64 nowMs()
++{
++	static QElapsedTimer t;
++	if (!t.isValid())
++		t.start();
++	return t.elapsed();
++}
++
++// Qt key to the Windows virtual key code the tools and WbApp::isKeyDown use. Letters and digits are the same in both.
++int toVirtualKey(int qtKey)
++{
++	if (qtKey >= Qt::Key_A && qtKey <= Qt::Key_Z)
++		return qtKey;
++	if (qtKey >= Qt::Key_0 && qtKey <= Qt::Key_9)
++		return qtKey;
++	switch (qtKey) {
++		case Qt::Key_Backspace: return 0x08;
++		case Qt::Key_Tab: return 0x09;
++		case Qt::Key_Return: case Qt::Key_Enter: return 0x0D;
++		case Qt::Key_Shift: return 0x10;
++		case Qt::Key_Control: return 0x11;
++		case Qt::Key_Alt: return 0x12;
++		case Qt::Key_Escape: return 0x1B;
++		case Qt::Key_Space: return 0x20;
++		case Qt::Key_PageUp: return 0x21;
++		case Qt::Key_PageDown: return 0x22;
++		case Qt::Key_End: return 0x23;
++		case Qt::Key_Home: return 0x24;
++		case Qt::Key_Left: return 0x25;
++		case Qt::Key_Up: return 0x26;
++		case Qt::Key_Right: return 0x27;
++		case Qt::Key_Down: return 0x28;
++		case Qt::Key_Delete: return 0x2E;
++		default: return 0;
++	}
++}
++
++WbViewportBackend::Button toButton(Qt::MouseButton b)
++{
++	switch (b) {
++		case Qt::LeftButton: return WbViewportBackend::Left;
++		case Qt::MiddleButton: return WbViewportBackend::Middle;
++		case Qt::RightButton: return WbViewportBackend::Right;
++		default: return WbViewportBackend::None;
++	}
++}
++
++}
++
++WbViewportWidget::WbViewportWidget(QWidget *parent) : QWidget(parent), m_backend(new WbViewportBackend)
++{
++	setFocusPolicy(Qt::StrongFocus);
++	setMouseTracking(true);
++	setMinimumSize(64, 64);
++
++	const QByteArray env = qgetenv("WB_VIEWPORT_MODE").toLower();
++	if (env == "offscreen")
++		m_mode = Mode::Offscreen;
++	else if (env == "native")
++		m_mode = Mode::Native;
++	applyModeAttributes();
++
++	m_backend->onInvalidate = [this]() { /* the timer picks the dirty flag up */ };
++	m_backend->onCameraChanged = [this]() { Q_EMIT cameraChanged(); };
++
++	m_timer.setTimerType(Qt::PreciseTimer);
++	m_timer.setInterval(33);
++	connect(&m_timer, &QTimer::timeout, this, &WbViewportWidget::tick);
++}
++
++WbViewportWidget::~WbViewportWidget()
++{
++	m_timer.stop();
++	setDocument(nullptr);
++	m_backend->shutdownEngine();
++	m_backend->releaseWindow(m_hwnd);
++	m_hwnd = nullptr;
++}
++
++QPaintEngine *WbViewportWidget::paintEngine() const
++{
++	// Native mode: the engine draws, Qt must not (WA_PaintOnScreen requires a null paint engine).
++	if (testAttribute(Qt::WA_PaintOnScreen))
++		return nullptr;
++	return QWidget::paintEngine();
++}
++
++void WbViewportWidget::applyModeAttributes()
++{
++	const bool offscreen = (m_mode == Mode::Offscreen);
++	// Both modes get a native X window: the engine needs a window to adopt (the offscreen path only needs the handle).
++	setAttribute(Qt::WA_NativeWindow, true);
++	setAttribute(Qt::WA_PaintOnScreen, !offscreen);
++	setAttribute(Qt::WA_NoSystemBackground, true);
++	setAttribute(Qt::WA_OpaquePaintEvent, true);
++	setAttribute(Qt::WA_InputMethodEnabled, false);
++}
++
++void WbViewportWidget::setMode(Mode mode)
++{
++	if (m_started)
++		return;
++	m_mode = mode;
++	applyModeAttributes();
++}
++
++WbViewPort *WbViewportWidget::viewPort() const { return m_backend->viewPort(); }
++
++bool WbViewportWidget::isEngineReady() const { return m_started && m_backend->engineReady(); }
++
++void WbViewportWidget::setFrameInterval(int ms)
++{
++	m_timer.setInterval(ms < 1 ? 1 : ms);
++}
++
++void WbViewportWidget::setDocument(WbDocument *doc)
++{
++	if (doc == m_doc)
++		return;
++	m_backend->attachDocument(doc);
++	m_doc = doc;
++	startEngineIfPossible();
++	m_backend->invalidate();
++}
++
++QSize WbViewportWidget::deviceSize() const
++{
++	if (m_active == Mode::Offscreen && m_offscreenSize.isValid())
++		return m_offscreenSize;
++	const qreal r = devicePixelRatioF();
++	return QSize(qMax(1, int(std::lround(width() * r))), qMax(1, int(std::lround(height() * r))));
++}
++
++QPoint WbViewportWidget::devicePos(const QPoint &p) const
++{
++	if (m_active == Mode::Offscreen && m_offscreenSize.isValid() && width() > 0 && height() > 0)
++		return QPoint(p.x() * m_offscreenSize.width() / width(), p.y() * m_offscreenSize.height() / height());
++	const qreal r = devicePixelRatioF();
++	return QPoint(int(std::lround(p.x() * r)), int(std::lround(p.y() * r)));
++}
++
++void WbViewportWidget::startEngineIfPossible()
++{
++	if (m_started || m_failed || !m_doc || !isVisible())
++		return;
++	m_active = (m_mode == Mode::Offscreen) ? Mode::Offscreen : Mode::Native;
++	if (m_active == Mode::Native && QGuiApplication::platformName() != QLatin1String("xcb")) {
++#if defined(__linux__)
++		m_failed = true;
++		Q_EMIT engineFailed(tr("The 3D view needs the xcb platform (set QT_QPA_PLATFORM=xcb); the platform is %1.").arg(QGuiApplication::platformName()));
++		return;
++#endif
++	}
++	// the native window exists after winId(); the engine adopts it
++	const WId id = winId();
++	if (m_active == Mode::Offscreen) {
++		const QByteArray fixed = qgetenv("WB_VIEWPORT_OFFSCREEN_SIZE");
++		unsigned w = 0, h = 0;
++		if (!fixed.isEmpty() && std::sscanf(fixed.constData(), "%ux%u", &w, &h) == 2 && w >= 64 && h >= 64)
++			m_offscreenSize = QSize(int(w), int(h));
++		else
++			m_offscreenSize = deviceSize();
++		WbViewportBackend::setOffscreen(unsigned(m_offscreenSize.width()), unsigned(m_offscreenSize.height()));
++	}
++	m_hwnd = WbViewportBackend::adoptWindow((unsigned long)id);
++	if (!m_hwnd) {
++		m_failed = true;
++		Q_EMIT engineFailed(tr("The engine could not adopt the native window."));
++		return;
++	}
++	const QSize sz = deviceSize();
++	if (!m_backend->initEngine(m_hwnd, sz.width(), sz.height())) {
++		m_failed = true;
++		Q_EMIT engineFailed(tr("The engine's 3D device could not be created."));
++		return;
++	}
++	m_started = true;
++	m_backend->setVisible(true);
++	m_lastDrawMs = 0;
++	m_fpsWindowStart = nowMs();
++	m_fpsWindowFrames = 0;
++	Q_EMIT engineStarted();
++}
++
++void WbViewportWidget::showEvent(QShowEvent *e)
++{
++	QWidget::showEvent(e);
++	// Start from the event loop: the native window is mapped by then.
++	QTimer::singleShot(0, this, [this]() { startEngineIfPossible(); });
++	m_timer.start();
++	m_backend->setVisible(true);
++}
++
++void WbViewportWidget::hideEvent(QHideEvent *e)
++{
++	QWidget::hideEvent(e);
++	m_backend->setVisible(false);
++}
++
++void WbViewportWidget::resizeEvent(QResizeEvent *e)
++{
++	QWidget::resizeEvent(e);
++	if (!m_started)
++		return;
++	if (m_active == Mode::Native) {
++		const QSize sz = deviceSize();
++		WbViewportBackend::windowResized(m_hwnd, sz.width(), sz.height());
++		m_backend->resize(sz.width(), sz.height());
++	}
++	m_backend->invalidate();
++}
++
++bool WbViewportWidget::event(QEvent *e)
++{
++	// Tab and the arrow keys belong to the view, not to focus navigation.
++	if (e->type() == QEvent::ShortcutOverride) {
++		auto *k = static_cast<QKeyEvent *>(e);
++		switch (k->key()) {
++			case Qt::Key_Left: case Qt::Key_Right: case Qt::Key_Up: case Qt::Key_Down:
++			case Qt::Key_Delete: case Qt::Key_Backspace: case Qt::Key_PageUp: case Qt::Key_PageDown: case Qt::Key_Home:
++				e->accept();
++				return true;
++			default: break;
++		}
++	}
++	return QWidget::event(e);
++}
++
++void WbViewportWidget::paintEvent(QPaintEvent *)
++{
++	if (m_active == Mode::Offscreen || !m_started) {
++		QPainter p(this);
++		if (m_image.isNull()) {
++			p.fillRect(rect(), QColor(40, 40, 44));
++		} else {
++			p.setRenderHint(QPainter::SmoothPixmapTransform, true);
++			p.drawImage(rect(), m_image);
++		}
++		return;
++	}
++	// Native: an expose means the compositor lost our contents; draw again.
++	m_backend->invalidate();
++}
++
++void WbViewportWidget::tick()
++{
++	if (m_inTick)
++		return;
++	m_inTick = true;
++	if (!m_started)
++		startEngineIfPossible();
++	if (m_started && isVisible()) {
++		const qint64 now = nowMs();
++		if (m_continuous || m_backend->isDirty() || now - m_lastDrawMs >= 100)
++			drawFrame();
++	}
++	m_inTick = false;
++}
++
++void WbViewportWidget::updateOffscreenImage()
++{
++	unsigned w = 0, h = 0;
++	const unsigned char *p = nullptr;
++	for (int i = 0; i < 200 && !(p = WbViewportBackend::takeFrame(&w, &h)); ++i)
++		QThread::usleep(500);
++	if (!p || w == 0 || h == 0)
++		return;
++	QImage img(int(w), int(h), QImage::Format_RGBA8888);
++	for (unsigned y = 0; y < h; ++y)
++		std::memcpy(img.scanLine(int(y)), p + size_t(y) * w * 4, size_t(w) * 4);
++	m_image = img;
++}
++
++void WbViewportWidget::drawFrame()
++{
++	if (m_active == Mode::Offscreen)
++		WbViewportBackend::requestFrame();
++	const bool drawn = m_backend->redraw();
++	m_lastDrawMs = nowMs();
++	if (!drawn) {
++		if (m_active == Mode::Offscreen)
++			update();
++		return;
++	}
++	++m_frames;
++	++m_fpsWindowFrames;
++	if (m_lastDrawMs - m_fpsWindowStart >= 1000) {
++		m_fps = double(m_fpsWindowFrames) * 1000.0 / double(m_lastDrawMs - m_fpsWindowStart);
++		m_fpsWindowStart = m_lastDrawMs;
++		m_fpsWindowFrames = 0;
++	}
++	if (m_active == Mode::Offscreen) {
++		updateOffscreenImage();
++		update();
++	}
++	Q_EMIT frameDrawn();
++}
++
++QImage WbViewportWidget::grabFrame()
++{
++	if (!m_started)
++		return QImage();
++	WbViewportBackend::requestFrame();
++	if (!m_backend->redraw())
++		return QImage();
++	unsigned w = 0, h = 0;
++	const unsigned char *p = nullptr;
++	for (int i = 0; i < 400 && !(p = WbViewportBackend::takeFrame(&w, &h)); ++i)
++		QThread::usleep(500);
++	if (!p)
++		return QImage();
++	QImage img(int(w), int(h), QImage::Format_RGBA8888);
++	for (unsigned y = 0; y < h; ++y)
++		std::memcpy(img.scanLine(int(y)), p + size_t(y) * w * 4, size_t(w) * 4);
++	return img;
++}
++
++// ---- camera ---------------------------------------------------------------------------------------------------
++
++void WbViewportWidget::rotateCamera(double radians) { m_backend->rotate(radians); }
++void WbViewportWidget::pitchCamera(double delta) { m_backend->pitch(delta); }
++void WbViewportWidget::zoomSteps(int wheelDelta) { m_backend->wheel(wheelDelta); }
++void WbViewportWidget::resetCamera() { m_backend->defaultCamera(); }
++double WbViewportWidget::cameraAngle() const { return m_backend->cameraAngle(); }
++double WbViewportWidget::cameraHeightAboveGround() const { return m_backend->cameraHeight(); }
++double WbViewportWidget::cameraZoom() const { return m_backend->cameraZoom(); }
++
++// ---- input ----------------------------------------------------------------------------------------------------
++
++WbViewportWidget::Pick WbViewportWidget::pickAt(const QPoint &widgetPos)
++{
++	Pick r;
++	if (!m_started)
++		return r;
++	const QPoint d = devicePos(widgetPos);
++	const WbBackendPick p = m_backend->pick(d.x(), d.y());
++	r.terrainHit = p.terrainHit;
++	r.x = p.x; r.y = p.y; r.z = p.z;
++	r.hasObject = p.hasObject;
++	r.objectName = QString::fromStdString(p.objectName);
++	r.objectId = QString::fromStdString(p.objectId);
++	return r;
++}
++
++void WbViewportWidget::mousePressEvent(QMouseEvent *e)
++{
++	setFocus(Qt::MouseFocusReason);
++	if (!m_started) {
++		QWidget::mousePressEvent(e);
++		return;
++	}
++	const QPoint pos = e->position().toPoint();
++	if (e->button() == Qt::LeftButton) {
++		const Pick p = pickAt(pos);
++		if (m_printPicks) {
++			std::printf("pick terrain=%d x=%.2f y=%.2f z=%.2f object=%s id=%s\n", p.terrainHit ? 1 : 0, p.x, p.y, p.z,
++				p.hasObject ? qPrintable(p.objectName) : "-", p.hasObject ? (p.objectId.isEmpty() ? "(none)" : qPrintable(p.objectId)) : "-");
++			std::fflush(stdout);
++		}
++		Q_EMIT picked(p.x, p.y, p.z, p.objectName, p.objectId);
++	}
++	const QPoint d = devicePos(pos);
++	m_backend->mouseDown(toButton(e->button()), d.x(), d.y());
++	e->accept();
++}
++
++void WbViewportWidget::mouseReleaseEvent(QMouseEvent *e)
++{
++	if (!m_started) {
++		QWidget::mouseReleaseEvent(e);
++		return;
++	}
++	const QPoint d = devicePos(e->position().toPoint());
++	m_backend->mouseUp(toButton(e->button()), d.x(), d.y());
++	e->accept();
++}
++
++void WbViewportWidget::mouseMoveEvent(QMouseEvent *e)
++{
++	if (!m_started) {
++		QWidget::mouseMoveEvent(e);
++		return;
++	}
++	const QPoint d = devicePos(e->position().toPoint());
++	m_backend->mouseMove(d.x(), d.y());
++	e->accept();
++}
++
++void WbViewportWidget::wheelEvent(QWheelEvent *e)
++{
++	if (!m_started) {
++		QWidget::wheelEvent(e);
++		return;
++	}
++	// WM_MOUSEWHEEL's zDelta is 120 per notch, as Qt's angleDelta (eighths of a degree, 120 per notch on a wheel).
++	m_backend->wheel(e->angleDelta().y());
++	e->accept();
++}
++
++void WbViewportWidget::enterEvent(QEnterEvent *e)
++{
++	QWidget::enterEvent(e);
++	// Xwayland gives the keys to the window that has focus, not the one under the pointer; the MFC view had the same
++	// rule, so only take focus on a click (mousePressEvent), never on hover.
++}
++
++void WbViewportWidget::focusOutEvent(QFocusEvent *e)
++{
++	QWidget::focusOutEvent(e);
++	if (m_started)
++		m_backend->keyUp(0);	// let the tool see that a modifier may have been released
++}
++
++void WbViewportWidget::keyPressEvent(QKeyEvent *e)
++{
++	if (!m_started) {
++		QWidget::keyPressEvent(e);
++		return;
++	}
++	switch (e->key()) {
++		case Qt::Key_Left: rotateCamera(-0.05); e->accept(); return;
++		case Qt::Key_Right: rotateCamera(0.05); e->accept(); return;
++		case Qt::Key_Up: pitchCamera(-0.05); e->accept(); return;
++		case Qt::Key_Down: pitchCamera(0.05); e->accept(); return;
++		case Qt::Key_PageUp: zoomSteps(120); e->accept(); return;
++		case Qt::Key_PageDown: zoomSteps(-120); e->accept(); return;
++		case Qt::Key_Home: resetCamera(); e->accept(); return;
++		default: break;
++	}
++	if (const int vk = toVirtualKey(e->key())) {
++		m_backend->keyDown(vk);
++		e->accept();
++		return;
++	}
++	QWidget::keyPressEvent(e);
++}
++
++void WbViewportWidget::keyReleaseEvent(QKeyEvent *e)
++{
++	if (m_started) {
++		if (const int vk = toVirtualKey(e->key())) {
++			m_backend->keyUp(vk);
++			e->accept();
++			return;
++		}
++	}
++	QWidget::keyReleaseEvent(e);
++}
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportWidget.h b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportWidget.h
+new file mode 100644
+index 0000000..c5156eb
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/WbViewportWidget.h
+@@ -0,0 +1,171 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// WbViewportWidget.h: the 3D map view of the Qt editor (S7 of docs/worldbuilder-qt/PLAN.md), the replacement of the MFC
++// WbView3d. This header is for S8 (the shell): it includes Qt only. The engine types are forward declared.
++//
++// Use (after WbApp::init() and with the application running on the xcb platform plugin on Linux):
++//
++//     auto *view = new WbViewportWidget;            // no arguments, a normal QWidget
++//     layout->addWidget(view);
++//     view->setDocument(&doc);                      // registers the view with the document (addViewPort + setViewPort3D)
++//     doc.loadMap(path);                            // or newMap; the view draws it once the engine is started
++//     doc.centerViewsOnMap(view->viewPort());
++//
++// The engine's 3D side starts when the widget is first shown and a document is set (it needs the native window); before
++// that the widget paints a dark background. Tools (WbApp) get the mouse and key events; WbShell::setToolCursor and
++// setMessageText are called as the MFC view called them. Everything runs on the GUI thread.
++//
++// Windows and macOS: the widget compiles there, but only the Linux (xcb, Vulkan) window adoption is wired and tested in S7.
++//
++// Rallypoint: written for S7 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#pragma once
++
++#include <QImage>
++#include <QString>
++#include <QTimer>
++#include <QWidget>
++#include <memory>
++
++class WbDocument;
++class WbViewPort;
++class WbViewportBackend;
++
++class WbViewportWidget : public QWidget
++{
++	Q_OBJECT
++public:
++	/// How the frame reaches the screen.
++	enum class Mode {
++		Auto,		///< Native, unless the environment variable WB_VIEWPORT_MODE says "offscreen" (or "native").
++		Native,		///< The engine presents into a native child window of this widget (needs an X server with DRI3 on Linux).
++		Offscreen	///< The engine renders into images and the widget paints them as a QImage (Xvfb, no GPU window).
++	};
++
++	/// The mode has to be chosen before the widget is shown (setMode before show). Auto is the default.
++	explicit WbViewportWidget(QWidget *parent = nullptr);
++	~WbViewportWidget() override;
++
++	/// The document to show. null detaches. The widget does not own it, and it must outlive the widget or be detached
++	/// first. Registers this view with the document (WbDocument::addViewPort, setViewPort3D) and sets it as the target of
++	/// the tools' mouse events.
++	void setDocument(WbDocument *doc);
++	WbDocument *document() const { return m_doc; }
++
++	/// The WbViewPort of this view (for WbDocument::centerViewsOnMap and the tools). Valid for the life of the widget.
++	WbViewPort *viewPort() const;
++
++	void setMode(Mode mode);
++	Mode mode() const { return m_mode; }
++	/// The mode in use (never Auto once the engine started).
++	Mode activeMode() const { return m_active; }
++	bool isEngineReady() const;
++
++	/// Draw interval of the timer in milliseconds (default 33). A frame is drawn when the view was invalidated or the last
++	/// frame is older than 100 ms (the MFC view's rule), unless setContinuous(true).
++	void setFrameInterval(int ms);
++	void setContinuous(bool on) { m_continuous = on; }
++	/// Frames per second over the last second of drawing; 0 before the first frame.
++	double framesPerSecond() const { return m_fps; }
++	/// Frames drawn since the engine started.
++	quint64 framesDrawn() const { return m_frames; }
++
++	/// The last frame as an image (draws a new one first). A null image when the engine is not running.
++	QImage grabFrame();
++
++	// camera (all redraw and emit cameraChanged)
++	void rotateCamera(double radians);
++	void pitchCamera(double delta);
++	void zoomSteps(int wheelDelta);
++	void resetCamera();
++	double cameraAngle() const;
++	double cameraHeightAboveGround() const;
++	double cameraZoom() const;
++
++	/// The terrain position and object under a widget pixel, as the mouse picks them. Same values as the `picked` signal.
++	struct Pick {
++		bool terrainHit = false;
++		double x = 0, y = 0, z = 0;	///< document coordinates; z is the terrain height
++		bool hasObject = false;
++		QString objectName;		///< template name
++		QString objectId;			///< `uniqueID` property of the object, empty if none
++	};
++	Pick pickAt(const QPoint &widgetPos);
++
++	/// Print each left click's pick (terrain coordinates, object id) to stdout. The demo and the tests use it.
++	void setPrintPicks(bool on) { m_printPicks = on; }
++
++	QSize sizeHint() const override { return QSize(960, 600); }
++	QPaintEngine *paintEngine() const override;
++
++Q_SIGNALS:
++	/// The engine's 3D side is up (first frame can be drawn).
++	void engineStarted();
++	/// Engine start failed (message in text).
++	void engineFailed(const QString &text);
++	/// A frame was drawn.
++	void frameDrawn();
++	/// Camera moved (scroll, rotate, pitch, zoom, default camera). The MFC view told the main frame to update its camera panel.
++	void cameraChanged();
++	/// Left button pressed on the view: what is under the pointer.
++	void picked(double x, double y, double z, const QString &objectName, const QString &objectId);
++
++protected:
++	void showEvent(QShowEvent *e) override;
++	void hideEvent(QHideEvent *e) override;
++	void resizeEvent(QResizeEvent *e) override;
++	void paintEvent(QPaintEvent *e) override;
++	void mousePressEvent(QMouseEvent *e) override;
++	void mouseReleaseEvent(QMouseEvent *e) override;
++	void mouseMoveEvent(QMouseEvent *e) override;
++	void wheelEvent(QWheelEvent *e) override;
++	void keyPressEvent(QKeyEvent *e) override;
++	void keyReleaseEvent(QKeyEvent *e) override;
++	void enterEvent(QEnterEvent *e) override;
++	void focusOutEvent(QFocusEvent *e) override;
++	bool event(QEvent *e) override;
++
++private:
++	void startEngineIfPossible();
++	void tick();
++	void drawFrame();
++	void updateOffscreenImage();
++	QPoint devicePos(const QPoint &p) const;
++	QSize deviceSize() const;
++	void applyModeAttributes();
++
++	std::unique_ptr<WbViewportBackend> m_backend;
++	WbDocument *m_doc = nullptr;
++	Mode m_mode = Mode::Auto;
++	Mode m_active = Mode::Auto;
++	void *m_hwnd = nullptr;
++	bool m_started = false;
++	bool m_failed = false;
++	bool m_continuous = false;
++	bool m_printPicks = false;
++	bool m_inTick = false;
++	QTimer m_timer;
++	QImage m_image;				///< the last frame in offscreen mode
++	QSize m_offscreenSize;
++	qint64 m_lastDrawMs = 0;
++	qint64 m_fpsWindowStart = 0;
++	quint64 m_fpsWindowFrames = 0;
++	quint64 m_frames = 0;
++	double m_fps = 0;
++};
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/demo/wb_demo_engine.cpp b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/demo/wb_demo_engine.cpp
+new file mode 100644
+index 0000000..6a8b78b
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/demo/wb_demo_engine.cpp
+@@ -0,0 +1,107 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_demo_engine.cpp: see wb_demo_engine.h.
++//
++// Rallypoint: written for S7 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#include "StdAfx.h"
++#include "wb_demo_engine.h"
++#include "wb_app.h"
++#include "wb_document.h"
++#include "wb_shell.h"
++#include "WHeightMapEdit.h"
++
++namespace {
++
++WbApp *g_app = nullptr;
++
++class FunctionShell : public WbShell
++{
++public:
++	explicit FunctionShell(std::function<void(const char *)> f) : m_text(std::move(f)) {}
++	void showOptionsDialog(int) override {}
++	void setMessageText(const char *text) override { if (m_text) m_text(text); }
++	void setToolCursor(int) override {}
++private:
++	std::function<void(const char *)> m_text;
++};
++
++FunctionShell *g_shell = nullptr;
++
++}
++
++namespace wbdemo {
++
++bool initApp()
++{
++	g_app = new WbApp;
++	if (!g_app->init()) {
++		delete g_app;
++		g_app = nullptr;
++		return false;
++	}
++	return true;
++}
++
++void shutdownApp()
++{
++	if (g_app) {
++		g_app->shutdown();
++		delete g_app;
++		g_app = nullptr;
++	}
++}
++
++WbDocument *newDocument()
++{
++	WbDocument *doc = new WbDocument;
++	WbDocument::setActiveDoc(doc);
++	return doc;
++}
++
++void deleteDocument(WbDocument *doc)
++{
++	if (WbDocument::GetActiveDoc() == doc)
++		WbDocument::setActiveDoc(nullptr);
++	delete doc;
++}
++
++bool openMap(WbDocument *doc, WbViewPort *view, const std::string &path, int *xExtent, int *yExtent)
++{
++	if (!doc->loadMap(path.c_str()))
++		return false;
++	WbApp::instance()->selectPointerTool();
++	doc->centerViewsOnMap(view);
++	if (xExtent) *xExtent = doc->GetHeightMap()->getXExtent();
++	if (yExtent) *yExtent = doc->GetHeightMap()->getYExtent();
++	return true;
++}
++
++void installShell(std::function<void(const char *)> onText)
++{
++	WbShell::set(nullptr);
++	delete g_shell;
++	g_shell = nullptr;
++	if (onText) {
++		g_shell = new FunctionShell(std::move(onText));
++		WbShell::set(g_shell);
++	}
++}
++
++}
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/demo/wb_demo_engine.h b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/demo/wb_demo_engine.h
+new file mode 100644
+index 0000000..5fd1434
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/demo/wb_demo_engine.h
+@@ -0,0 +1,45 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_demo_engine.h: the engine calls of wb_viewport_demo behind plain C++ types, so that the demo's Qt translation unit
++// includes no engine header (the engine defines Bool, TRUE, min and max). S8 will have its own version of this.
++//
++// Rallypoint: written for S7 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#pragma once
++
++#include <functional>
++#include <string>
++
++class WbDocument;
++class WbViewPort;
++
++namespace wbdemo {
++
++/// WbApp::init (GEN_ZH_PATH and GEN_USER_DATA from the environment).
++bool initApp();
++void shutdownApp();
++/// A document, made active (WbDocument::setActiveDoc).
++WbDocument *newDocument();
++void deleteDocument(WbDocument *doc);
++/// loadMap + pointer tool + centerViewsOnMap. false when the map cannot be read.
++bool openMap(WbDocument *doc, WbViewPort *view, const std::string &path, int *xExtent, int *yExtent);
++/// Installs a WbShell that sends the status text to onText; null removes it.
++void installShell(std::function<void(const char *)> onText);
++
++}
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/demo/wb_viewport_demo.cpp b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/demo/wb_viewport_demo.cpp
+new file mode 100644
+index 0000000..05591e8
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/qtviewport/demo/wb_viewport_demo.cpp
+@@ -0,0 +1,250 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_viewport_demo: a QMainWindow around WbViewportWidget (S7 of docs/worldbuilder-qt/PLAN.md), the test shell until S8.
++//
++//   wb_viewport_demo --map NAME|PATH [--game DIR] [--screenshot out.png] [--exit-after SECONDS] [--offscreen]
++//                    [--size WxH] [--orbit] [--print-picks] [--pick X,Y] [--click X,Y] [--quiet]
++//
++// --map: a bare name is expanded to Maps\NAME\NAME.map (read through the engine's file system, so retail maps inside the
++//        .big archives work); anything with a path separator is used as given.
++// --game: the Zero Hour folder (default: environment GEN_ZH_PATH).
++// --screenshot: wait until the first frames are drawn, write the frame as a PNG, then keep running (see --exit-after).
++// --offscreen: the fallback (render to images, the widget paints a QImage), for an X server that cannot present (Xvfb).
++// --orbit: rotate the camera a little every frame (the soak test); --quiet: no per-second log line.
++// --pick X,Y: after the screenshot print what is under that widget pixel. --click X,Y: send a real left click there.
++// Qt is forced to xcb when QT_QPA_PLATFORM is unset (the engine needs an X window to adopt).
++//
++// Rallypoint: written for S7 of docs/worldbuilder-qt/PLAN.md (GPL-3.0 with EA additional terms).
++
++#include "WbViewportWidget.h"
++#include "wb_demo_engine.h"
++
++#include <QApplication>
++#include <QCoreApplication>
++#include <QElapsedTimer>
++#include <QFile>
++#include <QMainWindow>
++#include <QMouseEvent>
++#include <QStatusBar>
++#include <QTimer>
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++
++namespace {
++
++long rssKb()
++{
++	FILE *f = std::fopen("/proc/self/statm", "r");
++	if (!f)
++		return 0;
++	long total = 0, resident = 0;
++	if (std::fscanf(f, "%ld %ld", &total, &resident) != 2)
++		resident = 0;
++	std::fclose(f);
++	return resident * 4;	// pages of 4 KB
++}
++
++struct Options
++{
++	std::string map;
++	std::string game;
++	std::string screenshot;
++	int exitAfter = 0;
++	bool offscreen = false;
++	bool orbit = false;
++	bool printPicks = false;
++	bool quiet = false;
++	int w = 1280, h = 720;
++	bool havePick = false, haveClick = false;
++	int pickX = 0, pickY = 0, clickX = 0, clickY = 0;
++};
++
++bool parseXY(const char *s, int *x, int *y) { return std::sscanf(s, "%d,%d", x, y) == 2; }
++
++}
++
++int main(int argc, char **argv)
++{
++	Options opt;
++	for (int i = 1; i < argc; ++i) {
++		const std::string a = argv[i];
++		const char *v = i + 1 < argc ? argv[i + 1] : nullptr;
++		if (a == "--map" && v) { opt.map = v; ++i; }
++		else if (a == "--game" && v) { opt.game = v; ++i; }
++		else if (a == "--screenshot" && v) { opt.screenshot = v; ++i; }
++		else if (a == "--exit-after" && v) { opt.exitAfter = std::atoi(v); ++i; }
++		else if (a == "--size" && v) { if (std::sscanf(v, "%dx%d", &opt.w, &opt.h) != 2) opt.w = 0; ++i; }
++		else if (a == "--pick" && v) { opt.havePick = parseXY(v, &opt.pickX, &opt.pickY); ++i; }
++		else if (a == "--click" && v) { opt.haveClick = parseXY(v, &opt.clickX, &opt.clickY); ++i; }
++		else if (a == "--offscreen") opt.offscreen = true;
++		else if (a == "--orbit") opt.orbit = true;
++		else if (a == "--print-picks") opt.printPicks = true;
++		else if (a == "--quiet") opt.quiet = true;
++		else {
++			std::fprintf(stderr, "usage: wb_viewport_demo --map NAME|PATH [--game DIR] [--screenshot out.png] [--exit-after SECONDS]\n"
++				"       [--offscreen] [--size WxH] [--orbit] [--print-picks] [--pick X,Y] [--click X,Y] [--quiet]\n");
++			return 1;
++		}
++	}
++	if (opt.map.empty() || opt.w < 64 || opt.h < 64) {
++		std::fprintf(stderr, "wb_viewport_demo: --map and a valid --size are required\n");
++		return 1;
++	}
++	if (!opt.game.empty())
++		setenv("GEN_ZH_PATH", opt.game.c_str(), 1);
++	if (!std::getenv("GEN_ZH_PATH")) {
++		std::fprintf(stderr, "wb_viewport_demo: give --game DIR or set GEN_ZH_PATH to the Zero Hour folder\n");
++		return 1;
++	}
++	if (!std::getenv("GEN_USER_DATA")) {
++		setenv("GEN_USER_DATA", "/tmp/wb-viewport-demo-data/", 1);
++		(void)!std::system("mkdir -p /tmp/wb-viewport-demo-data");
++	}
++	// the engine adopts an X window: Qt must use xcb (Xwayland on a Wayland desktop)
++	if (!std::getenv("QT_QPA_PLATFORM"))
++		setenv("QT_QPA_PLATFORM", "xcb", 1);
++	setenv("GENERALS_GFX", "vulkan", 0);
++	if (opt.offscreen)
++		setenv("WB_VIEWPORT_MODE", "offscreen", 1);
++
++	QApplication qapp(argc, argv);
++
++	if (!wbdemo::initApp()) {
++		std::fprintf(stderr, "wb_viewport_demo: WbApp::init failed (is GEN_ZH_PATH a Zero Hour folder?)\n");
++		return 2;
++	}
++
++	int result = 0;
++	{
++		WbDocument *docPtr = wbdemo::newDocument();
++		WbDocument &doc = *docPtr;
++
++		QMainWindow window;
++		wbdemo::installShell([&window](const char *text) { window.statusBar()->showMessage(QString::fromLatin1(text)); });
++		window.setWindowTitle("wb_viewport_demo");
++		auto *view = new WbViewportWidget;
++		view->setPrintPicks(opt.printPicks || opt.haveClick);
++		window.setCentralWidget(view);
++		window.statusBar()->showMessage("loading");
++		window.resize(opt.w, opt.h + window.statusBar()->sizeHint().height());
++		window.show();
++
++		QElapsedTimer clock;
++		clock.start();
++		bool mapLoaded = false;
++		bool shotDone = false;
++		qint64 loadedAt = 0;
++		quint64 lastFrames = 0;
++		qint64 lastLog = 0;
++
++		QObject::connect(view, &WbViewportWidget::engineFailed, [&](const QString &text) {
++			std::fprintf(stderr, "wb_viewport_demo: %s\n", qPrintable(text));
++			result = 3;
++			QCoreApplication::exit(3);
++		});
++		QObject::connect(view, &WbViewportWidget::picked, [&](double x, double y, double z, const QString &n, const QString &id) {
++			(void)x; (void)y; (void)z; (void)n; (void)id;
++		});
++
++		// the document is attached once the engine runs; the map is loaded after it (the order the shell will use)
++		QObject::connect(view, &WbViewportWidget::engineStarted, [&]() {
++			std::printf("[demo] engine started, mode=%s, %lld ms\n", view->activeMode() == WbViewportWidget::Mode::Offscreen ? "offscreen" : "native", (long long)clock.elapsed());
++			std::string path = opt.map;
++			if (path.find('\\') == std::string::npos && path.find('/') == std::string::npos && path.find(".map") == std::string::npos)
++				path = "Maps\\" + path + "\\" + path + ".map";
++			int mapW = 0, mapH = 0;
++			if (!wbdemo::openMap(&doc, view->viewPort(), path, &mapW, &mapH)) {
++				std::fprintf(stderr, "wb_viewport_demo: cannot load map %s\n", path.c_str());
++				result = 4;
++				QCoreApplication::exit(4);
++				return;
++			}
++			view->update();
++			mapLoaded = true;
++			loadedAt = clock.elapsed();
++			std::printf("[demo] map %s loaded: %dx%d, %lld ms\n", path.c_str(), mapW, mapH, (long long)loadedAt);
++			std::fflush(stdout);
++		});
++		view->setDocument(&doc);
++		if (opt.orbit)
++			view->setContinuous(true);
++
++		// once per 100 ms: orbit step, screenshot, log
++		QTimer ticker;
++		ticker.setInterval(opt.orbit ? 16 : 100);
++		QObject::connect(&ticker, &QTimer::timeout, [&]() {
++			const qint64 now = clock.elapsed();
++			if (opt.orbit && mapLoaded)
++				view->rotateCamera(0.01);
++			if (mapLoaded && !shotDone && view->framesDrawn() >= 10 && now - loadedAt >= 4000) {
++				shotDone = true;
++				if (!opt.screenshot.empty()) {
++					const QImage img = view->grabFrame();
++					if (img.isNull() || !img.save(QString::fromStdString(opt.screenshot), "PNG")) {
++						std::fprintf(stderr, "wb_viewport_demo: screenshot failed (%dx%d)\n", img.width(), img.height());
++						result = 5;
++					} else {
++						std::printf("[demo] screenshot %s %dx%d\n", opt.screenshot.c_str(), img.width(), img.height());
++					}
++				}
++				if (opt.havePick) {
++					const WbViewportWidget::Pick p = view->pickAt(QPoint(opt.pickX, opt.pickY));
++					std::printf("[demo] pick (%d,%d): terrain=%d x=%.2f y=%.2f z=%.2f object=%s id=%s\n", opt.pickX, opt.pickY, p.terrainHit ? 1 : 0, p.x, p.y, p.z,
++						p.hasObject ? qPrintable(p.objectName) : "-", p.hasObject ? (p.objectId.isEmpty() ? "(none)" : qPrintable(p.objectId)) : "-");
++				}
++				if (opt.haveClick) {
++					const QPointF pos(opt.clickX, opt.clickY);
++					QMouseEvent down(QEvent::MouseButtonPress, pos, view->mapToGlobal(pos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
++					QMouseEvent up(QEvent::MouseButtonRelease, pos, view->mapToGlobal(pos), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
++					QCoreApplication::sendEvent(view, &down);
++					QCoreApplication::sendEvent(view, &up);
++				}
++				std::fflush(stdout);
++			}
++			if (!opt.quiet && now - lastLog >= 1000 && mapLoaded) {
++				const quint64 f = view->framesDrawn();
++				std::printf("[demo] t=%llds frames=%llu fps=%.1f rss=%ld MB angle=%.2f\n", (long long)(now / 1000), (unsigned long long)f,
++					view->framesPerSecond(), rssKb() / 1024, view->cameraAngle());
++				std::fflush(stdout);
++				lastFrames = f;
++				lastLog = now;
++			}
++			(void)lastFrames;
++			if (opt.exitAfter > 0 && now >= (qint64)opt.exitAfter * 1000)
++				QCoreApplication::quit();
++		});
++		ticker.start();
++
++		const int rc = qapp.exec();
++		if (result == 0)
++			result = rc;
++		std::printf("[demo] exit %d after %lld ms, %llu frames\n", result, (long long)clock.elapsed(), (unsigned long long)view->framesDrawn());
++		std::fflush(stdout);
++		view->setDocument(nullptr);
++		wbdemo::installShell(nullptr);
++		delete view;
++		window.setCentralWidget(nullptr);
++		wbdemo::deleteDocument(docPtr);
++	}
++	wbdemo::shutdownApp();
++	return result;
++}
