@@ -1,0 +1,597 @@
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/maptool/CMakeLists.txt b/GeneralsMD/Code/Tools/WorldBuilder/maptool/CMakeLists.txt
+new file mode 100644
+index 0000000..f11108c
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/maptool/CMakeLists.txt
+@@ -0,0 +1,5 @@
++# wb_maptool: map file round trip checker on wb_core (S14 of docs/worldbuilder-qt/PLAN.md). Added from wb_core.cmake.
++# Not part of the default build: `cmake --build <dir> --target wb_maptool`.
++get_target_property(_wb_maptool_libs z_generals LINK_LIBRARIES)
++add_executable(wb_maptool EXCLUDE_FROM_ALL wb_maptool.cpp mapchunks.cpp)
++target_link_libraries(wb_maptool PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,wb_core>" ${_wb_maptool_libs})
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/maptool/mapchunks.cpp b/GeneralsMD/Code/Tools/WorldBuilder/maptool/mapchunks.cpp
+new file mode 100644
+index 0000000..7ba758d
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/maptool/mapchunks.cpp
+@@ -0,0 +1,309 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// mapchunks.cpp: see mapchunks.h. Rallypoint: written for S14 (GPL-3.0 with EA additional terms).
++
++#include "mapchunks.h"
++
++#include "Lib/BaseTypeCore.h"
++#include "Compression.h"
++
++#include <algorithm>
++#include <cstdarg>
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <set>
++
++namespace {
++
++uint32_t rd32(const uint8_t *p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
++uint16_t rd16(const uint8_t *p) { uint16_t v; std::memcpy(&v, p, 2); return v; }
++
++std::string fmt(const char *f, ...) __attribute__((format(printf, 1, 2)));
++std::string fmt(const char *f, ...)
++{
++	char buf[1024];
++	va_list ap;
++	va_start(ap, f);
++	vsnprintf(buf, sizeof buf, f, ap);
++	va_end(ap);
++	return buf;
++}
++
++// Chunk names the game or the editor read (every registerParser / openDataChunk name in engine/, collected by grep).
++// A chunk with another name is skipped by DataChunkInput::parse, so dropping it cannot change what the game loads.
++const std::set<std::string> &knownChunks()
++{
++	static const std::set<std::string> s = {
++		"BlendTileData", "Condition", "FUNKY_TILING", "GlobalLighting", "HeightMapData", "MapPreview", "Object",
++		"ObjectsList", "OrCondition", "PlayerScriptsList", "PolygonTriggers", "Script", "ScriptAction",
++		"ScriptActionFalse", "ScriptGroup", "ScriptList", "ScriptsPlayers", "ScriptTeams", "SidesList",
++		"WaypointsList", "WorldInfo"};
++	return s;
++}
++
++bool readChunks(const std::vector<uint8_t> &d, size_t pos, size_t end, const std::map<uint32_t, std::string> *names,
++	std::vector<MapChunk> &out, size_t &stop)
++{
++	while (pos + 10 <= end) {
++		MapChunk c;
++		c.id = rd32(&d[pos]);
++		c.version = rd16(&d[pos + 4]);
++		c.size = rd32(&d[pos + 6]);
++		c.headerOffset = pos;
++		c.dataOffset = pos + 10;
++		if (c.dataOffset + c.size > end) {
++			stop = pos;
++			return false;
++		}
++		if (names) {
++			auto it = names->find(c.id);
++			c.name = it == names->end() ? fmt("#%u", c.id) : it->second;
++		}
++		out.push_back(c);
++		pos = c.dataOffset + c.size;
++	}
++	stop = pos;
++	return pos == end;
++}
++
++std::string hexAt(const std::vector<uint8_t> &d, size_t off, size_t from, size_t to)
++{
++	std::string s;
++	for (size_t i = from; i < to && off + i < d.size(); ++i)
++		s += fmt("%02x", d[off + i]);
++	return s.empty() ? "(end)" : s;
++}
++
++// Describes the first differing byte of two chunk bodies: offset, bytes around it and the 4 byte word read as int and float.
++std::string firstDiff(const MapFile &a, const MapChunk &ca, const MapFile &b, const MapChunk &cb)
++{
++	size_t n = std::min(ca.size, cb.size);
++	size_t i = 0;
++	const uint8_t *pa = &a.data[ca.dataOffset], *pb = &b.data[cb.dataOffset];
++	while (i < n && pa[i] == pb[i]) ++i;
++	size_t w = i & ~size_t(3);
++	std::string s = fmt("first diff at chunk offset %zu (file offsets %zu / %zu)", i, ca.dataOffset + i, cb.dataOffset + i);
++	if (i == n) {
++		s += fmt(": one body is a prefix of the other (sizes %u / %u)", ca.size, cb.size);
++		return s;
++	}
++	s += fmt(": a=%s b=%s", hexAt(a.data, ca.dataOffset, w, w + 8).c_str(), hexAt(b.data, cb.dataOffset, w, w + 8).c_str());
++	if (w + 4 <= ca.size && w + 4 <= cb.size) {
++		int32_t ia, ib; float fa, fb;
++		std::memcpy(&ia, pa + w, 4); std::memcpy(&ib, pb + w, 4);
++		std::memcpy(&fa, pa + w, 4); std::memcpy(&fb, pb + w, 4);
++		s += fmt(" (word at +%zu: int %d / %d, float %g / %g)", w, ia, ib, (double)fa, (double)fb);
++	}
++	size_t cnt = 0;
++	for (size_t k = i; k < n; ++k) cnt += pa[k] != pb[k];
++	s += fmt("; %zu of %zu common bytes differ", cnt, n);
++	return s;
++}
++
++bool sameBody(const MapFile &a, const MapChunk &ca, const MapFile &b, const MapChunk &cb)
++{
++	return ca.version == cb.version && ca.size == cb.size
++		&& (ca.size == 0 || std::memcmp(&a.data[ca.dataOffset], &b.data[cb.dataOffset], ca.size) == 0);
++}
++
++void addUnique(std::vector<std::string> &v, const std::string &s)
++{
++	for (auto &x : v) if (x == s) return;
++	v.push_back(s);
++}
++
++}	// namespace
++
++bool mapReadFile(const char *path, MapFile &f)
++{
++	f = MapFile();
++	f.path = path;
++	FILE *fp = std::fopen(path, "rb");
++	if (!fp) { f.error = "cannot open"; return false; }
++	std::vector<uint8_t> raw;
++	uint8_t buf[65536];
++	size_t n;
++	while ((n = std::fread(buf, 1, sizeof buf, fp)) > 0) raw.insert(raw.end(), buf, buf + n);
++	std::fclose(fp);
++	f.rawSize = raw.size();
++	{ uint64_t h = 1469598103934665603ull; for (uint8_t x : raw) { h ^= x; h *= 1099511628211ull; } f.rawHash = h; }
++	f.compression = "none";
++	if (raw.size() < 8) { f.error = "file too short"; return false; }
++	if (CompressionManager::isDataCompressed(raw.data(), (Int)raw.size())) {
++		CompressionType t = CompressionManager::getCompressionType(raw.data(), (Int)raw.size());
++		f.compression = CompressionManager::getCompressionNameByType(t);
++		Int len = CompressionManager::getUncompressedSize(raw.data(), (Int)raw.size());
++		if (len <= 0) { f.error = "bad compressed size"; return false; }
++		f.data.resize((size_t)len);
++		Int got = CompressionManager::decompressData(raw.data(), (Int)raw.size(), f.data.data(), len);
++		if (got != len) { f.error = fmt("decompression failed (%d of %d bytes)", got, len); return false; }
++	} else {
++		f.data = raw;
++	}
++	const std::vector<uint8_t> &d = f.data;
++	if (d.size() < 8 || std::memcmp(d.data(), "CkMp", 4) != 0) { f.error = "not a CkMp data chunk file"; return false; }
++	uint32_t count = rd32(&d[4]);
++	size_t pos = 8;
++	std::map<uint32_t, std::string> names;
++	for (uint32_t i = 0; i < count; ++i) {
++		if (pos + 1 > d.size()) { f.error = "name table cut off"; return false; }
++		uint8_t len = d[pos++];
++		if (pos + len + 4 > d.size()) { f.error = "name table cut off"; return false; }
++		std::string name((const char *)&d[pos], len);
++		pos += len;
++		names[rd32(&d[pos])] = name;
++		pos += 4;
++		f.tableNames.push_back(name);
++	}
++	f.firstChunkOffset = pos;
++	size_t stop = pos;
++	bool whole = readChunks(d, pos, d.size(), &names, f.chunks, stop);
++	f.trailing = d.size() - stop;
++	if (!whole && f.trailing >= 10) { f.error = fmt("chunk at offset %zu runs past the end of the file", stop); }
++	for (auto &c : f.chunks) {
++		if (c.name == "ObjectsList") {
++			size_t st;
++			readChunks(d, c.dataOffset, c.dataOffset + c.size, &names, c.children, st);
++		}
++	}
++	f.ok = f.error.empty();
++	return f.ok;
++}
++
++void mapPrintSummary(const MapFile &f, bool withChildren)
++{
++	std::printf("file: %s\n  raw %zu bytes, compression %s, decompressed %zu bytes, name table %zu entries, %zu top level chunks, trailing %zu bytes\n",
++		f.path.c_str(), f.rawSize, f.compression.c_str(), f.data.size(), f.tableNames.size(), f.chunks.size(), f.trailing);
++	for (auto &c : f.chunks) {
++		std::printf("  %-20s v%-2u  size %8u  at %zu", c.name.c_str(), c.version, c.size, c.headerOffset);
++		if (!c.children.empty()) std::printf("  (%zu children)", c.children.size());
++		std::printf("\n");
++	}
++	(void)withChildren;
++}
++
++const char *mapVerdictName(MapVerdict v)
++{
++	return v == MAP_IDENTICAL ? "identical" : v == MAP_BENIGN ? "benign" : "real";
++}
++
++MapCompare mapCompare(const MapFile &a, const MapFile &b)
++{
++	MapCompare r;
++	if (a.rawSize == b.rawSize && a.rawHash == b.rawHash) {
++		return r;	// same raw bytes
++	}
++	if (a.data == b.data) {
++		r.verdict = MAP_BENIGN;
++		addUnique(r.classes, "compression");
++		r.benign.push_back(fmt("same decompressed bytes (%zu), different wrapper: a=%s (%zu raw bytes), b=%s (%zu raw bytes). "
++			"The game decompresses with CompressionManager before reading, so the wrapper does not matter.",
++			a.data.size(), a.compression.c_str(), a.rawSize, b.compression.c_str(), b.rawSize));
++		return r;
++	}
++	if (a.rawSize != b.rawSize || a.compression != b.compression) {
++		addUnique(r.classes, "compression");
++		r.benign.push_back(fmt("wrapper differs: a=%s (%zu raw bytes), b=%s (%zu raw bytes)", a.compression.c_str(), a.rawSize,
++			b.compression.c_str(), b.rawSize));
++	}
++
++	// Pair chunks by name and occurrence number.
++	std::map<std::string, std::vector<const MapChunk *>> ma, mb;
++	for (auto &c : a.chunks) ma[c.name].push_back(&c);
++	for (auto &c : b.chunks) mb[c.name].push_back(&c);
++	bool bodiesAllSame = true;
++	std::vector<std::string> pairedOrderA, pairedOrderB;
++	for (auto &kv : ma) {
++		const std::string &name = kv.first;
++		auto it = mb.find(name);
++		size_t nb = it == mb.end() ? 0 : it->second.size();
++		for (size_t i = 0; i < kv.second.size(); ++i) {
++			const MapChunk &ca = *kv.second[i];
++			if (i >= nb) {
++				if (knownChunks().count(name)) {
++					r.real.push_back(fmt("chunk %s (v%u, %u bytes at file offset %zu) is in a but missing from b", name.c_str(), ca.version, ca.size, ca.headerOffset));
++					addUnique(r.classes, "dropped-" + name);
++				} else {
++					addUnique(r.classes, "dropped-unread");
++					r.benign.push_back(fmt("chunk %s (v%u, %u bytes) is in a and not in b; no loader in the game or editor reads that name, DataChunkInput skips it", name.c_str(), ca.version, ca.size));
++				}
++				bodiesAllSame = false;
++				continue;
++			}
++			const MapChunk &cb = *it->second[i];
++			if (sameBody(a, ca, b, cb)) continue;
++			bodiesAllSame = false;
++			std::string head = fmt("chunk %s: version %u / %u, size %u / %u; ", name.c_str(), ca.version, cb.version, ca.size, cb.size);
++			addUnique(r.classes, "differs-" + name);
++			if (name == "ObjectsList" && (!ca.children.empty() || !cb.children.empty())) {
++				size_t nc = std::min(ca.children.size(), cb.children.size());
++				size_t k = 0;
++				while (k < nc && sameBody(a, ca.children[k], b, cb.children[k])) ++k;
++				if (k < nc)
++					head += fmt("Object #%zu of %zu/%zu differs: ", k, ca.children.size(), cb.children.size()) + firstDiff(a, ca.children[k], b, cb.children[k]);
++				else
++					head += fmt("%zu/%zu Object children, common ones equal; ", ca.children.size(), cb.children.size()) + firstDiff(a, ca, b, cb);
++			} else {
++				head += firstDiff(a, ca, b, cb);
++			}
++			r.real.push_back(head);
++		}
++	}
++	for (auto &kv : mb) {
++		auto it = ma.find(kv.first);
++		size_t na = it == ma.end() ? 0 : it->second.size();
++		for (size_t i = na; i < kv.second.size(); ++i) {
++			const MapChunk &cb = *kv.second[i];
++			bodiesAllSame = false;
++			addUnique(r.classes, "added-" + kv.first);
++			r.real.push_back(fmt("chunk %s (v%u, %u bytes at file offset %zu) is in b and not in a", kv.first.c_str(), cb.version, cb.size, cb.headerOffset));
++		}
++	}
++
++	// Order of the chunks both files have.
++	std::vector<std::string> oa, ob;
++	for (auto &c : a.chunks) if (mb.count(c.name)) oa.push_back(c.name);
++	for (auto &c : b.chunks) if (ma.count(c.name)) ob.push_back(c.name);
++	if (oa != ob) {
++		addUnique(r.classes, "chunk-order");
++		std::string sa, sb;
++		for (auto &s : oa) sa += s + " ";
++		for (auto &s : ob) sb += s + " ";
++		r.benign.push_back("chunk order differs: a: " + sa + "| b: " + sb +
++			"; DataChunkInput::parse dispatches by chunk name from the name table, and the loaders keep their state in globals, so order alone does not change the result "
++			"unless a loader needs another chunk first (HeightMapData before BlendTileData), which both orders satisfy if listed");
++	}
++	// Table ids and name table order are file local.
++	if (a.tableNames != b.tableNames) {
++		bool sameSet = std::set<std::string>(a.tableNames.begin(), a.tableNames.end()) == std::set<std::string>(b.tableNames.begin(), b.tableNames.end());
++		if (sameSet) {
++			addUnique(r.classes, "name-table-order");
++			r.benign.push_back("name table lists the same names in a different order or with different ids (ids are file local)");
++		}
++	}
++	if (a.trailing != b.trailing) {
++		addUnique(r.classes, "trailing-bytes");
++		r.benign.push_back(fmt("bytes after the last chunk: a=%zu, b=%zu (the chunk reader stops at the end of the last chunk)", a.trailing, b.trailing));
++	}
++	(void)bodiesAllSame;
++	r.verdict = r.real.empty() ? MAP_BENIGN : MAP_REAL;
++	if (r.real.empty() && r.benign.empty()) r.verdict = MAP_IDENTICAL;
++	return r;
++}
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/maptool/mapchunks.h b/GeneralsMD/Code/Tools/WorldBuilder/maptool/mapchunks.h
+new file mode 100644
+index 0000000..adddaa8
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/maptool/mapchunks.h
+@@ -0,0 +1,71 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// mapchunks.h: a file level reader and comparer for .map files (S14 of docs/worldbuilder-qt/PLAN.md). It knows the data
++// chunk container ("CkMp", name table, then chunks of id / version / size / data) and the EA compression wrapper, and
++// nothing about what is inside the chunks. It does not use the engine's loaders, so it can judge them.
++//
++// Rallypoint: written for S14 (GPL-3.0 with EA additional terms).
++
++#pragma once
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++struct MapChunk
++{
++	std::string name;
++	uint16_t version = 0;
++	uint32_t id = 0;
++	size_t headerOffset = 0;	// offset of the 10 byte chunk header in the decompressed file
++	size_t dataOffset = 0;
++	uint32_t size = 0;
++	std::vector<MapChunk> children;	// ObjectsList only: the Object chunks
++};
++
++struct MapFile
++{
++	std::string path;
++	bool ok = false;
++	std::string error;
++	size_t rawSize = 0;
++	uint64_t rawHash = 0;	// FNV-1a of the raw bytes
++	std::string compression;	// "none" or the four letter tag of the wrapper
++	std::vector<uint8_t> data;	// decompressed bytes
++	std::vector<std::string> tableNames;	// name table in file order
++	std::vector<MapChunk> chunks;	// top level chunks in file order
++	size_t firstChunkOffset = 0;
++	size_t trailing = 0;	// bytes after the last chunk that are not a chunk
++};
++
++bool mapReadFile(const char *path, MapFile &out);
++void mapPrintSummary(const MapFile &f, bool withChildren);
++
++enum MapVerdict { MAP_IDENTICAL = 0, MAP_BENIGN = 1, MAP_REAL = 2 };
++
++struct MapCompare
++{
++	MapVerdict verdict = MAP_IDENTICAL;
++	std::vector<std::string> benign;	// one line per benign reason
++	std::vector<std::string> real;	// one line per real difference, with chunk, offsets and values
++	std::vector<std::string> classes;	// short class names, for the corpus table ("compression", "chunk-order", ...)
++};
++
++MapCompare mapCompare(const MapFile &a, const MapFile &b);
++const char *mapVerdictName(MapVerdict v);
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/maptool/wb_maptool.cpp b/GeneralsMD/Code/Tools/WorldBuilder/maptool/wb_maptool.cpp
+new file mode 100644
+index 0000000..af6cba9
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/maptool/wb_maptool.cpp
+@@ -0,0 +1,177 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// wb_maptool: map file I/O check built on wb_core (S14 of docs/worldbuilder-qt/PLAN.md).
++//
++//   wb_maptool load X.map [--dump]      load with the editor core, print the chunk summary and the loaded counts
++//   wb_maptool roundtrip X.map out.map  load, save, then compare X.map with out.map chunk by chunk
++//   wb_maptool compare a.map b.map      compare two files chunk by chunk (no engine start-up)
++//   wb_maptool dump X.map               print the chunk list of a file (no engine start-up)
++//
++// load and roundtrip need GEN_ZH_PATH (a Zero Hour folder) and should have GEN_USER_DATA set to a scratch folder.
++// Exit codes: 0 identical or benign, 1 real difference, 2 the map could not be read or written, 64 usage.
++// Output lines starting with "RESULT" are for scripts (maptool/run_corpus.sh).
++//
++// Rallypoint: written for S14 (GPL-3.0 with EA additional terms).
++
++#include "StdAfx.h"
++#include "wb_app.h"
++#include "wb_document.h"
++#include "WHeightMapEdit.h"
++#include "Common/MapObject.h"
++#include "GameLogic/PolygonTrigger.h"
++#include "GameLogic/SidesList.h"
++#include "mapchunks.h"
++#include <cstdio>
++#include <filesystem>
++#include <cstdlib>
++#include <cstring>
++
++static int usage()
++{
++	std::fprintf(stderr,
++		"usage: wb_maptool load X.map [--dump]\n"
++		"       wb_maptool roundtrip X.map out.map\n"
++		"       wb_maptool compare a.map b.map\n"
++		"       wb_maptool dump X.map\n");
++	return 64;
++}
++
++static void printLoaded(WbDocument &doc, bool dump)
++{
++	WorldHeightMapEdit *hm = doc.GetHeightMap();
++	std::printf("loaded: height map %d x %d, border %d, boundaries %d\n", hm->getXExtent(), hm->getYExtent(), hm->getBorderSize(),
++		doc.getNumBoundaries());
++	int objects = 0, waypoints = 0;
++	for (MapObject *o = MapObject::getFirstMapObject(); o; o = o->getNext()) {
++		++objects;
++		if (o->isWaypoint()) ++waypoints;
++		if (dump)
++			std::printf("  object %-40s at (%g, %g, %g) angle %g flags 0x%x\n", o->getName().str(), o->getLocation()->x, o->getLocation()->y,
++				o->getLocation()->z, o->getAngle(), o->getFlags());
++	}
++	std::printf("loaded: %d map objects (%d waypoints), %d waypoint links\n", objects, waypoints, doc.getNumWaypointLinks());
++	int triggers = 0;
++	for (PolygonTrigger *t = PolygonTrigger::getFirstPolygonTrigger(); t; t = t->getNext()) {
++		++triggers;
++		if (dump)
++			std::printf("  trigger %-30s id %d points %d\n", t->getTriggerName().str(), t->getID(), t->getNumPoints());
++	}
++	std::printf("loaded: %d polygon triggers\n", triggers);
++	if (TheSidesList)
++		std::printf("loaded: %d sides, %d teams\n", TheSidesList->getNumSides(), TheSidesList->getNumTeams());
++}
++
++// Runs the editor core on one file. outPath may be null (load only).
++static int engineLoad(const char *in, const char *outPath, bool dump)
++{
++	const char *zh = std::getenv("GEN_ZH_PATH");
++	if (!zh || !*zh) {
++		std::fprintf(stderr, "GEN_ZH_PATH is not set (a Zero Hour game folder is needed)\n");
++		return 2;
++	}
++	WbApp app;
++	if (!app.init()) {
++		std::fprintf(stderr, "WbApp::init failed\n");
++		return 2;
++	}
++	int rc = 0;
++	// Select the pointer tool while no document is active: PointerTool::activate asks the active document for a 3D view,
++	// and a headless document has none. readMap calls selectPointerTool again, which then does nothing.
++	WbApp::instance()->selectPointerTool();
++	{
++		WbDocument doc;
++		WbDocument::setActiveDoc(&doc);
++		if (!doc.loadMap(in)) {
++			std::printf("RESULT\tload-failed\t%s\n", in);
++			std::fprintf(stderr, "load failed: %s\n", in);
++			rc = 2;
++		} else {
++			printLoaded(doc, dump);
++			if (outPath) {
++				std::error_code ec;
++				std::filesystem::create_directories(std::filesystem::path(outPath).parent_path(), ec);
++				if (!doc.saveMap(outPath)) {
++					std::printf("RESULT\tsave-failed\t%s\n", in);
++					std::fprintf(stderr, "save failed: %s\n", outPath);
++					rc = 2;
++				} else {
++					std::printf("saved: %s\n", outPath);
++				}
++			}
++		}
++		WbDocument::setActiveDoc(nullptr);
++	}
++	app.shutdown();
++	return rc;
++}
++
++static int doCompare(const char *pa, const char *pb, bool quiet)
++{
++	MapFile a, b;
++	bool oka = mapReadFile(pa, a), okb = mapReadFile(pb, b);
++	if (!oka || !okb) {
++		if (!oka) std::printf("RESULT\tunreadable\t%s\t%s\n", pa, a.error.c_str());
++		if (!okb) std::printf("RESULT\tunreadable\t%s\t%s\n", pb, b.error.c_str());
++		return 2;
++	}
++	MapCompare c = mapCompare(a, b);
++	if (!quiet) {
++		mapPrintSummary(a, false);
++		mapPrintSummary(b, false);
++	}
++	std::printf("compare: a=%s\n         b=%s\n", pa, pb);
++	std::printf("verdict: %s\n", mapVerdictName(c.verdict));
++	for (auto &s : c.benign) std::printf("  benign: %s\n", s.c_str());
++	for (auto &s : c.real) std::printf("  REAL:   %s\n", s.c_str());
++	std::string cls;
++	for (auto &s : c.classes) cls += (cls.empty() ? "" : ",") + s;
++	std::printf("RESULT\t%s\t%s\t%s\n", mapVerdictName(c.verdict), pa, cls.c_str());
++	return c.verdict == MAP_REAL ? 1 : 0;
++}
++
++int main(int argc, char **argv)
++{
++	if (argc < 3) return usage();
++	std::string cmd = argv[1];
++	if (cmd == "dump") {
++		MapFile f;
++		bool ok = mapReadFile(argv[2], f);
++		if (!ok) std::fprintf(stderr, "%s: %s\n", argv[2], f.error.c_str());
++		if (!f.data.empty()) mapPrintSummary(f, true);
++		return ok ? 0 : 2;
++	}
++	if (cmd == "compare") {
++		if (argc < 4) return usage();
++		return doCompare(argv[2], argv[3], false);
++	}
++	if (cmd == "load") {
++		bool dump = argc > 3 && std::strcmp(argv[3], "--dump") == 0;
++		MapFile f;
++		if (mapReadFile(argv[2], f)) mapPrintSummary(f, true);
++		else std::fprintf(stderr, "file level read: %s\n", f.error.c_str());
++		return engineLoad(argv[2], nullptr, dump);
++	}
++	if (cmd == "roundtrip") {
++		if (argc < 4) return usage();
++		int rc = engineLoad(argv[2], argv[3], false);
++		if (rc != 0) return rc;
++		return doCompare(argv[2], argv[3], true);
++	}
++	return usage();
++}
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake b/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake
+index 0cdcb5d..4568ee2 100644
+--- a/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake
++++ b/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake
+@@ -110,4 +110,6 @@ if(UNIX AND NOT APPLE AND TARGET z_generals)
+     add_executable(wb_core_linkcheck EXCLUDE_FROM_ALL wbcore/src/wb_core_linkcheck.cpp)
+     get_target_property(_wb_core_libs z_generals LINK_LIBRARIES)
+     target_link_libraries(wb_core_linkcheck PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,wb_core>" ${_wb_core_libs})
++    # Rallypoint: wb_maptool, the map round trip checker (S14).
++    add_subdirectory(maptool)
+ endif()
