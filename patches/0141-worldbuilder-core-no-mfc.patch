@@ -8226,15 +8226,15 @@ index f9b9b37..f85e4cd 100644
  #endif
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake b/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake
 new file mode 100644
-index 0000000..64bc5d5
+index 0000000..0cdcb5d
 --- /dev/null
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/wb_core.cmake
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,113 @@
 +# Rallypoint: wb_core, the engine-facing WorldBuilder logic without MFC (S5 of docs/worldbuilder-qt/PLAN.md).
 +# Included from CMakeLists.txt when RTS_WB_QT_ONLY is on. Which file is in which group, and why, is
 +# in docs/worldbuilder-qt/S5-INVENTORY.md.
 +#
-+# No source here may include an afx header: the check is `grep -l afx` over WB_CORE_SRC.
++# No source here may include an afx header: the check is `grep -l afx` over WB_CORE_SRC and WB_CORE_BRIDGE_SRC.
 +
 +set(WB_CORE_SRC
 +    "src/WBHeightMap.cpp"
@@ -8271,40 +8271,23 @@ index 0000000..64bc5d5
 +    "src/DrawObject.cpp"
 +    "src/ObjectPreview.cpp"
 +    "src/MapPreview.cpp"
++    # S5.1 and S5.4: stand-ins for the MFC option panels and the shell
 +    "wbcore/src/wb_core_ui.cpp"
++)
++
++# S5.5: the Qt seam bridges that need only the document, the tools and the stand-ins. Their bodies are inside
++# #ifdef RTS_HAS_QT, which the rest of wb_core does not define (the contraZH hook blocks in the tools name functions
++# the import did not bring), so they are compiled as an object library with RTS_HAS_QT and joined into wb_core.
++# The other bridges are listed in docs/worldbuilder-qt/S5-INVENTORY.md with what each one still needs.
++set(WB_CORE_BRIDGE_SRC
++    "src/WBQtScorchBridge.cpp"
++    "src/WBQtTerrainModalBridge.cpp"
 +)
 +
 +# Rallypoint: settings, paths, case-insensitive file access, MFC value-type shim (patch 0140).
 +add_subdirectory(platform)
 +
-+add_library(wb_core STATIC ${WB_CORE_SRC})
-+
-+# wbcore/include holds the stand-ins for the MFC UI headers (MainFrm.h, WorldBuilder.h, the option panels): it
-+# must come first, so a plain `#include "MainFrm.h"` finds it before include/MainFrm.h.
-+target_include_directories(wb_core BEFORE PUBLIC
-+    ${CMAKE_CURRENT_SOURCE_DIR}/wbcore/include
-+)
-+target_include_directories(wb_core PUBLIC
-+    ${CMAKE_CURRENT_SOURCE_DIR}
-+    ${CMAKE_CURRENT_SOURCE_DIR}/platform
-+    ${CMAKE_CURRENT_SOURCE_DIR}/include
-+    ${CMAKE_CURRENT_SOURCE_DIR}/res
-+)
-+
-+# StdAfx.h includes mfc_lite.h instead of the afx headers when RTS_WB_QT_ONLY is defined. RTS_HAS_QT is NOT defined:
-+# the contraZH hook blocks in the tools (toasts, the build list pick panel) name functions that the import (patch 0138)
-+# did not bring, so they cannot compile yet; S10 and S11 wire the Qt panels through the seam.
-+target_compile_definitions(wb_core PUBLIC RTS_WB_QT_ONLY)
-+
-+target_precompile_headers(wb_core PRIVATE
-+    [["Utility/CppMacros.h"]] # Must be first, to be removed when abandoning VC6
-+    [["always.h"]]
-+    [["Common/STLTypedefs.h"]]
-+    [["StdAfx.h"]]
-+    [["WWCommon.h"]]
-+)
-+
-+target_link_libraries(wb_core PUBLIC
++set(WB_CORE_LIBS
 +    wb_platform
 +    core_debug
 +    core_profile_legacy
@@ -8314,9 +8297,47 @@ index 0000000..64bc5d5
 +    zi_always
 +)
 +
++set(WB_CORE_PCH
++    [["Utility/CppMacros.h"]] # Must be first, to be removed when abandoning VC6
++    [["always.h"]]
++    [["Common/STLTypedefs.h"]]
++    [["StdAfx.h"]]
++    [["WWCommon.h"]]
++)
++
++# wbcore/include holds the stand-ins for the MFC UI headers (MainFrm.h, WorldBuilder.h, the option panels): it
++# must come first, so a plain `#include "MainFrm.h"` finds it before include/MainFrm.h.
++set(WB_CORE_INCLUDES
++    ${CMAKE_CURRENT_SOURCE_DIR}
++    ${CMAKE_CURRENT_SOURCE_DIR}/platform
++    ${CMAKE_CURRENT_SOURCE_DIR}/include
++    ${CMAKE_CURRENT_SOURCE_DIR}/res
++)
++
++add_library(wb_core_bridge_objs OBJECT ${WB_CORE_BRIDGE_SRC})
++target_include_directories(wb_core_bridge_objs BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/wbcore/include)
++target_include_directories(wb_core_bridge_objs PRIVATE ${WB_CORE_INCLUDES})
++target_compile_definitions(wb_core_bridge_objs PRIVATE RTS_WB_QT_ONLY RTS_HAS_QT)
++target_precompile_headers(wb_core_bridge_objs PRIVATE ${WB_CORE_PCH})
++target_link_libraries(wb_core_bridge_objs PRIVATE ${WB_CORE_LIBS})
++
++add_library(wb_core STATIC ${WB_CORE_SRC} $<TARGET_OBJECTS:wb_core_bridge_objs>)
++
++target_include_directories(wb_core BEFORE PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/wbcore/include)
++target_include_directories(wb_core PUBLIC ${WB_CORE_INCLUDES})
++
++# StdAfx.h includes mfc_lite.h instead of the afx headers when RTS_WB_QT_ONLY is defined. RTS_HAS_QT is NOT defined
++# here: the contraZH hook blocks in the tools (toasts, the build list pick panel) name functions that the import
++# (patch 0138) did not bring, so they cannot compile yet; S10 and S11 wire the Qt panels through the seam.
++target_compile_definitions(wb_core PUBLIC RTS_WB_QT_ONLY)
++
++target_precompile_headers(wb_core PRIVATE ${WB_CORE_PCH})
++
++target_link_libraries(wb_core PUBLIC ${WB_CORE_LIBS})
++
 +# Link check: all of wb_core plus the engine libraries z_generals links, so unresolved symbols are reported. Not part of
-+# the default build: `cmake --build <dir> --target wb_core_linkcheck`. What the check reports is the list of things the
-+# Qt shell (S7, S8) has to provide; see docs/worldbuilder-qt/S5-INVENTORY.md.
++# the default build: `cmake --build <dir> --target wb_core_linkcheck`. It also runs a headless start-up and a document
++# round trip when WB_CORE_SMOKE is set (see wbcore/src/wb_core_linkcheck.cpp).
 +if(UNIX AND NOT APPLE AND TARGET z_generals)
 +    add_executable(wb_core_linkcheck EXCLUDE_FROM_ALL wbcore/src/wb_core_linkcheck.cpp)
 +    get_target_property(_wb_core_libs z_generals LINK_LIBRARIES)
@@ -8940,6 +8961,66 @@ index 0000000..686a789
 +#include "wb_app.h"
 +
 +inline class WbApp *WbApp() { return WbApp::instance(); }
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/WorldBuilderDoc.h b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/WorldBuilderDoc.h
+new file mode 100644
+index 0000000..19f346d
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/WorldBuilderDoc.h
+@@ -0,0 +1,24 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// Rallypoint: wb_core stand-in for include/WorldBuilderDoc.h (S5 of docs/worldbuilder-qt/PLAN.md); see wb_core_ui.h.
++// The MFC build never sees this file.
++
++#pragma once
++
++#include "wb_core_ui.h"
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/WorldBuilderView.h b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/WorldBuilderView.h
+new file mode 100644
+index 0000000..83583e1
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/WorldBuilderView.h
+@@ -0,0 +1,24 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// Rallypoint: wb_core stand-in for include/WorldBuilderView.h (S5 of docs/worldbuilder-qt/PLAN.md); see wb_core_ui.h.
++// The MFC build never sees this file.
++
++#pragma once
++
++#include "wb_core_ui.h"
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/brushoptions.h b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/brushoptions.h
 new file mode 100644
 index 0000000..f5fee7b
@@ -9002,10 +9083,10 @@ index 0000000..1626b48
 +#include "wb_core_ui.h"
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/wb_core_ui.h b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/wb_core_ui.h
 new file mode 100644
-index 0000000..bd45517
+index 0000000..4cc1ccf
 --- /dev/null
 +++ b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/wb_core_ui.h
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,318 @@
 +/*
 +**	Command & Conquer Generals Zero Hour(tm)
 +**	Copyright 2025 Electronic Arts Inc.
@@ -9043,6 +9124,8 @@ index 0000000..bd45517
 +#include "Common/MapObject.h"
 +#include "Common/ThingSort.h"
 +#include "Common/WellKnownKeys.h"
++#include "wb_document.h"
++#include "wb_viewport.h"
 +
 +#ifndef SW_HIDE
 +#define SW_HIDE 0
@@ -9117,6 +9200,12 @@ index 0000000..bd45517
 +	static Real getScorchSize() { return m_scorchsize; }
 +	static Scorches m_scorchtype;
 +	static Real m_scorchsize;
++	// The Qt panel's accessors (WBQtScorchBridge.cpp). The MFC class also refreshes its dialog controls here; the
++	// stand-in only holds the state.
++	static int qtGetScorchType(void) { return (int)m_scorchtype; }
++	static double qtGetScorchSize(void) { return (double)m_scorchsize; }
++	static void qtSetScorchType(int type) { m_scorchtype = (Scorches)type; }
++	static void qtSetScorchSize(double size) { m_scorchsize = (Real)size; }
 +};
 +
 +class WaterOptions
@@ -9309,6 +9398,73 @@ index 0000000..bd45517
 +	void ShowWindow(int) {}
 +	AsciiString getPickedUnit() { return AsciiString::TheEmptyString; }
 +};
++
++// The MFC names of the document and the views, for sources that still use them (the Qt bridges). In wb_core the
++// document is WbDocument and every view, 2D or 3D, is a WbViewPort.
++typedef WbDocument CWorldBuilderDoc;
++typedef WbViewPort WbView;
++typedef WbViewPort WbView3d;
++class CWorldBuilderView;
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/wbview.h b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/wbview.h
+new file mode 100644
+index 0000000..a0ccc44
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/wbview.h
+@@ -0,0 +1,24 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// Rallypoint: wb_core stand-in for include/wbview.h (S5 of docs/worldbuilder-qt/PLAN.md); see wb_core_ui.h.
++// The MFC build never sees this file.
++
++#pragma once
++
++#include "wb_core_ui.h"
+diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/wbview3d.h b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/wbview3d.h
+new file mode 100644
+index 0000000..3172803
+--- /dev/null
++++ b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/include/wbview3d.h
+@@ -0,0 +1,24 @@
++/*
++**	Command & Conquer Generals Zero Hour(tm)
++**	Copyright 2025 Electronic Arts Inc.
++**
++**	This program is free software: you can redistribute it and/or modify
++**	it under the terms of the GNU General Public License as published by
++**	the Free Software Foundation, either version 3 of the License, or
++**	(at your option) any later version.
++**
++**	This program is distributed in the hope that it will be useful,
++**	but WITHOUT ANY WARRANTY; without even the implied warranty of
++**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++**	GNU General Public License for more details.
++**
++**	You should have received a copy of the GNU General Public License
++**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// Rallypoint: wb_core stand-in for include/wbview3d.h (S5 of docs/worldbuilder-qt/PLAN.md); see wb_core_ui.h.
++// The MFC build never sees this file.
++
++#pragma once
++
++#include "wb_core_ui.h"
 diff --git a/GeneralsMD/Code/Tools/WorldBuilder/wbcore/src/wb_core_linkcheck.cpp b/GeneralsMD/Code/Tools/WorldBuilder/wbcore/src/wb_core_linkcheck.cpp
 new file mode 100644
 index 0000000..30df8f8
