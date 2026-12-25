@@ -19,6 +19,8 @@ Answer: **no step copies it, so it most likely does not. Not run, so UNVERIFIED 
 
 Consequence: EA's term "any propagation or conveyance ... must include this copyright notice and these terms" is not met by the engine bundles today, with or without the editor. Whether the notices of bundled third-party parts (for example DXVK) reach the bundles was not checked (UNVERIFIED). This is a gap in existing releases, not only in the Qt work. Decision for the user (not made here): fix it for the existing engine in its own change.
 
+**Fixed (change "Bundles: carry engine/LICENSE.md"):** `engine-macos` (Flatten payload), `engine-windows`, `engine-windows-x64` (Collect) and `scripts/package-linux.sh engine` now copy `engine/LICENSE.md` to `LICENSE.md` in the engine folder. The x64 job's copy lands in `engine/x64/` as well, so the 32-bit folder and the x64 folder each have one. The launcher check "The whole engine folder is bundled" fails if `target/release/engine/LICENSE.md` is missing, on all three OSes. The cache keys already hash `engine/` and the workflow file, so a reused engine is rebuilt once. The NOTICE is not copied yet (no Qt editor in the bundle); each copy site has a TODO. Not run in CI: UNVERIFIED on a real build, and the macOS check relies on `target/release/engine` being where tauri-build copies the resources, as the existing assets check already assumes.
+
 ## 2. What each bundle must carry once the Qt editor ships
 
 Paths are relative to the bundle's `engine/` folder (the launcher resource), unless noted. Texts come from the sources named; none are typed by hand.

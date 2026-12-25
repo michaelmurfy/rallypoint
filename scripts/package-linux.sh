@@ -22,6 +22,9 @@ engine)
   cp /usr/share/doc/fonts-dejavu-core/copyright "$out/engine/fonts/LICENSE"
   # Textures of the Enhanced renderer (generated scorch atlas and height map, no game data), read through GEN_ASSETS.
   cp -R patches/upstream/moderngeneralszh/assets "$out/engine/assets"
+  # EA's additional terms (in engine/LICENSE.md) must travel with the engine.
+  # TODO: also ship docs/worldbuilder-qt/NOTICE as NOTICE-worldbuilder-qt once the bundle contains the Qt editor.
+  cp engine/LICENSE.md "$out/engine/LICENSE.md"
   strings -a "$out/engine/generalszh" | grep -q 'DebugFrame_' || { echo "sync log writer missing from the engine"; exit 1; }
   ls -lR "$out/engine" | head -40
   ;;

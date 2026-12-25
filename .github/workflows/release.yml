@@ -150,6 +150,9 @@ jobs:
           cp -RL engine/dist/GeneralsZH-macOS-arm64/. out/engine/
           # Textures of the Enhanced renderer (generated scorch atlas and height map, no game data), read through GEN_ASSETS.
           cp -R patches/upstream/moderngeneralszh/assets out/engine/assets
+          # EA's additional terms (in engine/LICENSE.md) must travel with the engine.
+          # TODO: also ship docs/worldbuilder-qt/NOTICE as NOTICE-worldbuilder-qt once the bundle contains the Qt editor.
+          cp engine/LICENSE.md out/engine/LICENSE.md
           ls -la out/engine
           strings -a out/engine/generalszh | grep -q 'DebugFrame_' || { echo "sync log writer missing from the engine"; exit 1; }
       - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
@@ -225,6 +228,9 @@ jobs:
           $mfc = Get-ChildItem "$env:VCToolsRedistDir\x86" -Directory -Filter 'Microsoft.VC*.MFC' | Select-Object -First 1
           if (-not $mfc) { throw "no x86 MFC redistributable under $env:VCToolsRedistDir" }
           Get-ChildItem $mfc.FullName -Filter *.dll | Copy-Item -Destination out/engine -Verbose
+          # EA's additional terms (in engine/LICENSE.md) must travel with the engine.
+          # TODO: also ship docs/worldbuilder-qt/NOTICE as NOTICE-worldbuilder-qt once the bundle contains the Qt editor.
+          Copy-Item engine/LICENSE.md out/engine/LICENSE.md -Verbose
           # The symbols are kept with the engine, so a reused engine still has the ones that match it.
           New-Item -ItemType Directory -Force -Path out/symbols | Out-Null
           Get-ChildItem engine/build/win32/GeneralsMD/Release -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.pdb', '.map' } | Copy-Item -Destination out/symbols -Verbose
@@ -348,6 +354,9 @@ jobs:
           Copy-Item third-party/dxvk/x64/d3d9.dll out/engine -Verbose
           # Textures the Enhanced renderer uses (generated scorch atlas and height map, no game data), read through GEN_ASSETS.
           Copy-Item -Recurse patches/upstream/moderngeneralszh/assets out/engine/assets -Verbose
+          # EA's additional terms (in engine/LICENSE.md) must travel with the engine.
+          # TODO: also ship docs/worldbuilder-qt/NOTICE as NOTICE-worldbuilder-qt once the bundle contains the Qt editor.
+          Copy-Item engine/LICENSE.md out/engine/LICENSE.md -Verbose
           New-Item -ItemType Directory -Force -Path out/symbols | Out-Null
           Get-ChildItem engine/build/win64-vcpkg/GeneralsMD/Release -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.pdb', '.map' } | Copy-Item -Destination out/symbols -Verbose
           Get-ChildItem out/engine | Format-Table Name, Length
@@ -851,6 +860,8 @@ jobs:
         run: |
           res=target/release/engine
           ls -R "$res" | head -60
+          # EA's additional terms: engine/LICENSE.md sits in engine/ (beside the 32-bit files) on every OS, also when engine/x64 exists.
+          [ -f "$res/LICENSE.md" ] || { echo "::error::engine/LICENSE.md (EA additional terms) is not among the bundled resources"; exit 1; }
           if [ "${{ matrix.engine64 }}" != "" ]; then
             [ -f "$res/x64/generalszh.exe" ] || { echo "::error::the 64-bit engine (engine/x64) is not among the bundled resources"; exit 1; }
             [ -f "$res/generalszh.exe" ] || { echo "::error::the 32-bit engine is not among the bundled resources"; exit 1; }
