@@ -5,6 +5,7 @@ Red Alert 2 no longer dies on 4K screens, and both games look better on big and 
 **Red Alert 2**
 - **Fixed a crash while loading on tall screens.** On 4K, 5K and MacBook Pro sized displays the game closed during loading. It now starts and plays.
 - **4K and Retina screens are doubled automatically**, with crisp pixels, so units and the sidebar are no longer tiny. Menus and loading screens fill the screen's height.
+- **Linux: starts without extra packages.** It needed libc++, which our packages neither had nor asked for, so on many systems it did not start.
 - **New in Settings > Graphics:** HD vehicles (double or triple detail, off by default, it costs frame rate) and Wheel zoom. Three settings that did nothing are gone.
 
 **Zero Hour, big and wide screens**
