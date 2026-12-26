@@ -169,7 +169,7 @@ const PRO_FOLDER = "Control Bar Pro";
 const isBundled = (folder) => folder === ICON_FOLDER || folder === PRO_FOLDER;
 const prefs = {
   get() {
-    const blank = { res: "native", fs: false, mods: [], camera: false };
+    const blank = { res: "native", fs: false, mods: [] };
     try {
       const raw = JSON.parse(localStorage.getItem("rallypoint.prefs") || "{}");
       const p = { ...blank, ...raw };
@@ -1298,20 +1298,19 @@ function modCard(m, compact) {
   if (busy) {
     actions.append(h("span", { class: "live busy", role: "status" }, h("span", { class: "spin", "aria-hidden": "true" }), "Installing…"));
   } else if (m.installed) {
-    actions.append(pill("Installed", "ok"));
-    if (!compact) actions.append(removeButton(m.path, m.name));
+    actions.append(compact ? pill("Installed", "ok") : removeButton(m.path, m.name));
   } else if (waiting) {
     actions.append(pill("Waiting for download", "warn"));
   } else if (m.pick) {
     // The player brings the files: first get them from the mod's own page, then hand them over.
     actions.append(
-      h("button", { class: "btn", onclick: page("open_download_page") }, "Download page"),
-      h("button", { class: "btn primary", disabled: locked, title: lockWhy, onclick: () => choose(m.id, false) }, "Choose file…"));
+      h("button", { class: "btn ghost", onclick: page("open_download_page") }, "Download page"),
+      h("button", { class: "btn", disabled: locked, title: lockWhy, onclick: () => choose(m.id, false) }, "Choose file…"));
   } else {
-    actions.append(h("button", { class: "btn primary", onclick: () => startWatch(m) }, "Get"));
+    actions.append(h("button", { class: "btn", onclick: () => startWatch(m) }, "Get"));
   }
   const missingBase = role.base && !role.base.installed && !m.installed;
-  return h("div", { class: "card modcard" + (role.base ? " addon" : "") },
+  return h("div", { class: "modrow" },
     h("div", { class: "mod" },
       modTile(m.name, m.installed ? "on" : ""),
       h("div", { class: "stack tight" },
@@ -1342,7 +1341,7 @@ function watchBanner(id) {
   const w = store.watch;
   if (!w || store.installing || w.id !== id) return null;
   return h("div", { class: "banner stack" },
-    h("div", {}, h("b", {}, `Download ${w.name} in your browser`), h("p", { class: "muted small" }, "When the download has finished, choose the file here. Shockwave's own Windows launcher is not started; Rallypoint unpacks the installer and loads the game archives.")),
+    h("div", {}, h("b", {}, `Download ${w.name} in your browser`), h("p", { class: "muted small" }, "When it has finished, choose the file here. Rallypoint unpacks it and never runs the mod's own installer or launcher.")),
     w.found ? h("div", { class: "row" }, h("span", { class: "small" }, "Found in Downloads: "), h("code", {}, w.found.name), h("button", { class: "btn small primary", onclick: () => installPath(w.found.path, w.id) }, "Install this file")) : null,
     h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => choose(w.id, false) }, "Choose downloaded file…"), h("button", { class: "btn", onclick: cancelWatch }, "Cancel")));
 }
@@ -1360,48 +1359,34 @@ function segmented(label, options, current, onPick) {
   return api;
 }
 
-/** Game speed for a skirmish, remembered. 100 is normal and sends nothing to the game. */
-const SPEEDS = [[50, "Slow (50%)"], [75, "Slower (75%)"], [100, "Normal speed"], [125, "Faster (125%)"], [150, "Fast (150%)"], [200, "Very fast (200%)"]];
-function speedSelect() {
-  const sel = h("select", { class: "speedsel", "aria-label": "Game speed", title: "Game speed for this skirmish" },
-    ...SPEEDS.map(([v, t]) => h("option", { value: String(v) }, t)));
-  sel.value = String(skirmishSpeed());
-  const wrap = h("div", { class: "speedpick" }, icon("speed"), sel);
-  const mark = () => wrap.classList.toggle("changed", sel.value !== "100"); // a speed other than normal is lit up
+/** One of a skirmish's compact options, remembered: an icon and its drop-down, lit up while it is not the normal choice. */
+function optionPick(ic, label, options, value, normal, onPick, hint) {
+  const sel = pick(label, options, value, (v) => { onPick(v); mark(); });
+  sel.classList.add("speedsel");
+  const wrap = h("div", { class: "speedpick" }, icon(ic), sel);
+  const mark = () => { wrap.classList.toggle("changed", sel.value !== String(normal)); sel.title = hint ? hint(sel.value) : label; };
   mark();
-  sel.addEventListener("change", () => { prefs.set({ skSpeed: +sel.value }); mark(); });
   return wrap;
 }
+/** Game speed for a skirmish. 100 is normal and sends nothing to the game. */
+const SPEEDS = [[50, "Slow (50%)"], [75, "Slower (75%)"], [100, "Normal speed"], [125, "Faster (125%)"], [150, "Fast (150%)"], [200, "Very fast (200%)"]];
 const skirmishSpeed = () => (SPEEDS.some(([v]) => v === prefs.get().skSpeed) ? prefs.get().skSpeed : 100);
-
-/** Starting money for a skirmish, remembered. $10,000 unless the player chose another amount. */
+const speedSelect = () => optionPick("speed", "Game speed", SPEEDS, skirmishSpeed(), 100, (v) => prefs.set({ skSpeed: +v }));
+/** Starting money for a skirmish. $10,000 unless the player chose another amount. */
 const DEFAULT_CASH = 10000;
 const CASHES = [[5000, "$5,000"], [10000, "$10,000"], [20000, "$20,000"], [50000, "$50,000"], [100000, "$100,000"], [250000, "$250,000"], [500000, "$500,000"], [750000, "$750,000"]];
-function cashSelect() {
-  const sel = h("select", { class: "speedsel", "aria-label": "Starting money", title: "Starting money for this skirmish" },
-    ...CASHES.map(([v, t]) => h("option", { value: String(v) }, t)));
-  sel.value = String(skirmishCash());
-  const wrap = h("div", { class: "speedpick" }, icon("cash"), sel);
-  const mark = () => wrap.classList.toggle("changed", sel.value !== String(DEFAULT_CASH)); // money other than the default is lit up
-  mark();
-  sel.addEventListener("change", () => { prefs.set({ skCash: +sel.value }); mark(); });
-  return wrap;
+const skirmishCash = () => (CASHES.some(([v]) => v === prefs.get().skCash) ? prefs.get().skCash : DEFAULT_CASH);
+const cashSelect = () => optionPick("cash", "Starting money", CASHES, skirmishCash(), DEFAULT_CASH, (v) => prefs.set({ skCash: +v }));
+
+const RES_PRESETS = [[3840, 2160], [2560, 1440], [1920, 1080], [1600, 900], [1280, 720]];
+/** The size the game starts at: the screen's own, a preset, or the player's own numbers. */
+function gameSize() {
+  const p = prefs.get(), nat = nativeRes();
+  if (p.res === "custom") return { w: p.cw || nat.w, h: p.ch || nat.h };
+  const [w, hh] = String(p.res).split("x").map(Number);
+  return w > 0 && hh > 0 ? { w, h: hh } : nat;
 }
-/** Screen resolution, remembered with the Play page's choice (the same setting). Compact, beside money and speed.
- *  A custom size set on the Play page is shown as it is; it is edited there. */
-function resolutionSelect() {
-  const nat = nativeRes(), p = prefs.get();
-  const presets = [[3840, 2160], [2560, 1440], [1920, 1080], [1600, 900], [1280, 720]].filter(([w]) => w < nat.w);
-  const sel = h("select", { class: "speedsel", "aria-label": "Screen resolution", title: `Screen resolution for this game (your screen is ${nat.w} × ${nat.h})` },
-    new Option("Native", "native"), ...presets.map(([w, hh]) => new Option(`${w} × ${hh}`, `${w}x${hh}`)),
-    ...(p.res === "custom" ? [new Option(`${p.cw || nat.w} × ${p.ch || nat.h}`, "custom")] : []));
-  sel.value = [...sel.options].some((o) => o.value === p.res) ? p.res : "native";
-  const wrap = h("div", { class: "speedpick" }, icon("screen"), sel);
-  const mark = () => wrap.classList.toggle("changed", sel.value !== "native"); // anything but native is lit up
-  mark();
-  sel.addEventListener("change", () => { prefs.set({ res: sel.value }); mark(); });
-  return wrap;
-}
+const displayLabel = () => { const s = gameSize(); return `${s.w} × ${s.h}, ${prefs.get().fs ? "fullscreen" : "windowed"}`; };
 
 const AI_BOOSTS = [[0, "Off"], [1, "Sharper"], [2, "Strong"], [3, "Relentless"]];
 // What each Stronger AI level does (the engine's GEN_AI_BOOST): faster building, extra supplies, quicker
@@ -1458,29 +1443,18 @@ function bindAiSelect(sel, after) {
   sync();
   sel.addEventListener("change", () => setAiBoost(+sel.value));
 }
-/** The Stronger AI level beside the other skirmish options (money, speed, screen). */
-function aiSelect() {
-  const sel = h("select", { class: "speedsel", "aria-label": "Stronger AI", title: "How hard the computer players are" },
-    ...AI_BOOSTS.map(([v, t]) => h("option", { value: String(v), title: aiBoostDesc(v) }, v ? `${t} AI` : "Normal AI")));
-  sel.value = String(aiLocal());
-  const wrap = h("div", { class: "speedpick" }, icon("ai"), sel);
-  const mark = () => { wrap.classList.toggle("changed", sel.value !== "0"); sel.title = aiLockedNote() || aiBoostDesc(+sel.value); }; // anything but normal is lit up
-  mark();
-  sel.addEventListener("change", () => { prefs.set({ aiBoost: +sel.value }); mark(); });
-  return wrap;
-}
-const skirmishCash = () => (CASHES.some(([v]) => v === prefs.get().skCash) ? prefs.get().skCash : DEFAULT_CASH);
+/** The Stronger AI level beside the other skirmish options (money, speed). */
+const aiSelect = () => optionPick("ai", "Stronger AI", AI_BOOSTS.map(([v, t]) => [v, v ? `${t} AI` : "Normal AI"]), aiLocal(), 0, (v) => prefs.set({ aiBoost: +v }), (v) => aiBoostDesc(+v));
 
 /** Start the game with the saved display choices and mod selection. `skirmish` (with an optional map, opponents and difficulty)
  *  goes straight into a skirmish. Returns whether the game was started. */
 async function startGame({ skirmish = false, map = null, ai = null, difficulty = null, start = null, slots = null, room = null, game = null } = {}) {
   if (!store.cfg.game_dir) { openWizard(); return false; }
-  const p = prefs.get(), nat = nativeRes();
-  const { w, h: hh } = p.res === "native" ? nat : p.res === "custom" ? { w: p.cw || nat.w, h: p.ch || nat.h } : (([x, y]) => ({ w: +x, h: +y }))(String(p.res).split("x"));
+  const { w, h: hh } = gameSize();
   const busy = busyOverlay(map ? `Starting a skirmish on ${map}…` : skirmish ? "Starting a skirmish…" : "Starting the game…");
   let started = false;
   try {
-    await invoke("launch_game", { gameDir: store.cfg.game_dir, modFolders: launchFolders(game || selectedGame()), width: w, height: hh, fullscreen: !!p.fs, skirmish, raisedCamera: !!p.camera, skirmishMap: map, skirmishAi: ai, skirmishDifficulty: difficulty, skirmishStart: start, skirmishSpeed: slots ? skirmishSpeed() : null, skirmishCash: slots && skirmishCash() ? skirmishCash() : null, aiBoost: aiLocal(), skirmishSlots: slots, room: !!room });
+    await invoke("launch_game", { gameDir: store.cfg.game_dir, modFolders: launchFolders(game || selectedGame()), width: w, height: hh, fullscreen: !!prefs.get().fs, skirmish, skirmishMap: map, skirmishAi: ai, skirmishDifficulty: difficulty, skirmishStart: start, skirmishSpeed: slots ? skirmishSpeed() : null, skirmishCash: slots && skirmishCash() ? skirmishCash() : null, aiBoost: aiLocal(), skirmishSlots: slots, room: !!room });
     started = true;
   } catch (e) { say(errText(e), "bad"); }
   // The game's own window takes a few seconds to appear; keep the notice up until then.
@@ -1489,195 +1463,171 @@ async function startGame({ skirmish = false, map = null, ai = null, difficulty =
 }
 
 // ---------------------------------------------------------------- pages
-function playPage() {
-  const p = prefs.get();
-  const nat = nativeRes();
-  const picks = h("div", { class: "picks", role: "group", "aria-label": "Extra mods" });
-  const game = h("select", { "aria-label": "Game to play" });
-  const gameNote = h("span", { class: "muted small" });
-  const extrasField = h("div", { class: "field" }, h("span", {}, "Extra mods"), picks);
-  const resSel = h("select", { "aria-label": "Resolution" });
-  const cw = h("input", { type: "number", min: 640, value: nat.w, "aria-label": "Width" });
-  const ch = h("input", { type: "number", min: 480, value: nat.h, "aria-label": "Height" });
-  const custom = h("div", { class: "row", hidden: true }, cw, "×", ch);
-  const fs = h("input", { type: "checkbox", checked: p.fs, onchange: () => prefs.set({ fs: fs.checked }) });
-  const cam = h("input", { type: "checkbox", checked: !!p.camera, onchange: () => prefs.set({ camera: cam.checked }) });
-  const aiSel = h("select", { "aria-label": "Stronger AI" }, ...AI_BOOSTS.map(([v, t]) => h("option", { value: String(v), title: aiBoostDesc(v) }, t)));
-  const aiNote = h("span", {});
-  bindAiSelect(aiSel, () => {
-    const r = aiRoom();
-    aiNote.textContent = !r ? aiBoostDesc(aiLocal()) : aiLockedNote() ? `${aiLockedNote()}.` : `${aiBoostDesc(aiBoost())} For the whole room.`;
-    aiSel.title = aiBoostDesc(aiBoost());
-  });
-  const files = h("div", { class: "row between" });
-  const heroTitle = h("h2", {}), heroSub = h("p", { class: "muted" });
-  // The chosen game's own picture, read from the player's files, fading in from the right edge of the card. Two layers:
-  // the new picture fades in while the old one fades out.
-  const art = [0, 1].map(() => h("img", { class: "heroart", alt: "", "aria-hidden": "true" }));
-  let artKey = "", artFront = 0, hasArt = false;
-  const paintArt = () => art.forEach((el, i) => el.classList.toggle("shown", hasArt && i === artFront));
-  async function loadArt(folders) {
-    const key = `${store.cfg.game_dir}|${folders.join("/")}`;
-    if (key === artKey) return;
-    artKey = key;
-    let url = null;
-    if (store.cfg.game_dir) { try { url = await invoke("game_art", { gameDir: store.cfg.game_dir, gameFolders: folders }); } catch { url = null; } }
-    if (key !== artKey) return; // the choice changed while it loaded
-    hasArt = !!url;
-    if (url) { artFront = 1 - artFront; art[artFront].src = url; }
-    requestAnimationFrame(paintArt);  // the new picture fades in as the old one fades out
-  }
-  const play = h("button", { class: "btn primary big", onclick: () => launch(false) }, icon("play"), "Play");
-  const hero = h("div", { class: "card hero" }, ...art,
-    h("div", { class: "stack tight herotext" }, heroTitle, heroSub, files),
-    h("div", { class: "row heroact" }, play));
-  const sk = h("button", { class: "btn", onclick: () => launch(true) }, icon("play"), "Start skirmish");
-  // Quick Skirmish options, remembered: how many computer opponents (fewer if the map has fewer places) and how hard they are
-  const skAi = segmented("Quick Skirmish opponents", [["1", "1"], ["2", "2"], ["3", "3"]], String(Math.min(3, Math.max(1, prefs.get().skAi || 1))), (v) => prefs.set({ skAi: +v }));
-  const skDiff = segmented("Quick Skirmish difficulty", [["easy", "Easy"], ["medium", "Medium"], ["brutal", "Brutal"]], ["easy", "medium", "brutal"].includes(prefs.get().skDiff) ? prefs.get().skDiff : "easy", (v) => prefs.set({ skDiff: v }));
-  // Quick Skirmish: its own card, with a pointer to the full setup on the Maps page
-  const skOptions = h("div", { class: "card skcard" },
-    h("div", { class: "row between" }, h("h3", {}, "Quick Skirmish"), h("button", { class: "linkbtn", onclick: () => go("maps") }, "Choose the map and players")),
-    h("div", { class: "skoptions" },
-      h("div", { class: "skgroup" }, h("span", { class: "muted small" }, "Opponents"), skAi.el),
-      h("div", { class: "skgroup" }, h("span", { class: "muted small" }, "Difficulty"), skDiff.el),
-      sk));
+/** Every setting that the engine reads at its start says this once it is stored. */
+const SAVED = "Saved. It applies the next time you start the game.";
+/** Store a setting and say how it went beside it; `undo` puts the control back when it could not be stored. */
+async function save(fb, cmd, args, done, undo) {
+  try { const r = await invoke(cmd, args); if (done) done(r); fb.ok(SAVED); return true; }
+  catch (e) { if (undo) undo(); fb.bad(errText(e)); return false; }
+}
+/** A titled panel, with an optional line of feedback at the right of its title. */
+const panel = (title, aside, ...kids) => h("div", { class: "card" }, h("div", { class: "row between" }, h("h2", {}, title), aside), kids);
+const toggle = (label, checked, onchange, props = {}) => {
+  const box = h("input", { type: "checkbox", role: "switch", "aria-label": label, checked, ...props, onchange: () => onchange(box.checked, box) });
+  return h("label", { class: "switch" }, box);
+};
+const openSettings = (tab) => { store.settingsTab = tab; go("settings"); };
 
-  const presets = [[3840, 2160], [2560, 1440], [1920, 1080], [1600, 900], [1280, 720]].filter(([w]) => w <= nat.w);
-  resSel.append(new Option(`Native (${nat.w} × ${nat.h})`, "native"), ...presets.filter(([w]) => w !== nat.w).map(([w, hh]) => new Option(`${w} × ${hh}`, `${w}x${hh}`)), new Option("Custom…", "custom"));
-  resSel.value = [...resSel.options].some((o) => o.value === p.res) ? p.res : "native";
-  const syncRes = () => { custom.hidden = resSel.value !== "custom"; prefs.set({ res: resSel.value }); };
-  resSel.addEventListener("change", syncRes); syncRes();
-  const size = () => (resSel.value === "native" ? nat : resSel.value === "custom" ? { w: +cw.value, h: +ch.value } : (([w, hh]) => ({ w: +w, h: +hh }))(resSel.value.split("x")));
+/** The picture behind Play: two layers, so a new one fades in while the old one fades out. */
+function heroArt() {
+  const layers = [0, 1].map(() => h("img", { class: "heroart", alt: "", "aria-hidden": "true" }));
+  let front = 0;
+  return { layers, show(url) {
+    if (url) { front = 1 - front; layers[front].src = url; }
+    requestAnimationFrame(() => layers.forEach((el, i) => el.classList.toggle("shown", !!url && i === front)));
+  } };
+}
+/** The top of both Play pages: the game's own picture, its name, Play, and the screen it will start on. */
+function hero(art, title, sub, actions, display) {
+  return h("section", { class: "hero" }, art.layers, h("div", { class: "herotext" }, title, sub,
+    h("div", { class: "row heroact" }, actions),
+    display ? h("p", { class: "heroline" }, display, h("button", { class: "linkbtn", onclick: () => openSettings("graphics") }, "Change")) : null));
+}
+/** Quick skirmish, the same card in both games. `fields` is [label, control]. */
+function skirmishCard(fields, note, start) {
+  return h("div", { class: "card" },
+    h("div", { class: "row between" }, h("h2", {}, "Skirmish"), h("button", { class: "linkbtn", onclick: () => go("maps") }, "Choose the map and players")),
+    h("div", { class: "skoptions" }, fields.map(([label, el]) => h("div", { class: "skgroup" }, h("span", { class: "muted small" }, label), el)), h("div", { class: "skplay" }, start)),
+    note);
+}
+const opponentsPick = (n, onPick) => segmented("Opponents", [1, 2, 3].map((x) => [String(x), String(x)]), String(Math.min(3, Math.max(1, n || 1))), (v) => onPick(+v));
+const noFiles = () => h("p", { class: "msg warn-text" }, "Rallypoint needs your own copy of the game first.");
+const findFiles = () => h("button", { class: "btn primary big", onclick: () => openWizard() }, "Find game files");
+
+function playPage() {
+  const p = prefs.get(), art = heroArt(), hasFiles = !!store.cfg.game_dir;
+  let artKey = null;
+  async function loadArt(folders) {
+    const key = folders.join("/");
+    if (!hasFiles || key === artKey) return;
+    artKey = key;
+    const url = await invoke("game_art", { gameDir: store.cfg.game_dir, gameFolders: folders }).catch(() => null);
+    if (key === artKey) art.show(url); // else the choice changed while it loaded
+  }
+  const title = h("h1", {}), sub = h("p", { class: "muted" });
+  const MORE = "more";
+  const game = h("select", { class: "herogame", "aria-label": "Game or mod to play", onchange: () => {
+    if (game.value === MORE) return go("mods");
+    prefs.set({ game: game.value }); notifyMods();
+  } });
+  const play = h("button", { class: "btn primary big", onclick: () => launch(false) }, icon("play"), "Play");
+
+  const diffs = [["easy", "Easy"], ["medium", "Medium"], ["brutal", "Brutal"]];
+  const skAi = opponentsPick(p.skAi, (n) => prefs.set({ skAi: n }));
+  const skDiff = segmented("Difficulty", diffs, diffs.some(([d]) => d === p.skDiff) ? p.skDiff : "easy", (v) => prefs.set({ skDiff: v }));
+  const aiNote = h("p", { class: "muted small" });
+  const drawAi = () => { aiNote.textContent = aiLocal() ? aiBoostDesc(aiLocal()) : ""; };
+  const boost = pick("Stronger AI", AI_BOOSTS, aiLocal(), (v) => { prefs.set({ aiBoost: +v }); drawAi(); });
+  drawAi();
+  const start = h("button", { class: "btn", disabled: !hasFiles, onclick: () => launch(true) }, icon("play"), "Start skirmish");
+
+  const picks = h("div", { class: "picks", role: "group", "aria-label": "Extra mods" });
+  const extrasCard = panel("Extra mods", null, picks);
 
   function fillMods() {
-    const games = gameChoices(), cur = selectedGame();
-    game.replaceChildren(...games.map((g) => { const o = new Option(g.installed ? g.name : `${g.name} (not installed)`, g.id); o.disabled = !g.installed; return o; }));
+    const cur = selectedGame();
+    fill(game, gameChoices().filter((g) => g.installed).map((g) => new Option(g.name, g.id)), new Option("Get more mods…", MORE));
     game.value = cur.id;
-    fill(gameNote, games.some((g) => !g.installed) ? h("button", { class: "linkbtn", onclick: () => go("mods") }, "Get more mods") : null);
-    // what Play will start, at a glance
-    heroTitle.textContent = cur.name;
+    title.textContent = cur.name;
+    const extras = extraMods(), on = selectedExtras();
+    sub.textContent = [cur.id === GAME_ZH ? "" : cur.note, on.length ? `With ${on.join(" and ")}` : ""].filter(Boolean).join(". ");
     // the mod folders being played, base first (Chaos plays on Shockwave), for the picture
-    const entry = store.mods.catalog.find((m) => m.id === cur.id), baseMod = entry && entry.addon_for ? store.mods.catalog.find((m) => m.id === entry.addon_for) : null;
-    loadArt([baseMod && baseMod.path, cur.folder].filter(Boolean));
-    hero.classList.toggle("blue", cur.id === GAME_ZH); // Zero Hour is blue; the mods stay red
-    const withExtras = extraMods().filter((m) => selectedExtras().includes(m.folder)).map((m) => m.name);
-    heroSub.textContent = [cur.id === GAME_ZH ? "" : cur.note, withExtras.length ? `With ${withExtras.join(" and ")}` : ""].filter(Boolean).join(". ");
-    const extras = extraMods();
-    extrasField.hidden = !extras.length;
+    const entry = store.mods.catalog.find((m) => m.id === cur.id), base = entry && entry.addon_for ? store.mods.catalog.find((m) => m.id === entry.addon_for) : null;
+    loadArt([base && base.path, cur.folder].filter(Boolean));
+    extrasCard.hidden = !extras.length;
     fill(picks, extras.map((m) => {
-      const on = selectedExtras().includes(m.folder);
-      const box = h("input", { type: "checkbox", checked: on, onchange: () => toggleExtra(m.folder, box.checked) });
-      return h("label", { class: "tile" + (on ? " on" : "") }, box, h("span", { class: "tile-text" }, h("b", {}, m.name), m.mb ? h("span", { class: "muted small" }, `${m.mb} MB`) : null));
+      const box = h("input", { type: "checkbox", checked: on.includes(m.folder), onchange: () => toggleExtra(m.folder, box.checked) });
+      return h("label", { class: "tile" + (box.checked ? " on" : "") }, box, h("span", { class: "tile-text" }, h("b", {}, m.name), m.mb ? h("span", { class: "muted small" }, `${m.mb} MB`) : null));
     }));
   }
-  game.addEventListener("change", () => { prefs.set({ game: game.value }); notifyMods(); });
   refreshers.add(fillMods); fillMods();
 
-  function fillFiles() {
-    fill(files,
-      store.cfg.game_dir ? null : h("p", { class: "msg bad" }, "Rallypoint doesn't have your game files yet."),
-      store.cfg.game_dir ? null : h("button", { class: "btn", onclick: () => openWizard() }, "Find or download game files"));
-  }
-  fillFiles();
-
   async function launch(skirmish) {
-    prefs.set({ cw: +cw.value || undefined, ch: +ch.value || undefined, fs: fs.checked }); // a custom size is remembered for launches from elsewhere
-    play.disabled = sk.disabled = true;
-    const started = await startGame(skirmish ? { skirmish, ai: +skAi.value, difficulty: skDiff.value } : { skirmish });
-    setTimeout(() => { play.disabled = sk.disabled = false; }, started ? 5000 : 0);
+    play.disabled = start.disabled = true;
+    const started = await startGame(skirmish ? { skirmish, ai: +skAi.value, difficulty: skDiff.value } : {});
+    setTimeout(() => { play.disabled = start.disabled = false; }, started ? 5000 : 0);
   }
-
   const el = h("div", { class: "page" },
-    h("div", { class: "page-head" }, h("h1", {}, "Play")),
-    hero,
-    skOptions,
-    h("div", { class: "card" },
-      h("h3", {}, "Options"),
-      h("div", { class: "grid2" },
-        h("label", { class: "field" }, h("span", {}, "Game"), game, gameNote),
-        h("label", { class: "field" }, h("span", {}, "Resolution"), resSel)),
-      extrasField,
-      custom,
-      h("div", { class: "settings" },
-        setting("Fullscreen", "", h("label", { class: "switch" }, fs)),
-        setting("Higher camera", "See further out.", h("label", { class: "switch" }, cam)),
-        setting("Stronger AI", aiNote, aiSel)),
-      ));
+    hero(art, title, hasFiles ? sub : noFiles(), hasFiles ? [play, game] : findFiles(), hasFiles ? displayLabel() : null),
+    hasFiles ? skirmishCard([["Opponents", skAi.el], ["Difficulty", skDiff.el], ["Stronger AI", boost]], aiNote, start) : null,
+    extrasCard);
   return { el, dispose: () => refreshers.delete(fillMods) };
 }
 
-/** The command bar choice: sharp icons, or Control Bar Pro on top of them (downloaded for the Play page's resolution when
- *  chosen). Shared by the Mods page, where people look for it, and Settings. `fb` says how it went. */
+/** Resolution and fullscreen, for Settings and the setup wizard. */
+function displayRows(fb) {
+  const p = prefs.get(), nat = nativeRes(), size = gameSize();
+  const put = (patch) => { prefs.set(patch); if (fb) fb.ok(SAVED); };
+  const num = (label, value, key, min) => { const box = h("input", { type: "number", min, value, "aria-label": label, onchange: () => put({ [key]: Math.max(min, +box.value) || undefined }) }); return box; };
+  const custom = h("div", { class: "row", hidden: p.res !== "custom" }, num("Width", size.w, "cw", 640), "×", num("Height", size.h, "ch", 480));
+  const res = pick("Resolution", [["native", `Your screen (${nat.w} × ${nat.h})`], ...RES_PRESETS.filter(([w]) => w < nat.w).map(([w, hh]) => [`${w}x${hh}`, `${w} × ${hh}`]), ["custom", "Custom…"]], p.res,
+    (v) => { custom.hidden = v !== "custom"; put({ res: v }); });
+  if (res.selectedIndex < 0) res.value = "native"; // a preset from a bigger screen
+  return [
+    setting("Resolution", null, custom, res),
+    setting("Fullscreen", null, toggle("Fullscreen", !!p.fs, (on) => put({ fs: on }))),
+  ];
+}
+
+/** The command bar choice: sharp icons, or Control Bar Pro on top of them (downloaded for the game's resolution when chosen). */
 function commandBarSelect(fb) {
-  const bar = h("select", { "aria-label": "Command bar", onchange: async () => {
+  const bar = pick("Command bar", [["hd", "Sharp icons (default)"], ["pro", "Control Bar Pro"]], store.cfg.control_bar || "hd", async (choice) => {
+    const { w, h: height } = gameSize();
     bar.disabled = true;
-    const nat = nativeRes(), r = (prefs.get().res || "native").split("x").map(Number);
-    const [w, hh] = r.length === 2 && r[0] > 0 ? r : [nat.w, nat.h];
-    fb.busy(bar.value === "pro" ? "Getting Control Bar Pro ready…" : "Saving…");
-    try {
-      await invoke("set_control_bar", { choice: bar.value, width: w, height: hh });
-      store.cfg.control_bar = bar.value;
-      await loadMods();
-      fb.ok("Saved. It applies the next time you start the game.");
-      notifyMods();
-    } catch (e) { bar.value = store.cfg.control_bar || "hd"; fb.bad(errText(e)); }
+    fb.busy(choice === "pro" ? "Getting Control Bar Pro ready…" : "Saving…");
+    const ok = await save(fb, "set_control_bar", { choice, width: w, height }, () => { store.cfg.control_bar = choice; }, () => { bar.value = store.cfg.control_bar || "hd"; });
+    if (ok) await loadMods();
     bar.disabled = false;
-  } }, [["hd", "Sharp icons (default)"], ["pro", "Control Bar Pro"]].map(([v, label]) => h("option", { value: v, selected: v === (store.cfg.control_bar || "hd") }, label)));
+  });
   return bar;
 }
 
 function modsPage() {
-  const body = h("div", { class: "stack" });
-  const barFb = liveStatus();
-  const count = h("p", { class: "muted small" });
+  const body = h("div", { class: "stack modsbody" });
   const path = h("input", { type: "text", placeholder: "/path/to/mod.zip", "aria-label": "Path to mod" });
   const dropBusy = h("span", { class: "live busy", hidden: true, role: "status" }, h("span", { class: "spin", "aria-hidden": "true" }), "Installing…");
   // Locked while a mod installs (see render).
   const dropButtons = [
     h("button", { class: "btn", onclick: () => choose(null, false) }, "Choose file…"),
-    h("button", { class: "btn ghost", onclick: () => choose(null, true) }, "Choose folder…"),
+    h("button", { class: "btn", onclick: () => choose(null, true) }, "Choose folder…"),
     h("button", { class: "btn", onclick: () => { if (path.value.trim()) { installPath(path.value.trim()); path.value = ""; } } }, "Install"),
   ];
   const drop = h("div", { class: "drop", id: "dropzone" },
-    h("div", { class: "drop-main" },
+    h("div", { class: "row between" },
       h("div", { class: "stack tight" },
-        h("b", {}, "Have a mod that is not listed?"),
-        h("span", { class: "small" }, "Drop it anywhere on this window, or choose it. A .zip, .7z or .rar, a folder, or an installer .exe."), dropBusy),
+        h("h3", {}, "Add your own mod"),
+        h("p", { class: "muted small" }, "Drop it anywhere on this window: a zip, 7z, rar, folder or .exe installer."), dropBusy),
       h("div", { class: "row" }, dropButtons[0], dropButtons[1])),
-    h("details", { class: "help-inline" }, h("summary", {}, "Paste a path instead"),
-      h("div", { class: "row pathrow" }, path, dropButtons[2])),
-    h("details", { class: "help-inline" }, h("summary", {}, "It came as an .exe installer"),
-      h("p", { class: "muted small" }, "Rallypoint unpacks the game archives (.big and .gib) and never runs a mod's own Windows launcher, so this works on macOS too. Shockwave is one of these."),
-      h("p", { class: "muted small" }, "Inno Setup installers need a tool: ", h("code", {}, "brew install innoextract sevenzip"), " on macOS, ", h("code", {}, "sudo apt install innoextract p7zip-full"), " on Linux, or 7-Zip on Windows. Shockwave does not need one. If the mod also offers a plain .zip, take that.")));
+    h("details", { class: "help-inline" }, h("summary", {}, "More ways to add one"),
+      h("div", { class: "row pathrow" }, path, dropButtons[2]),
+      h("p", { class: "muted small" }, "Rallypoint unpacks an .exe for its game archives (.big and .gib) and never runs it, so this works on every system. If the mod also comes as a zip, take that."),
+      h("p", { class: "muted small" }, "Inno Setup installers need a tool: ", h("code", {}, "brew install innoextract sevenzip"), " on macOS, ", h("code", {}, "sudo apt install innoextract p7zip-full"), " on Linux, or 7-Zip on Windows. Shockwave does not.")));
 
+  const section = (title, rows) => (rows.length ? [h("h2", { class: "modhead" }, title), h("div", { class: "card modlist" }, rows)] : null);
   function render() {
     dropBusy.hidden = !(store.installing && store.installing.id === "*");
     dropButtons.forEach((b) => { b.disabled = !!store.installing; b.title = store.installing ? "Another mod is installing" : ""; });
-    const have = modGroups(true), other = store.mods.other, more = modGroups(false);
-    const installed = store.mods.catalog.filter((m) => m.installed).length + other.filter((o) => o.folder !== PRO_FOLDER).length;
-    count.textContent = installed ? `${installed} installed` : "None installed";
-    fill(body,
-      have.length || other.length ? h("h2", { class: "modhead" }, "Installed") : null,
-      have,
-      other.map((o) => {
-        if (o.folder === PRO_FOLDER) return null; // chosen on the Control Bar HD card below, not a separate mod
-        const bundled = isBundled(o.folder);
-        return h("div", { class: "card modcard" }, h("div", { class: "mod" },
-          modTile(o.folder, "on"),
-          h("div", { class: "stack tight" },
-            h("div", { class: "row" }, h("h3", {}, o.folder), bundled ? pill("Comes with Rallypoint") : null),
-            h("p", { class: "muted small" }, bundled ? "Sharp command-bar icons, loaded with every game." : `${o.bigs} game file${o.bigs === 1 ? "" : "s"}, ${o.mb} MB`),
-            bundled ? barFb.el : null),
-          h("div", { class: "row end" }, bundled ? h("label", { class: "inline" }, h("span", { class: "muted small" }, "Command bar"), commandBarSelect(barFb)) : removeButton(o.folder, o.folder))));
-      }),
-      more.length ? h("h2", { class: "modhead" }, have.length || other.length ? "More to install" : "Mods you can install") : null,
-      more);
+    const own = store.mods.other.filter((o) => !isBundled(o.folder)).map((o) => h("div", { class: "modrow" }, h("div", { class: "mod" },
+      modTile(o.folder, "on"),
+      h("div", { class: "stack tight" }, h("h3", {}, o.folder), h("p", { class: "muted small" }, `${o.bigs} game file${o.bigs === 1 ? "" : "s"}, ${o.mb} MB`)),
+      h("div", { class: "row end" }, removeButton(o.folder, o.folder)))));
+    fill(body, section("Installed", [...modGroups(true), ...own]), section("Get a mod", modGroups(false)));
   }
   refreshers.add(render); render();
   const el = h("div", { class: "page" },
-    h("div", { class: "page-head" }, h("div", { class: "stack tight" }, h("h1", {}, "Mods"), count), h("button", { class: "btn small", onclick: () => invoke("open_mods_folder").catch((e) => say(errText(e), "bad")) }, "Open mods folder")),
-    body, drop);
+    pageHead("Mods", null, h("button", { class: "btn small", onclick: () => invoke("open_mods_folder").catch((e) => say(errText(e), "bad")) }, icon("folder"), "Open mods folder")),
+    body, drop,
+    h("p", { class: "muted small" }, "Sharp command bar icons come with Rallypoint. ", h("button", { class: "linkbtn", onclick: () => openSettings("graphics") }, "Change the command bar")));
   return { el, dispose: () => { refreshers.delete(render); } };
 }
 
@@ -1703,8 +1653,8 @@ function loadServers() {
 }
 function storeServers(list) { try { localStorage.setItem("servers", JSON.stringify(list)); } catch { /* storage unavailable */ } }
 
-// Right-click does nothing in the launcher.
-document.addEventListener("contextmenu", (e) => e.preventDefault());
+// Right-click only does something where there is text to copy or paste.
+document.addEventListener("contextmenu", (e) => { if (!e.target.closest("input, textarea, pre, code")) e.preventDefault(); });
 
 const dur = (secs) => {
   const d = Math.floor(secs / 86400), hr = Math.floor((secs % 86400) / 3600), m = Math.floor((secs % 3600) / 60);
@@ -1786,15 +1736,16 @@ function connectionCard() {
   const verdict = h("span", {});
   const row = (label, value, level) => [h("dt", {}, label), h("dd", { class: level || "" }, value)];
   // four graphs, built once and redrawn on every sample
-  const mk = (label, extra) => {
+  const mk = (label) => {
     const value = h("span", { class: "stat-value" }), sub = h("span", { class: "muted small" }), canvas = h("canvas", { class: "chart", role: "img", "aria-label": `${label} over the last four minutes` });
     const scale = { set textContent(t) { canvas.title = t; } }; // the graph's range, on hover
-    const el = h("div", { class: "stat" }, h("div", { class: "stat-head" }, h("span", { class: "stat-label" }, label), value), canvas, h("div", { class: "stat-foot" }, sub), extra || null);
+    const el = h("div", { class: "stat" }, h("div", { class: "stat-head" }, h("span", { class: "stat-label" }, label), value), canvas, h("div", { class: "stat-foot" }, sub));
     return { el, value, sub, canvas, scale, set(text, level) { value.textContent = text; el.className = "stat " + (level || ""); } };
   };
   const g = { lat: mk("Latency"), loss: mk("Packet loss"), traffic: mk("Game traffic"), load: mk("Server load") };
   const charts = h("div", { class: "stats" }, g.lat.el, g.loss.el, g.traffic.el, g.load.el);
-  const card = h("div", { class: "card", hidden: true }, h("div", { class: "row between" }, h("h2", {}, "Connection"), verdict), charts, body);
+  // closed until someone wonders: the verdict beside the title is what most people need
+  const card = h("details", { class: "card conn", hidden: true, ontoggle: () => draw() }, h("summary", {}, h("h2", {}, "Connection"), verdict), charts, body);
   function draw() {
     const d = net.last;
     card.hidden = !d;
@@ -1828,6 +1779,7 @@ function connectionCard() {
       d.desync ? row("Sync check", d.desync.certain
         ? `Out of sync at frame ${d.desync.frame}: ${d.desync.players.filter((p) => p.odd).map((p) => p.vip).join(", ")} differ from ${d.desync.host ? "the host" : "the others"}`
         : `Out of sync at frame ${d.desync.frame}: the players disagree and the server cannot tell who is right`, "bad") : row("Sync check", "all players agree so far", "ok"),
+      row("Your address", store.relay.slice("Connected as ".length)),
       d.server_identity ? row("Encryption", `On, server identity ${d.server_identity}`, "ok") : null,
       s ? [
         row("Server", `Rallypoint ${s.version}, up ${dur(s.uptime_secs)}`),
@@ -2154,52 +2106,31 @@ function zhMultiplayerCard(findMap) {
     dispose: () => { window.removeEventListener("zhlobby", draw); window.removeEventListener("net", draw); window.removeEventListener("maps-changed", onMaps); refreshers.delete(zhRedraw); } };
 }
 
-/** The multiplayer page, in the sidebar under Online while connected: the room's game on top (Zero Hour: map, computer
- *  players, cash, speed, Start; Red Alert 2: the lobby with everyone's seat) and the Maps page's list below, where the
- *  host picks the map with one click and anyone sends theirs to the room. Quicker than the game's own menus. */
-function multiplayerPage() {
-  const ra2 = isRa2();
+/** Inside a room: the game everyone is about to play, the maps to pick from (or send), and how the connection is doing.
+ *  Quicker than the game's own menus: the host picks a map with one click and presses Start. */
+function roomView() {
   let org = null;
-  const setup = ra2 ? ra2LobbyCard(() => org.find()) : zhMultiplayerCard(() => org.find());
-  org = ra2 ? ra2MapList(setup) : mapOrganiser(null, setup);
-  const where = h("p", { class: "head-sub" });
-  const away = h("div", { class: "card", hidden: true }, emptyState("online", "You are not in a room", "",
-    h("button", { class: "btn primary", onclick: () => go("online") }, "Open Online")));
-  const maps = h("div", { class: "card" }, h("h2", {}, "Maps"), org.el);
-  function draw() {
-    const on = store.relay.startsWith("Connected as");
-    away.hidden = on; maps.hidden = !on;
-    where.textContent = on ? `${store.cfg.room ? `Room ${store.cfg.room}` : "The open room"}${store.cfg.server ? ` on ${splitServer(store.cfg.server).host}` : ""}` : "";
-  }
-  window.addEventListener("zhlobby", draw);
-  draw();
-  const el = h("div", { class: "page" }, h("div", { class: "page-head" }, h("div", { class: "head-text" }, h("h1", {}, "Multiplayer"), where)), away, setup.el, maps);
-  return { el, dispose: () => { window.removeEventListener("zhlobby", draw); setup.dispose(); org.dispose(); } };
+  const setup = isRa2() ? ra2LobbyCard(() => org.find()) : zhMultiplayerCard(() => org.find());
+  org = isRa2() ? ra2MapList(setup) : mapOrganiser(null, setup);
+  const conn = connectionCard();
+  return { els: [setup.el, panel("Maps", null, org.el), conn.el], dispose: () => { setup.dispose(); org.dispose(); conn.dispose(); } };
 }
 
+/** Online: a form that joins a room and the rooms you have joined before; once in, the room itself. */
 function onlinePage() {
-  const conn = connectionCard();
   const ra2 = isRa2();
   const saved = splitServer(store.cfg.server);
   const server = h("input", { type: "text", placeholder: "play.example.com", value: saved.host, "aria-label": "Server address" });
   const port = h("input", { type: "text", inputmode: "numeric", placeholder: DEFAULT_PORT, value: saved.port, "aria-label": "Server port" });
   const room = h("input", { type: "text", placeholder: "friday-night", maxlength: ra2 ? 28 : 32, value: store.cfg.room || "", "aria-label": "Room" });
   const pw = h("input", { type: "password", autocomplete: "off", "aria-label": "Room password" });
-  const remember = h("input", { type: "checkbox", checked: true });
-  const nameBox = h("input", { type: "text", maxlength: 12, placeholder: store.cfg.default_player_name || "Player", value: store.cfg.player_name || "", "aria-label": "Player name" });
-  nameBox.addEventListener("change", async () => {
-    try {
-      const used = await invoke("set_player_name", { name: nameBox.value });
-      store.cfg.player_name = nameBox.value.trim() === "" ? "" : used;
-      nameBox.value = store.cfg.player_name;
-    } catch (e) { say(errText(e), "bad"); }
-  });
-  // one name box, in the form while joining and beside the room once in it (the room reads it on every poll)
-  const nameField = h("label", { class: "field" }, h("span", {}, "Your name"), nameBox);
+  const remember = h("input", { type: "checkbox", role: "switch", checked: true });
+  const title = h("h1", {}, "Online"), where = h("p", { class: "head-sub" });
   const state = h("div", { class: "row" });
-  const title = h("h2", {}, "Join a room");
   const problem = h("div", { class: "notice", role: "status", hidden: true });
   const saved$ = h("div", { class: "card", hidden: true });
+  const inRoom = h("div", { class: "roomview" });
+  let view = null; // the room's cards, built when we get in
   // Connect remembers the room once the server lets us in (a refusal is not worth keeping); null when not joining
   let lastError = "", pending = null;
   const key = (x) => ({ server: x.server, room: x.room || "" });
@@ -2208,23 +2139,23 @@ function onlinePage() {
     saved$.dataset.has = list.length ? "1" : "";
     let flags = [];
     try { flags = await invoke("room_passwords_saved", { pairs: list.map((x) => [x.server, x.room || ""]) }); } catch { /* none known */ }
-    fill(saved$, h("h2", {}, "Saved rooms"), h("div", { class: "rows" }, list.map((x, i) => {
+    fill(saved$, h("h2", {}, "Your rooms"), h("div", { class: "rows" }, list.map((x, i) => {
       const sp = splitServer(x.server);
       const has = !!flags[i];
       const use = () => { server.value = sp.host; port.value = sp.port; room.value = x.room || ""; pw.value = ""; pw.placeholder = has ? "Saved password" : ""; if (has) remember.checked = true; else pw.focus(); };
       return h("div", { class: "rowline" },
-        h("div", { class: "stack tight" }, h("strong", {}, x.room || "No room name"), h("span", { class: "muted small" }, x.server)),
-        h("div", { class: "row" }, has ? pill("Password saved", "ok") : null,
-          h("button", { class: "btn small", onclick: () => { use(); if (has) btn.click(); } }, has ? "Join" : "Use"),
-          h("button", { class: "btn small ghost danger", "aria-label": `Remove ${x.room || x.server}`, onclick: async () => {
+        h("div", { class: "stack tight" }, h("strong", {}, x.room || "No room name"), h("span", { class: "muted small" }, `${x.server}${has ? "" : ", needs its password"}`)),
+        h("div", { class: "row" },
+          h("button", { class: "btn small ghost", "aria-label": `Forget ${x.room || x.server}`, onclick: async () => {
             const l = loadServers(); l.splice(i, 1); storeServers(l);
             try { await invoke("room_password_save", { ...key(x), password: "" }); } catch { /* nothing saved */ }
             drawServers();
-          } }, "Remove")));
+          } }, "Forget"),
+          h("button", { class: "btn small", onclick: () => { use(); if (has) btn.click(); } }, "Join")));
     })));
     refresh();
   }
-  /** A room the server let us into goes to the top of Saved rooms, with its password when Remember is on (and none when it is off). */
+  /** A room the server let us into goes to the top of the list, with its password when Remember is on (and none when it is off). */
   async function rememberRoom(p) {
     storeServers([{ server: p.server, room: p.room }, ...loadServers().filter((x) => !(x.server === p.server && (x.room || "") === p.room))]);
     try {
@@ -2251,56 +2182,54 @@ function onlinePage() {
       pending = { server: s.text, room: store.cfg.room, password: pw.value, keep: remember.checked };
       await invoke("relay_connect", { password: pw.value });
       store.relay = "Connecting..."; // straight away, not at the next status poll
-    } catch (e) { pending = null; lastError = errText(e); say(lastError, "bad"); }
+    } catch (e) { pending = null; lastError = errText(e); }
     refresh();
-  } }, "Connect");
-  const form = h("div", { class: "joinform" },
-    h("div", { class: "hostport" }, h("label", { class: "field" }, h("span", {}, "Server"), server), h("label", { class: "field" }, h("span", {}, "Port"), port)),
-    h("div", { class: "grid3" }, h("label", { class: "field" }, h("span", {}, "Room"), room), h("label", { class: "field" }, h("span", {}, "Room password"), pw), nameField),
-    h("div", { class: "row between" }, h("label", { class: "switch" }, remember, "Remember the password"), btn));
-  const help = h("p", { class: "muted small" }, ra2 ? "Same room and password, same lobby. The first one in hosts. Red Alert 2 rooms are separate from Generals ones." : "Same room and password, same game. A new room takes your password and closes when everyone has left. A remembered password stays on this computer.");
-  // once in a room: where you are, your name, and the next step
-  const where = h("p", { class: "muted small" });
-  const nameSlot = h("div", { class: "joinedname" });
-  const joined = h("div", { class: "joined", hidden: true }, where,
-    h("div", { class: "joinedrow" }, nameSlot,
-      h("div", { class: "row" }, h("button", { class: "btn", onclick: leave }, "Disconnect"),
-        h("button", { class: "btn primary", onclick: () => go("multiplayer") }, icon("team"), ra2 ? "Open the lobby" : "Set up the game"))));
+  } }, "Join");
+  const field = (label, box) => h("label", { class: "field" }, h("span", {}, label), box);
+  const join = h("div", { class: "card" },
+    h("div", { class: "row between" }, h("h2", {}, "Join a room"), state),
+    h("div", { class: "joinform" },
+      h("div", { class: "grid2" }, field("Room", room), field("Room password", pw)),
+      h("div", { class: "grid2" }, h("div", { class: "hostport" }, field("Server", server), field("Port", port)), field("Your name", nameInput())),
+      h("div", { class: "row between" }, h("label", { class: "switch" }, remember, "Remember the password"), btn)),
+    h("p", { class: "muted small" }, ra2 ? "Friends join with the same room and password. The first one in hosts. Red Alert 2 rooms are separate from Generals ones."
+      : "Friends join with the same room and password. A new room takes the password you give it and closes when everyone has left."));
   async function refresh() {
     const s = store.relay;
     const connected = s.startsWith("Connected as");
     const on = s === "Connecting..." || connected;
     if (pending && connected) { const p = pending; pending = null; rememberRoom(p); }
     else if (pending && !on && s !== "Offline") pending = null; // refused: nothing to remember
-    btn.textContent = s === "Connecting..." ? "Cancel" : "Connect";
+    btn.textContent = on ? "Cancel" : "Join";
     btn.dataset.mode = on ? "disconnect" : "connect";
-    btn.className = s === "Connecting..." ? "btn" : "btn primary";
+    btn.className = on ? "btn" : "btn primary";
     for (const f of [server, port, room, pw, remember]) f.disabled = on;
-    // in a room the form has nothing left to do: it gives way to the room, and the saved rooms wait until you leave
-    form.hidden = help.hidden = connected; joined.hidden = !connected;
+    // in a room the form has nothing left to do: it gives way to the room
+    join.hidden = connected;
     saved$.hidden = on || !saved$.dataset.has;
-    const slot = connected ? nameSlot : form.querySelector(".grid3");
-    if (nameField.parentNode !== slot) slot.append(nameField); // only on a change: moving it would drop the focus mid-typing
-    title.textContent = connected ? store.cfg.room || "Your room" : "Join a room";
-    if (connected) where.textContent = `On ${splitServer(store.cfg.server).host} \u00b7 your address in the room is ${s.slice("Connected as ".length)}`;
-    state.replaceChildren(pill(s === "Connecting..." ? "Connecting…" : connected ? "Connected" : s, connected ? "ok" : on ? "warn" : s === "Offline" ? "" : "bad"));
+    if (connected && !view) { view = roomView(); fill(inRoom, view.els); }
+    else if (!connected && view) { view.dispose(); view = null; fill(inRoom); }
+    leaveBtn.hidden = !connected;
+    title.textContent = connected ? store.cfg.room || "Your room" : "Online";
+    where.textContent = connected ? store.cfg.server ? `On ${splitServer(store.cfg.server).host}` : "" : "";
+    fill(state, on || s === "Offline" ? null : pill(s, "bad"), s === "Connecting..." ? h("span", { class: "live busy" }, h("span", { class: "spin", "aria-hidden": "true" }), "Connecting…") : null);
     // Why it is not working, in the words of what to check.
     let c = null;
-    if (s === "Connecting...") { try { c = await invoke("relay_connection"); } catch { /* none */ } }
-    const lines = [];
+    if (on) { try { c = await invoke("relay_connection"); } catch { /* none */ } }
+    const lines = [], quiet = (n) => `${n} time${n === 1 ? "" : "s"}`;
     if (lastError) lines.push(h("p", {}, lastError));
     if (WHY[s]) lines.push(h("p", {}, h("b", {}, s + ". "), WHY[s]));
-    if (c && c.hint) lines.push(h("p", {}, c.hint));
-    if (c && !c.hint && c.waited_secs >= 3) lines.push(h("p", { class: "muted" }, `${c.stage[0].toUpperCase() + c.stage.slice(1)}… (${c.waited_secs} s, server at ${c.address})`));
-    if (c && c.reconnects) lines.push(h("p", { class: "muted" }, `The server went quiet and Rallypoint has rejoined ${c.reconnects} time${c.reconnects === 1 ? "" : "s"}.`));
-    if (connected) {
-      let cc = null; try { cc = await invoke("relay_connection"); } catch { /* none */ }
-      if (cc && cc.address_changed) lines.push(h("p", {}, h("b", {}, "Your address in the room changed. "), "A game that is already running still uses the old one. Close it and start it again so other players can see you."));
-      else if (cc && cc.reconnects) lines.push(h("p", { class: "muted" }, `Reconnected ${cc.reconnects} time${cc.reconnects === 1 ? "" : "s"} after the server went quiet. If the lobby looks empty, close the game and start it again.`));
+    if (c && connected) {
+      if (c.address_changed) lines.push(h("p", {}, h("b", {}, "Your address in the room changed. "), "A game that is already running still uses the old one. Close it and start it again so other players can see you."));
+      else if (c.reconnects) lines.push(h("p", { class: "muted" }, `Reconnected ${quiet(c.reconnects)} after the server went quiet. If the lobby looks empty, close the game and start it again.`));
+    } else if (c) {
+      if (c.hint) lines.push(h("p", {}, c.hint));
+      else if (c.waited_secs >= 3) lines.push(h("p", { class: "muted" }, `${c.stage[0].toUpperCase() + c.stage.slice(1)}… (${c.waited_secs} s, server at ${c.address})`));
+      if (c.reconnects) lines.push(h("p", { class: "muted" }, `The server went quiet and Rallypoint has rejoined ${quiet(c.reconnects)}.`));
     }
     if (s === "This server's identity changed") {
       lines.push(h("div", { class: "row" }, h("button", { class: "btn small", onclick: async () => {
-        try { await invoke("relay_forget_key"); await invoke("relay_disconnect"); say("Forgotten. Press Connect to trust the server as it is now.", "ok"); } catch (e) { say(errText(e), "bad"); }
+        try { await invoke("relay_forget_key"); await invoke("relay_disconnect"); say("Forgotten. Press Join to trust the server as it is now.", "ok"); } catch (e) { say(errText(e), "bad"); }
         refresh();
       } }, "Trust its new identity")));
     }
@@ -2308,18 +2237,17 @@ function onlinePage() {
     problem.className = "notice" + (connected ? "" : s === "Connecting..." ? " warn" : " bad");
     fill(problem, lines);
   }
+  const leaveBtn = h("button", { class: "btn", hidden: true, onclick: leave }, "Leave the room");
   refreshers.add(refresh); refresh();
   drawServers();
-  // Enter in any of the four fields connects (not while connected: Disconnect is a deliberate click)
+  // Enter in any of the four fields joins (not while connecting: Cancel is a deliberate click)
   for (const f of [server, port, room, pw]) {
     f.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing && btn.dataset.mode !== "disconnect" && !btn.disabled) { e.preventDefault(); btn.click(); } });
   }
   const el = h("div", { class: "page" },
-    h("div", { class: "page-head" }, h("h1", {}, "Online")),
-    h("div", { class: "card" }, h("div", { class: "row between" }, title, state), form, joined, problem, help),
-    saved$,
-    conn.el);
-  return { el, dispose: () => { refreshers.delete(refresh); conn.dispose(); } };
+    h("div", { class: "page-head" }, h("div", { class: "head-text" }, title, where), leaveBtn),
+    problem, join, saved$, inRoom);
+  return { el, dispose: () => { refreshers.delete(refresh); if (view) view.dispose(); } };
 }
 
 function diagnosePanel() {
@@ -2357,7 +2285,7 @@ const EFFECT_TEXT = {
   AnisotropicFiltering: ["Texture filtering", "Ground textures stay sharp at a low angle.", { 0: "Off", 4: "4x", 8: "8x", 16: "16x" }],
   CloudShadows: ["Cloud shadows", "Moving cloud shadows on the ground."],
   CloudShadowStrength: ["Cloud shadow strength", "Needs Cloud shadows.", { subtle: "Subtle", normal: "Normal", strong: "Strong" }],
-  Clouds: ["Clouds", "Visible clouds when you zoom far out. Needs Camera distance set to Very far."],
+  Clouds: ["Clouds", "Visible clouds when you zoom far out. Needs the camera distance at Very far."],
   UpdatedWater: ["Updated water", "Waves, depth colour and foam."],
   WaterReflections: ["Water reflections", "The scene mirrored in the water."],
   Shockwaves: ["Explosion shockwaves", "A heat ripple rings out from big explosions."],
@@ -2391,7 +2319,7 @@ function effectsPanel(fb) {
   const groups = h("div", { class: "fxgroups" });
   const value = (key) => ((store.cfg.effects || []).find((e) => e[0] === key) || [])[1];
   const isOn = (key) => { for (let k = key; k; k = EFFECT_NEEDS[k]) if (k !== key && value(k) === "no") return false; return true; };
-  const saved = () => fb.ok("Saved. It applies the next time you start the game.");
+  const saved = () => fb.ok(SAVED);
   const presetHost = h("div", {});
   const drawPreset = () => {
     const cur = store.cfg.effect_preset || "balanced";
@@ -2447,75 +2375,48 @@ function effectsPanel(fb) {
     groups);
 }
 
-/** Settings card for the graphics fix: how far the camera zooms out, and the high-quality options. */
+/** Settings > Graphics: the screen, what you see in play, the renderer and its effects. */
 function graphicsCards() {
-  const fb = liveStatus();
-  const choices = [[300, "Standard (original game)"], [510, "Far (recommended)"], [1000, "Very far"]];
-  const cur = store.cfg.camera_height || 510;
-  const camera = h("select", { "aria-label": "Camera distance", onchange: async () => {
-    try {
-      await invoke("set_camera_height", { height: +camera.value });
-      store.cfg.camera_height = +camera.value;
-      fb.ok("Saved. It applies the next time you start the game.");
-    } catch (e) { fb.bad(errText(e)); }
-  } }, choices.map(([v, label]) => h("option", { value: String(v), selected: v === cur }, label)));
+  const screenFb = liveStatus(), playFb = liveStatus(), fb = liveStatus(), effectsFb = liveStatus();
+  const c = store.cfg, mac = c.os === "macos";
+  const camera = pick("Camera distance", [[300, "Standard, as in the original"], [510, "Far (recommended)"], [600, "Farther"], [1000, "Very far"]], c.camera_height || 510,
+    (v) => save(playFb, "set_camera_height", { height: +v }, () => { c.camera_height = +v; }));
+  const arch = pick("Game engine", [["x64", "64-bit (default)"], ["x86", "32-bit (older)"]], c.engine_arch || "x64",
+    (v) => save(playFb, "set_engine_arch", { arch: v }, () => { c.engine_arch = v; }));
+  const span = toggle("Span all monitors", !!c.span_monitors, (on, box) => save(screenFb, "set_span_monitors", { on }, () => { c.span_monitors = on; }, () => { box.checked = !on; }));
   const apply = h("button", { class: "btn", onclick: async () => {
     apply.disabled = true;
-    fb.busy("Applying…");
-    try { await invoke("graphics_apply_high"); fb.ok("Applied. Your original Options.ini is kept as Options.ini.rallypoint-backup."); } catch (e) { fb.bad(errText(e)); }
+    playFb.busy("Applying…");
+    try { await invoke("graphics_apply_high"); playFb.ok("Applied. Your original Options.ini is kept as Options.ini.rallypoint-backup."); } catch (e) { playFb.bad(errText(e)); }
     apply.disabled = false;
   } }, "Apply");
-  const arch = h("select", { "aria-label": "Game engine", onchange: async () => {
-    try {
-      await invoke("set_engine_arch", { arch: arch.value });
-      store.cfg.engine_arch = arch.value;
-      fb.ok("Saved. It applies the next time you start the game.");
-    } catch (e) { fb.bad(errText(e)); }
-  } }, [["x64", "64-bit (default)"], ["x86", "32-bit (the older build)"]].map(([v, label]) => h("option", { value: v, selected: v === (store.cfg.engine_arch || "x64") }, label)));
-  const span = h("input", { type: "checkbox", "aria-label": "Span all monitors", checked: !!store.cfg.span_monitors, onchange: async () => {
-    try {
-      await invoke("set_span_monitors", { on: span.checked });
-      store.cfg.span_monitors = span.checked;
-      fb.ok("Saved. It applies the next time you start the game. Set the resolution to your combined screen size.");
-    } catch (e) { span.checked = !!store.cfg.span_monitors; fb.bad(errText(e)); }
-  } });
-  const bar = commandBarSelect(fb);
 
   // Renderer: two tiles to choose between, each saying what you get.
-  const mac = store.cfg.os === "macos";
-  const effectsFb = liveStatus();
   const effects = effectsPanel(effectsFb);
   effects.append(effectsFb.el);
+  effects.hidden = (c.renderer || "classic") !== "enhanced";
   const tiles = [
     ["classic", "Classic", null, "The game as it has always looked. The safe choice."],
     ["enhanced", "Enhanced", betaTag(), mac
       ? "Bloom, ambient occlusion, light from explosions, shockwaves, shaded smoke and scorch craters."
-      : "Vulkan, with real shadows, new water, bloom, shockwaves and shaded smoke. Needs the 64-bit engine and a Vulkan 1.3 driver, else Classic is used."],
-  ].map(([value, name, tag, desc]) => h("button", { class: "choice", type: "button", role: "radio", "aria-checked": String(value === (store.cfg.renderer || "classic")), onclick: async () => {
-    try {
-      await invoke("set_renderer", { renderer: value });
-      store.cfg.renderer = value;
-      tiles.forEach((t, i) => t.setAttribute("aria-checked", String(["classic", "enhanced"][i] === value)));
+      : "Real shadows, new water, bloom, shockwaves and shaded smoke. Needs the 64-bit engine and a Vulkan 1.3 driver, else Classic is used."],
+  ].map(([value, name, tag, desc]) => h("button", { class: "choice", type: "button", role: "radio", "data-value": value, "aria-checked": String(value === (c.renderer || "classic")),
+    onclick: () => save(fb, "set_renderer", { renderer: value }, () => {
+      c.renderer = value;
+      tiles.forEach((t) => t.setAttribute("aria-checked", String(t.dataset.value === value)));
       effects.hidden = value !== "enhanced";
-      fb.ok("Saved. It applies the next time you start the game.");
-    } catch (e) { fb.bad(errText(e)); }
-  } }, h("span", { class: "choice-name" }, name, tag), h("span", { class: "muted small" }, desc)));
-  effects.hidden = (store.cfg.renderer || "classic") !== "enhanced";
-  const renderer = store.cfg.renderer_available ? h("div", { class: "card" },
-    h("h2", {}, "Renderer"),
-    h("div", { class: "choices", role: "radiogroup", "aria-label": "Renderer" }, tiles),
-    h("p", { class: "muted small" }, "Only the picture changes: online play works either way.")) : null;
+    }) }, h("span", { class: "choice-name" }, name, tag), h("span", { class: "muted small" }, desc)));
   return [
-    renderer,
-    store.cfg.renderer_available ? effects : null,
-    h("div", { class: "card" }, h("h2", {}, "Camera and quality"),
-      h("div", { class: "settings" },
-        setting("Command bar", "Pro redraws the bar for big screens, at the Play page's resolution.", bar),
-        setting("Camera distance", "How far out you can zoom. The original game stops at 300.", camera),
-        setting("High-quality settings", "More shadows, trees, effects and particles.", apply),
-        store.cfg.os === "linux" ? setting("Span all monitors", "Fullscreen uses the monitor under your mouse. Tick this to stretch the game over every monitor instead (surround). Pick your combined screen size on the Play page.", span) : null,
-        store.cfg.engines_bundled ? setting("Game engine", "The 64-bit engine is new. If a game misbehaves, switch to the 32-bit one and tell us what happened.", arch) : null),
-      fb.el),
+    panel("Screen", screenFb.el, h("div", { class: "settings" }, displayRows(screenFb),
+      c.os === "linux" ? setting("Span all monitors", "Stretch fullscreen over every monitor. Set the resolution to their combined size.", span) : null)),
+    panel("In play", playFb.el, h("div", { class: "settings" },
+      setting("Camera distance", "How far out you can zoom.", camera),
+      setting("Command bar", "Pro redraws the bar for big screens.", commandBarSelect(playFb)),
+      setting("High-quality settings", "More shadows, trees, effects and particles.", apply),
+      c.engines_bundled ? setting("Game engine", "If a game misbehaves, try the 32-bit one and tell us what happened.", arch) : null)),
+    c.renderer_available ? panel("Renderer", fb.el, h("div", { class: "choices", role: "radiogroup", "aria-label": "Renderer" }, tiles),
+      h("p", { class: "muted small" }, "Only the picture changes: online play works either way.")) : null,
+    c.renderer_available ? effects : null,
   ];
 }
 
@@ -2550,13 +2451,13 @@ function openBundleDialog(fb, game = "generals") {
   go.focus();
 }
 
-/** Settings card for finding out why a multiplayer game crashed or went out of sync. */
+/** Settings > Help: finding out why two games went out of sync. */
 function syncCard() {
   const fb = liveStatus();
-  const result = h("div", {});
-  const on = h("input", { type: "checkbox", "aria-label": "Record sync logs while I play", checked: !!store.cfg.sync_logs, onchange: async () => {
-    try { await invoke("set_sync_logs", { on: on.checked }); store.cfg.sync_logs = on.checked; fb.ok(on.checked ? "On. The next game you start records its first ten seconds." : "Off."); } catch (e) { fb.bad(errText(e)); }
-  } });
+  const result = h("div", { class: "stack" });
+  const on = toggle("Record sync logs", !!store.cfg.sync_logs, async (v, box) => {
+    try { await invoke("set_sync_logs", { on: v }); store.cfg.sync_logs = v; fb.ok(v ? "On. The next game you start is recorded." : "Off."); } catch (e) { box.checked = !v; fb.bad(errText(e)); }
+  });
   const compare = h("button", { class: "btn", onclick: async () => {
     let picked;
     try { picked = await tauri.dialog.open({ multiple: false, directory: false, title: "Choose the other player's sync logs (a .zip of their sync-logs folder)", filters: [{ name: "Zip", extensions: ["zip"] }] }); } catch (e) { return fb.bad(errText(e)); }
@@ -2573,13 +2474,17 @@ function syncCard() {
     } catch (e) { fb.bad(errText(e)); }
     compare.disabled = false;
   } }, "Compare…");
-  const bundle = h("button", { class: "btn primary", onclick: () => openBundleDialog(fb) }, "Download");
-  return h("div", { class: "card" }, h("h2", {}, "Logs"),
-    setting("Record sync logs", "Finds where two games went out of sync. Both players need it on.", h("label", { class: "switch" }, on)),
-    setting("Debug logs", "A zip of logs and settings for a bug report. Never passwords.", bundle),
+  return panel("Online games out of sync", null, fb.el, h("div", { class: "settings" },
+    setting("Record sync logs", "Finds where two games went apart. Both players need it on.", on),
     setting("Compare with another player", "Choose the zip of their sync-logs folder.", compare),
-    setting("Sync log folder", null, h("button", { class: "btn", onclick: () => invoke("open_sync_logs_folder").catch((e) => fb.bad(errText(e))) }, "Open")),
-    fb.el, result);
+    setting("Sync log folder", null, h("button", { class: "btn", onclick: () => invoke("open_sync_logs_folder").catch((e) => fb.bad(errText(e))) }, "Open"))), result);
+}
+
+/** The zip a player sends with a bug report. */
+function debugLogsRow(game) {
+  const fb = liveStatus();
+  return setting("Debug logs", h("span", {}, "One zip for a bug report, never with passwords. You see what goes in first. ", fb.el),
+    h("button", { class: "btn", onclick: () => openBundleDialog(fb, game) }, "Create…"));
 }
 
 /** Steam's downloader can remember a sign-in (a token, not the password). Rallypoint no longer keeps it; this removes an old one. */
@@ -2595,13 +2500,13 @@ function forgetSteamRow() {
 
 /** Tabs for a page with more than one screenful: one section shows at a time. `sections` is [id, label, build()]. */
 function tabbed(label, sections, current, onPick) {
-  const body = h("div", { class: "tabbody" });
+  const body = h("div", { class: "tabbody", role: "tabpanel", id: "tabpanel" });
   const show = (id) => {
-    tabs.forEach((t, i) => { const on = sections[i][0] === id; t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1; });
+    tabs.forEach((t, i) => { const on = sections[i][0] === id; t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1; if (on) body.setAttribute("aria-labelledby", t.id); });
     fill(body, (sections.find((x) => x[0] === id) || sections[0])[2]());
     onPick && onPick(id);
   };
-  const tabs = sections.map(([id, text], i) => h("button", { class: "tab", type: "button", role: "tab", onclick: () => show(id), onkeydown: (e) => {
+  const tabs = sections.map(([id, text], i) => h("button", { class: "tab", type: "button", role: "tab", id: `tab-${id}`, "aria-controls": "tabpanel", onclick: () => show(id), onkeydown: (e) => {
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
     if (!step) return;
     const next = (i + step + sections.length) % sections.length;
@@ -2612,22 +2517,22 @@ function tabbed(label, sections, current, onPick) {
   return { bar, body };
 }
 
+/** Settings, with the same four tabs in both games. */
 function settingsPage() {
-  const files = gameFilesPanel(() => updateSidebar());
+  const ra2 = isRa2(), files = gameFilesPanel(() => updateSidebar(), ra2 ? "ra2" : undefined);
+  const licence = ra2 ? "Launcher and server are MIT licensed." : "Launcher and server are MIT licensed; the game engine is GPL-3.0 with EA's additional terms.";
   const t = tabbed("Settings", [
-    ["game", "Game", () => [h("div", { class: "card" }, h("h2", {}, "Game files"), files.el, forgetSteamRow())]],
-    ["graphics", "Graphics", () => graphicsCards()],
-    ["multiplayer", "Multiplayer", () => [syncCard()]],
+    ["game", "Game", () => [preferencesCard(), h("div", { class: "card" }, h("h2", {}, "Game files"), files.el, forgetSteamRow())]],
+    ["graphics", "Graphics", () => (ra2 ? ra2GraphicsCards() : graphicsCards())],
+    ["help", "Help", () => [
+      panel("Something not working?", null, h("div", { class: "settings" }, ra2 ? null : diagnosePanel(), debugLogsRow(ra2 ? "ra2" : "generals"), firstRunSetupRow())),
+      ra2 ? null : syncCard()]],
     ["rallypoint", "Rallypoint", () => [
       updatesCard(),
-      h("div", { class: "card" }, h("h2", {}, "Troubleshooting"), diagnosePanel(),
-        firstRunSetupRow(), resetRow()),
-      h("p", { class: "muted small about" }, `Rallypoint ${store.cfg.version} on ${store.cfg.os}. Launcher and server are MIT licensed; the game engine is GPL-3.0 with EA's additional terms. Not affiliated with or endorsed by Electronic Arts.`)]],
+      panel("Start over", null, resetRow()),
+      h("p", { class: "muted small about" }, `Rallypoint ${store.cfg.version} on ${store.cfg.os}. ${licence} Not affiliated with or endorsed by Electronic Arts.`)]],
   ], store.settingsTab || "game", (id) => { store.settingsTab = id; });
-  const el = h("div", { class: "page" },
-    h("div", { class: "page-head" }, h("h1", {}, "Settings")),
-    t.bar, t.body);
-  return { el, dispose: files.dispose };
+  return { el: h("div", { class: "page" }, pageHead("Settings"), t.bar, t.body), dispose: files.dispose };
 }
 
 /** Back to a first run. Two clicks (the first arms it); the downloaded game files stay unless the box is ticked. */
@@ -2826,18 +2731,11 @@ const ra2FlagUrl = (v) => RA2_FLAG_ART[v] || "data:image/svg+xml;utf8," + encode
 /** Play for Red Alert 2, laid out like Generals: the game with its full setup (Maps), Quick Skirmish (opponents,
  *  difficulty, one button: a random map, your default side, the rules last used), then the screen options. */
 function ra2PlayPage() {
-  const status = liveStatus();
+  const art = heroArt(), why = h("p", { class: "muted small", role: "status" });
   let maps = null; // null while they are being read
-  const p = prefs.get();
-  const skAi = segmented("Quick Skirmish opponents", [1, 2, 3].map((n) => [String(n), String(n)]), String(Math.min(3, Math.max(1, p.ra2Ai || 1))), (v) => prefs.set({ ra2Ai: +v }));
-  const skDiff = segmented("Quick Skirmish difficulty", RA2_DIFFS, RA2_DIFFS.some(([d]) => d === p.ra2Diff) ? p.ra2Diff : "medium", (v) => prefs.set({ ra2Diff: v }));
-  // The game's own title art (Red Alert 2 / Yuri's Revenge logo), like Generals; plain rays until it loads.
-  const heroArt = h("img", { class: "heroart shown", alt: "", "aria-hidden": "true",
-    src: "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40" preserveAspectRatio="xMidYMid slice"><rect width="60" height="40" fill="#5b6478"/><path d="M60 20L0 0v6zM60 20L0 14v6zM60 20L0 28v6z" fill="#fff" opacity=".25"/></svg>') });
-  (async () => {
-    if (!store.cfg.ra2.game_dir) return;
-    try { const url = await invoke("ra2_game_art", { gameDir: store.cfg.ra2.game_dir }); if (url) heroArt.src = url; } catch { /* keep the rays */ }
-  })();
+  const p = prefs.get(), dir = store.cfg.ra2.game_dir;
+  const skAi = opponentsPick(p.ra2Ai, (n) => prefs.set({ ra2Ai: n }));
+  const skDiff = segmented("Difficulty", RA2_DIFFS, RA2_DIFFS.some(([d]) => d === p.ra2Diff) ? p.ra2Diff : "medium", (v) => prefs.set({ ra2Diff: v }));
 
   /** A random map with room for everyone, you on a random start. */
   const setup = () => {
@@ -2850,43 +2748,25 @@ function ra2PlayPage() {
       ...Array.from({ length: Math.min(n, m.players - 1) }, (_, k) => ({ name: "", ai: skDiff.value, side: -1, color: free[k], start: -1, team: -1 })),
     ] };
   };
-  const sk = h("button", { class: "btn", onclick: async () => {
-    sk.disabled = true;
-    const ok = await launchRa2(setup());
-    setTimeout(update, ok ? 5000 : 0);
-  } }, icon("play"), "Start skirmish");
+  const press = (btn, run) => async () => { btn.disabled = true; const ok = await run(); setTimeout(update, ok ? 5000 : 0); };
+  const start = h("button", { class: "btn" }, icon("play"), "Start skirmish");
+  start.addEventListener("click", press(start, () => launchRa2(setup())));
   // Play: the game's own main menu (campaigns, saved games, its own options), like Play for Generals
-  const play = h("button", { class: "btn primary big", onclick: async () => {
-    play.disabled = true;
-    const ok = await launchCampaign();
-    setTimeout(update, ok ? 5000 : 0);
-  } }, icon("play"), "Play");
+  const play = h("button", { class: "btn primary big" }, icon("play"), "Play");
+  play.addEventListener("click", press(play, launchCampaign));
   function update() {
-    const why = !store.cfg.ra2_engine ? "This build has no Red Alert 2 engine yet." : maps === null ? "Reading your maps…" : !maps.length ? "Add a map first." : "";
-    sk.disabled = !!why;
+    why.textContent = !store.cfg.ra2_engine ? "This build has no Red Alert 2 engine yet." : maps === null ? "Reading your maps…" : !maps.length ? "Add a map first." : "";
+    start.disabled = !!why.textContent;
     play.disabled = !store.cfg.ra2_engine;
-    status.set(why);
   }
-  const hasFiles = !!store.cfg.ra2.game_dir;
-  if (hasFiles) loadRa2Maps().then((all) => { maps = playable(all); update(); });
-
-  const hero = h("div", { class: "card hero" }, heroArt,
-    h("div", { class: "stack tight herotext" }, h("h2", {}, "Yuri's Revenge"),
-      hasFiles ? null : h("p", { class: "msg bad" }, "Rallypoint doesn't have your game files yet.")),
-    h("div", { class: "row heroact" }, hasFiles
-      ? play
-      : h("button", { class: "btn primary big", onclick: () => openWizard() }, "Find game files")));
-  const skOptions = h("div", { class: "card skcard" },
-    h("div", { class: "row between" }, h("h3", {}, "Quick Skirmish"), h("button", { class: "linkbtn", onclick: () => go("maps") }, "Choose the map and players")),
-    h("div", { class: "skoptions" },
-      h("div", { class: "skgroup" }, h("span", { class: "muted small" }, "Opponents"), skAi.el),
-      h("div", { class: "skgroup" }, h("span", { class: "muted small" }, "Difficulty"), skDiff.el),
-      h("div", { class: "row skplay" }, status.el, sk)));
-  const displayFb = liveStatus();
-  const optCard = h("div", { class: "card" }, h("div", { class: "row between" }, h("h3", {}, "Options"), displayFb.el), ra2DisplayFields(displayFb));
-  const el = h("div", { class: "page" }, pageHead("Play"), hero, ...(hasFiles ? [skOptions] : []), optCard);
+  if (dir) {
+    loadRa2Maps().then((all) => { maps = playable(all); update(); });
+    invoke("ra2_game_art", { gameDir: dir }).then((url) => art.show(url), () => { /* no picture */ });
+  }
   update();
-  return { el };
+  return { el: h("div", { class: "page" },
+    hero(art, h("h1", {}, "Yuri's Revenge"), dir ? h("p", { class: "muted" }, "Red Alert 2") : noFiles(), dir ? play : findFiles(), dir ? ra2DisplayLabel(store.cfg.ra2, nativeRes()) : null),
+    dir ? skirmishCard([["Opponents", skAi.el], ["Difficulty", skDiff.el]], why, start) : null) };
 }
 
 /** The skirmish setup for one map, in a dialog laid out like the Generals map viewer: the map's name and facts on top,
@@ -3366,7 +3246,7 @@ async function ra2SaveSettings(patch, fb) {
       width: c.width, height: c.height, windowed: c.windowed, side: c.side, color: c.color,
       ui_scale: c.ui_scale || 0, world_zoom: c.world_zoom || 0, sound: c.sound !== false,
     });
-    if (fb) fb.ok("Saved");
+    if (fb) fb.ok(SAVED);
     window.dispatchEvent(new CustomEvent("ra2display"));
   } catch (e) {
     if (fb) fb.bad(errText(e));
@@ -3385,25 +3265,21 @@ function ra2ResolutionPick(onSave) {
     (v) => { const [w, hh] = v.split("x").map(Number); onSave({ width: w, height: hh }); });
 }
 
-/** Resolution, windowed and UI-scale rows for Settings or the setup wizard. */
+/** Window, fullscreen and size rows for Settings or the setup wizard. */
 function ra2DisplayFields(fb) {
   const r = store.cfg.ra2;
-  const save = (patch) => ra2SaveSettings(patch, fb);
-  const win = h("input", { type: "checkbox", checked: r.windowed, "aria-label": "Windowed", onchange: () => save({ windowed: win.checked }) });
+  const put = (patch) => ra2SaveSettings(patch, fb);
+  const full = toggle("Fullscreen", !r.windowed, (on) => put({ windowed: !on }));
   const res = ra2ResolutionPick((patch) => {
-    if (patch.width > 0 && !win.checked) {
-      win.checked = true;
-      patch.windowed = true;
-    }
-    save(patch);
+    const box = full.firstElementChild;
+    if (patch.width > 0 && box.checked) { box.checked = false; patch.windowed = true; } // a smaller size means a window
+    put(patch);
   });
-  const ui = pick("Interface size", RA2_UI_SCALES, r.ui_scale || 0, (v) => save({ ui_scale: +v }));
-  const zoom = pick("World zoom", RA2_WORLD_ZOOMS, r.world_zoom || 0, (v) => save({ world_zoom: +v }));
   return h("div", { class: "settings" },
-    setting("Window size", "", res),
-    setting("Windowed", "", h("label", { class: "switch" }, win)),
-    setting("Interface size", "The sidebar in play. Automatic doubles everything on 4K and Retina screens.", ui),
-    setting("World zoom", "Bigger if units look too small.", zoom));
+    setting("Window size", null, res),
+    setting("Fullscreen", null, full),
+    setting("Interface size", "The sidebar in play. Automatic doubles everything on 4K and Retina screens.", pick("Interface size", RA2_UI_SCALES, r.ui_scale || 0, (v) => put({ ui_scale: +v }))),
+    setting("World zoom", "Bigger if units look too small.", pick("World zoom", RA2_WORLD_ZOOMS, r.world_zoom || 0, (v) => put({ world_zoom: +v }))));
 }
 
 const RA2_SCALE_FILTERS = [["", "Automatic"], ["sharp", "Sharp smooth"], ["bilinear", "Smooth"], ["nearest", "Hard pixels"], ["integer", "Whole sizes only"]];
@@ -3411,91 +3287,53 @@ const RA2_HD_VEHICLES = [[0, "Off"], [2, "Double"], [3, "Triple"]];
 const RA2_LEVELS = [[0, "Off"], [1, "Subtle"], [2, "Strong"]];
 const RA2_GRADES = [["", "Standard"], ["warm", "Warm"], ["cool", "Cool"], ["vivid", "Vivid"]];
 
-/** Settings > Graphics: how the picture is scaled, HD vehicles, wheel zoom and the optional effects. Picture only. */
-function ra2GraphicsCard() {
-  const fb = liveStatus();
+/** Settings > Graphics: the screen, then how the picture is scaled, HD vehicles, wheel zoom and the optional effects. */
+function ra2GraphicsCards() {
+  const screenFb = liveStatus(), fb = liveStatus();
   const g = store.cfg.ra2.gfx || (store.cfg.ra2.gfx = {});
-  const save = async (patch) => {
+  const put = (patch) => {
     Object.assign(g, patch);
-    try {
-      await invoke("ra2_set_gfx", { gfx: {
-        scale: g.scale || "", smooth: g.smooth || 0, bloom: g.bloom || 0, vignette: g.vignette || 0,
-        grade: g.grade || "", hd_vehicles: g.hd_vehicles || 0, wheel_zoom: !!g.wheel_zoom } });
-      fb.ok("Saved. Applies from the next game.");
-    } catch (e) { fb.bad(errText(e)); }
+    return save(fb, "ra2_set_gfx", { gfx: {
+      scale: g.scale || "", smooth: g.smooth || 0, bloom: g.bloom || 0, vignette: g.vignette || 0,
+      grade: g.grade || "", hd_vehicles: g.hd_vehicles || 0, wheel_zoom: !!g.wheel_zoom } });
   };
-  const sw = (key, label) => {
-    const box = h("input", { type: "checkbox", checked: !!g[key], "aria-label": label, onchange: () => save({ [key]: box.checked }) });
-    return h("label", { class: "switch" }, box);
-  };
-  const lvl = (key, label) => pick(label, RA2_LEVELS, g[key] || 0, (v) => save({ [key]: +v }));
-  return h("div", { class: "card" }, h("div", { class: "row between" }, h("h2", {}, "Graphics"), fb.el),
-    h("div", { class: "settings" },
-      setting("Scaling", "How the picture fits your screen.", pick("Scaling", RA2_SCALE_FILTERS, g.scale || "", (v) => save({ scale: v }))),
-      setting("Soften hard pixels", "Only with Hard pixels or Whole sizes only.", lvl("smooth", "Soften hard pixels")),
-      setting("HD vehicles", "More detail on tanks, ships and aircraft. Best on a 4K screen. Big armies need a fast processor.", pick("HD vehicles", RA2_HD_VEHICLES, g.hd_vehicles || 0, (v) => save({ hd_vehicles: +v }))),
-      setting("Wheel zoom", "The mouse wheel or a trackpad pinch zooms the map in play.", sw("wheel_zoom", "Wheel zoom")),
-      setting("Glow", "Lasers, explosions and superweapons.", lvl("bloom", "Glow")),
-      setting("Dark corners", "", lvl("vignette", "Dark corners")),
-      setting("Colour look", "The sidebar keeps its colours.", pick("Colour look", RA2_GRADES, g.grade || "", (v) => save({ grade: v })))));
+  const level = (key, label) => pick(label, RA2_LEVELS, g[key] || 0, (v) => put({ [key]: +v }));
+  return [
+    panel("Screen", screenFb.el, ra2DisplayFields(screenFb)),
+    panel("In play", fb.el, h("div", { class: "settings" },
+      setting("Scaling", "How the picture fits your screen.", pick("Scaling", RA2_SCALE_FILTERS, g.scale || "", (v) => put({ scale: v }))),
+      setting("Soften hard pixels", "Only with Hard pixels or Whole sizes only.", level("smooth", "Soften hard pixels")),
+      setting("HD vehicles", "More detail on tanks, ships and aircraft. Best on a 4K screen. Big armies need a fast processor.", pick("HD vehicles", RA2_HD_VEHICLES, g.hd_vehicles || 0, (v) => put({ hd_vehicles: +v }))),
+      setting("Wheel zoom", "The mouse wheel or a trackpad pinch zooms the map in play.", toggle("Wheel zoom", !!g.wheel_zoom, (on) => put({ wheel_zoom: on }))),
+      setting("Glow", "Lasers, explosions and superweapons.", level("bloom", "Glow")),
+      setting("Dark corners", null, level("vignette", "Dark corners")),
+      setting("Colour look", "The sidebar keeps its colours.", pick("Colour look", RA2_GRADES, g.grade || "", (v) => put({ grade: v }))))),
+  ];
 }
 
-/** Game sound on or off. */
-function ra2SoundCard() {
-  const fb = liveStatus();
-  const box = h("input", { type: "checkbox", checked: store.cfg.ra2.sound !== false, "aria-label": "Sound", onchange: () => ra2SaveSettings({ sound: box.checked }, fb) });
-  return h("div", { class: "card" }, h("div", { class: "row between" }, h("h2", {}, "Sound"), fb.el),
-    h("div", { class: "settings" }, setting("Game sound", "", h("label", { class: "switch" }, box))));
+/** Settings > Game: your name in both games; Red Alert 2 adds the seat you start with and its sound. */
+function preferencesCard() {
+  const fb = liveStatus(), r = store.cfg.ra2;
+  const put = (patch) => ra2SaveSettings(patch, fb);
+  return panel("Preferences", fb.el, h("div", { class: "settings" },
+    setting("Your name", "What other players see.", nameInput()),
+    isRa2() ? [
+      setting("Side", null, pick("Default side", [[-1, "Random"], ...RA2_SIDES.map((s, i) => [i, s])], r.side, (v) => put({ side: +v }))),
+      setting("Colour", "If it is taken, you get the next free one.", pick("Default colour", [[-1, "Any free one"], ...RA2_COLORS.map((c, i) => [i, c])], r.color, (v) => put({ color: +v }))),
+      setting("Game sound", null, toggle("Game sound", r.sound !== false, (on) => put({ sound: on }))),
+    ] : null));
 }
 
-/** Side and colour defaults for skirmish / lobby seats. */
-function ra2PlayerDefaultsCard() {
-  const r = store.cfg.ra2;
-  const fb = liveStatus();
-  const save = (patch) => ra2SaveSettings(patch, fb);
-  const side = pick("Default side", [[-1, "Random"], ...RA2_SIDES.map((s, i) => [i, s])], r.side, (v) => save({ side: +v }));
-  const color = pick("Default colour", [[-1, "Any free one"], ...RA2_COLORS.map((c, i) => [i, c])], r.color, (v) => save({ color: +v }));
-  return h("div", { class: "card" }, h("div", { class: "row between" }, h("h2", {}, "You"), fb.el), h("div", { class: "settings" },
-    nameSetting(),
-    setting("Side", "", side),
-    setting("Colour", "If it is taken, you get the next free one.", color)));
-}
-
-/** The lobby name, shared by both games. */
-function nameSetting() {
-  const box = h("input", { type: "text", maxlength: 12, placeholder: store.cfg.default_player_name || "Player", value: store.cfg.player_name || "", "aria-label": "Player name" });
-  box.addEventListener("change", async () => {
+/** The name other players see, shared by both games: in Settings and in the form that joins a room. */
+function nameInput() {
+  const box = h("input", { type: "text", maxlength: 12, placeholder: store.cfg.default_player_name || "Player", value: store.cfg.player_name || "", "aria-label": "Your name", onchange: async () => {
     try {
       const used = await invoke("set_player_name", { name: box.value });
       store.cfg.player_name = box.value.trim() === "" ? "" : used;
       box.value = store.cfg.player_name;
     } catch (e) { say(errText(e), "bad"); }
-  });
-  return setting("Name", "", box);
-}
-
-/** Troubleshooting for Red Alert 2: the zip a player sends when a networked game stalls, desyncs or a unit will not move. */
-function ra2LogsRow() {
-  const fb = liveStatus();
-  return h("div", {},
-    setting("Debug logs", "One zip in your Downloads folder with the game's last two logs, desync reports and your settings (never passwords or keys). You see what goes in before it is made.",
-      h("button", { class: "btn primary", onclick: () => openBundleDialog(fb, "ra2") }, "Download")),
-    fb.el);
-}
-
-function ra2SettingsPage() {
-  const files = gameFilesPanel(() => updateSidebar(), "ra2");
-  const tab = ["rallypoint", "graphics"].includes(store.settingsTab) ? store.settingsTab : "game";
-  const t = tabbed("Settings", [
-    ["game", "Game", () => [h("div", { class: "card" }, h("h2", {}, "Game files"), files.el, forgetSteamRow()), ra2PlayerDefaultsCard(), ra2SoundCard()]],
-    ["graphics", "Graphics", () => [ra2GraphicsCard()]],
-    ["rallypoint", "Rallypoint", () => [
-      updatesCard(),
-      h("div", { class: "card" }, h("h2", {}, "Troubleshooting"), ra2LogsRow(), firstRunSetupRow(), resetRow()),
-      h("p", { class: "muted small about" }, `Rallypoint ${store.cfg.version} on ${store.cfg.os}. Launcher and server are MIT licensed. Not affiliated with or endorsed by Electronic Arts.`)]],
-  ], tab, (id) => { store.settingsTab = id; });
-  const el = h("div", { class: "page" }, pageHead("Settings"), t.bar, t.body);
-  return { el, dispose: files.dispose };
+  } });
+  return box;
 }
 
 /** Change game: a new shell with that game's pages. Rooms are per game, so the relay is left. The choice is remembered for next launch. */
@@ -3538,8 +3376,8 @@ function needsSetup() {
 }
 
 // ---------------------------------------------------------------- shell
-const PAGES = { play: ["Play", "play", playPage], mods: ["Mods", "mods", modsPage], maps: ["Maps", "maps", mapsPage], online: ["Online", "online", onlinePage], multiplayer: ["Multiplayer", "team", multiplayerPage], music: ["Music", "music", musicPage], settings: ["Settings", "settings", settingsPage] };
-const RA2_PAGES = { play: ["Play", "play", ra2PlayPage], maps: ["Maps", "maps", ra2MapsPage], online: ["Online", "online", onlinePage], multiplayer: ["Multiplayer", "team", multiplayerPage], music: ["Music", "music", musicPage], settings: ["Settings", "settings", ra2SettingsPage] };
+const PAGES = { play: ["Play", "play", playPage], mods: ["Mods", "mods", modsPage], maps: ["Maps", "maps", mapsPage], online: ["Online", "online", onlinePage], music: ["Music", "music", musicPage], settings: ["Settings", "settings", settingsPage] };
+const RA2_PAGES = { play: ["Play", "play", ra2PlayPage], maps: ["Maps", "maps", ra2MapsPage], online: ["Online", "online", onlinePage], music: ["Music", "music", musicPage], settings: ["Settings", "settings", settingsPage] };
 const pages = () => (isRa2() ? RA2_PAGES : PAGES);
 let current = null, sideFiles, sideNet;
 
@@ -3549,12 +3387,11 @@ function go(name) {
   current && current.dispose && current.dispose();
   pageStatus = liveStatus();
   current = pages()[name][2]();
-  const head = current.el.querySelector(".page-head");
-  if (head) head.after(h("div", { class: "page-status" }, pageStatus.el));
+  const line = h("div", { class: "page-status" }, pageStatus.el), head = current.el.querySelector(".page-head");
+  if (head) head.after(line); else current.el.prepend(line);
   document.getElementById("pagehost").replaceChildren(current.el);
   document.getElementById("main").dataset.page = name; // the page's own colour (style.css: main[data-page])
   document.querySelectorAll(".nav").forEach((n) => (n.dataset.page === name ? n.setAttribute("aria-current", "page") : n.removeAttribute("aria-current")));
-  mpNav();
 }
 
 function updateSidebar() {
@@ -3562,7 +3399,7 @@ function updateSidebar() {
   const sw = document.querySelector(".gameswitch");
   if (sw && sw.dataset.key !== railKey()) sw.replaceWith(gameSwitch());
   const dir = isRa2() ? store.cfg.ra2.game_dir : store.cfg.game_dir;
-  sideFiles.replaceChildren(status(dir ? "Game files ready" : "Game files needed", dir ? "ok" : "warn"));
+  fill(sideFiles, dir ? null : status("Game files needed", "warn")); // what is fine needs no line of its own
   const s = store.relay;
   // under "Online": how the connection is doing, as three small readings
   const d = net.last, on = !!d && s.startsWith("Connected as");
@@ -3572,26 +3409,10 @@ function updateSidebar() {
     reading(d.rtt_ms == null ? "…" : String(d.rtt_ms), d.rtt_ms == null ? "" : " ms", "ping", lvl(d.rtt_ms, 60, 120), "Ping to the server"),
     reading(d.server ? String(d.server.room_players) : "…", "", "players", "", "Players in your room"),
     reading(d.loss_pct == null ? "…" : String(d.loss_pct), d.loss_pct == null ? "" : "%", "loss", lvl(d.loss_pct, 0, 2), "Packets that got no answer")) : null;
-  mpNav();
-  fill(sideNet, status(s.startsWith("Connected as") ? "Online" : s === "Offline" ? "Offline" : s === "Connecting..." ? "Connecting…" : "Not connected", s.startsWith("Connected as") ? "ok" : s === "Offline" || s === "Connecting..." ? "" : "bad"), meta);
+  const inRoom = s.startsWith("Connected as");
+  fill(sideNet, s === "Offline" ? null : status(inRoom ? store.cfg.room || "In a room" : s === "Connecting..." ? "Connecting…" : "Not connected", inRoom ? "ok" : s === "Connecting..." ? "" : "bad"), meta);
 }
 window.addEventListener("net", () => updateSidebar());
-
-/** Multiplayer is a step of being online: its nav item slides in under Online once connected, and out again after.
- *  It stays while it is the page on screen, so a reconnect never pulls the page away from under the player. */
-const mpNavWanted = () => store.relay.startsWith("Connected as") || store.page === "multiplayer";
-let mpNavTimer = 0;
-function mpNav() {
-  const b = document.querySelector('.nav[data-page="multiplayer"]');
-  if (!b) return;
-  const want = mpNavWanted(), shown = !b.hidden && !b.classList.contains("leaving");
-  if (want === shown) return;
-  clearTimeout(mpNavTimer);
-  b.classList.remove("arriving", "leaving");
-  if (want) { b.hidden = false; b.classList.add("arriving"); } else b.classList.add("leaving");
-  // a timer, not animationend: with reduced motion there is no animation to end
-  mpNavTimer = setTimeout(() => { b.classList.remove("arriving", "leaving"); b.hidden = !want; }, 260);
-}
 
 // ---------------------------------------------------------------- the game card (who you are playing, and the one place to change it)
 const GAME_INFO = {
@@ -3636,7 +3457,7 @@ document.addEventListener("keydown", (e) => {
 
 function shell() {
   sideFiles = h("div"); sideNet = h("div");
-  const nav = Object.entries(pages()).map(([id, [label, ic]]) => h("button", { class: "nav" + (id === "multiplayer" ? " sub" : ""), "data-page": id, hidden: id === "multiplayer" && !mpNavWanted(), onclick: () => go(id) }, icon(ic), h("span", {}, label)));
+  const nav = Object.entries(pages()).map(([id, [label, ic]]) => h("button", { class: "nav", "data-page": id, onclick: () => go(id) }, icon(ic), h("span", {}, label)));
   document.getElementById("root").append(h("div", { class: "app" },
     h("aside", { class: "sidebar" },
       h("div", { class: "brand" }, h("img", { src: "logo.png", alt: "" }), h("div", { class: "brand-text" }, h("b", {}, "Rallypoint"), h("span", {}, "Command & Conquer"))), gameSwitch(),
@@ -3916,6 +3737,8 @@ async function start() {
   store.games = await invoke("detect_games").catch(() => []);
   store.ra2Games = await invoke("ra2_detect").catch(() => []);
   applyGameTheme();
+  // The old "Higher camera" switch overruled Camera distance; it is now one of its choices.
+  if (prefs.get().camera) { prefs.set({ camera: undefined }); if ((store.cfg.camera_height || 510) < 600) { store.cfg.camera_height = 600; invoke("set_camera_height", { height: 600 }).catch(() => {}); } }
   shell();
   mountShareDock();
   setInterval(pollShare, 700);
