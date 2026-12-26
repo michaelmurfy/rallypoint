@@ -1,7 +1,7 @@
 // No console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use generals_core::{ra2, ra2flags, ra2launch, ra2lobby, ra2maps, generals, bundle, agent::{Agent, Status}, assets::{self, AssetJob}, config::Config, diagnose, engine, graphics, syncdiff, icons, launch, maps, mods, steam, maporg, mapshare, mapview, music, reset, selfupdate, update, zh_lobby};
+use generals_core::{ra2, ra2flags, ra2launch, ra2lobby, ra2maps, generals, bundle, agent::{Agent, Status}, assets::{self, AssetJob}, config::Config, diagnose, engine, graphics, syncdiff, icons, launch, maps, mods, pictures, steam, maporg, mapshare, mapview, music, reset, selfupdate, update, zh_lobby};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -770,7 +770,7 @@ fn open_download_page(id: String) -> Result<(), String> {
     open_url(if m.download_page.is_empty() { &m.homepage } else { &m.download_page })
 }
 
-/// Rallypoint's own repository: the version in the sidebar and Settings > Updates link to it.
+/// Rallypoint's own repository: the version in the sidebar and Settings > Rallypoint link to it.
 #[tauri::command]
 fn open_github() -> Result<(), String> {
     open_url(&format!("https://github.com/{}", update::REPO))
@@ -862,30 +862,42 @@ async fn maps_delete(app: tauri::AppHandle, names: Vec<String>) -> Result<usize,
     tauri::async_runtime::spawn_blocking(move || maporg::delete(&dir, &lib, &names)).await.map_err(|e| e.to_string())?
 }
 
+/// The folders of these mods, each after the mod it needs (Shockwave, then Chaos).
+fn mod_layers(app: &tauri::AppHandle, mod_folders: &[String]) -> Result<Vec<PathBuf>, String> {
+    let dir = mods_dir(app)?;
+    Ok(mods::with_bases(&catalog()?, mod_folders).iter().map(|f| dir.join(f)).collect())
+}
+
 /// The generals the game offers with these mods laid over it (the game folder is the one on the Play page).
 #[tauri::command]
 async fn skirmish_generals(app: tauri::AppHandle, game_dir: PathBuf, mod_folders: Option<Vec<String>>) -> Result<Vec<generals::General>, String> {
-    let cat = catalog()?;
-    let ordered = mods::with_bases(&cat, &mod_folders.unwrap_or_default());
-    let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
+    let layers = mod_layers(&app, &mod_folders.unwrap_or_default())?;
     tauri::async_runtime::spawn_blocking(move || generals::generals(&game_dir, &layers)).await.map_err(|e| e.to_string())
+}
+
+/// The picture behind the Online page, from the player's files: the mod's own when one is being played.
+#[tauri::command]
+async fn online_art(app: tauri::AppHandle, game: String, game_dir: PathBuf, mod_folders: Vec<String>) -> Result<Option<String>, String> {
+    let layers = if game == "ra2" { vec![] } else { mod_layers(&app, &mod_folders)? };
+    tauri::async_runtime::spawn_blocking(move || {
+        let art = if game == "ra2" { pictures::ra2_online(&game_dir) } else { pictures::online(&game_dir, &layers) };
+        art.map(|b| format!("data:image/bmp;base64,{}", mapview::base64(&b)))
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The player colours of the game with these mods, in the game's order (a colour's place is its number).
 #[tauri::command]
 async fn multiplayer_colors(app: tauri::AppHandle, game_dir: PathBuf, mod_folders: Option<Vec<String>>) -> Result<Vec<generals::PlayerColor>, String> {
-    let cat = catalog()?;
-    let ordered = mods::with_bases(&cat, &mod_folders.unwrap_or_default());
-    let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
+    let layers = mod_layers(&app, &mod_folders.unwrap_or_default())?;
     tauri::async_runtime::spawn_blocking(move || generals::colors(&game_dir, &layers)).await.map_err(|e| e.to_string())
 }
 
 /// What the game with these mods calls its three computer levels (easy, medium, hard).
 #[tauri::command]
 async fn skirmish_ai_names(app: tauri::AppHandle, game_dir: PathBuf, mod_folders: Option<Vec<String>>) -> Result<[String; 3], String> {
-    let cat = catalog()?;
-    let ordered = mods::with_bases(&cat, &mod_folders.unwrap_or_default());
-    let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
+    let layers = mod_layers(&app, &mod_folders.unwrap_or_default())?;
     tauri::async_runtime::spawn_blocking(move || generals::ai_names(&game_dir, &layers)).await.map_err(|e| e.to_string())
 }
 
@@ -1116,7 +1128,7 @@ async fn set_control_bar(app: tauri::AppHandle, choice: String, width: u32, heig
 }
 
 #[tauri::command]
-fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::State<ZhLobby>, game_dir: PathBuf, mod_folders: Option<Vec<String>>, width: u32, height: u32, fullscreen: bool, skirmish: bool, raised_camera: Option<bool>, skirmish_map: Option<String>, skirmish_ai: Option<u32>, skirmish_difficulty: Option<String>, skirmish_start: Option<u32>, skirmish_speed: Option<u32>, skirmish_cash: Option<u32>, ai_boost: Option<u32>, mut skirmish_slots: Option<Vec<launch::SlotSpec>>, room: Option<bool>) -> Result<(), String> {
+fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::State<ZhLobby>, game_dir: PathBuf, mod_folders: Option<Vec<String>>, width: u32, height: u32, fullscreen: bool, skirmish: bool, skirmish_map: Option<String>, skirmish_ai: Option<u32>, skirmish_difficulty: Option<String>, skirmish_start: Option<u32>, skirmish_speed: Option<u32>, skirmish_cash: Option<u32>, ai_boost: Option<u32>, mut skirmish_slots: Option<Vec<launch::SlotSpec>>, room: Option<bool>) -> Result<(), String> {
     let base = base(&app)?;
     let data = app.path().data_dir().map_err(|e| e.to_string())?;
     let exe = find_engine(&app, &data)
@@ -1153,14 +1165,14 @@ fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::Sta
         }
         None => None,
     };
-    // Host or Join on the Multiplayer page: the room's game, with this player's place from `zh_lobby_place`, set up by the engine.
+    // Host or Join in the room on the Online page: the room's game, with this player's place from `zh_lobby_place`, set up by the engine.
     let status = relay.0.lock().unwrap().as_ref().map(|a| a.status());
     let room_env = match (room.unwrap_or(false), status) {
         (true, Some(Status::Connected(vip))) => {
             let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
             zh.0.lock().unwrap().launch_env(vip, &generals::generals(&game_dir, &layers))?
         }
-        (true, _) => return Err("You are not in a room (see the Online tab)".into()),
+        (true, _) => return Err("You are not in a room (see the Online page)".into()),
         (false, _) => vec![],
     };
     // An official map the loaded game does not ship (a Shockwave map under Zero Hour): unpack it from whichever installed game does,
@@ -1237,7 +1249,6 @@ fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::Sta
             }
             env
         },
-        raised_camera: raised_camera.unwrap_or(false),
     };
     #[cfg(unix)]
     {
@@ -1577,12 +1588,13 @@ async fn ra2_country_flags(game_dir: String) -> Result<Vec<ra2flags::Ra2Flag>, S
         .map_err(|e| e.to_string())?
 }
 
-/// The game's own title art (Red Alert 2 / Yuri's Revenge logo, `launchermd.bmp` / `LAUNCHER.BMP` from the
+/// The game's own title art (Yuri's Revenge's title picture, else the logo `launchermd.bmp` / `LAUNCHER.BMP` from the
 /// player's game folder), returned as a BMP data URL. EA art is never shipped or written to disk by the launcher.
 #[tauri::command]
 async fn ra2_game_art(game_dir: String) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        ra2::game_art(Path::new(&game_dir)).map(|b| format!("data:image/bmp;base64,{}", mapview::base64(&b)))
+        let dir = Path::new(&game_dir);
+        pictures::ra2_title(dir).or_else(|| ra2::game_art(dir)).map(|b| format!("data:image/bmp;base64,{}", mapview::base64(&b)))
     })
     .await
     .map_err(|e| e.to_string())
@@ -1785,7 +1797,7 @@ fn ra2_launch(app: tauri::AppHandle, relay: tauri::State<Relay>, setup: ra2launc
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
     std::fs::write(&file, ini).map_err(|e| e.to_string())?;
     let mut cmd = ra2launch::command(&engine, Path::new(&c.ra2.game_dir), &file, &c.ra2);
-    ra2launch::attach_log(&mut cmd, &file.with_file_name("engine.log")); // Settings > Troubleshooting > Debug logs
+    ra2launch::attach_log(&mut cmd, &file.with_file_name("engine.log")); // Settings > Help > Debug logs
     cmd.spawn().map_err(|e| format!("{}: {e}", engine.display()))?;
     Ok(())
 }
@@ -1800,7 +1812,7 @@ fn ra2_campaign(app: tauri::AppHandle) -> Result<(), String> {
     }
     let engine = ra2launch::engine(app.path().resource_dir().ok().as_deref()).ok_or("The RA2 engine is not in this build yet")?;
     let mut cmd = ra2launch::command_plain(&engine, Path::new(&c.ra2.game_dir), &c.ra2);
-    ra2launch::attach_log(&mut cmd, &base(&app)?.join("ra2").join("engine.log")); // Settings > Troubleshooting > Debug logs
+    ra2launch::attach_log(&mut cmd, &base(&app)?.join("ra2").join("engine.log")); // Settings > Help > Debug logs
     cmd.spawn().map_err(|e| format!("{}: {e}", engine.display()))?;
     Ok(())
 }
@@ -1910,7 +1922,7 @@ fn main() {
             detect_games, check_game_dir, diagnose, open_game_data_folder, assets_start, assets_status, assets_submit, assets_use_code, assets_cancel, steam_forget_login, reset_rallypoint,
             get_config, save_config, set_player_name, set_camera_height, set_engine_arch, set_span_monitors, set_renderer, set_effect, set_effect_preset, graphics_apply_high, set_sync_logs, open_sync_logs_folder, make_debug_bundle, make_ra2_debug_bundle, sync_compare, save_game_dir, set_setup_done, set_ra2_setup_done, set_check_updates, set_beta_updates, update_skip,
             update_check, update_install, update_progress, whats_new_take, changelog, open_release_page,
-            maps_info, maps_install_pack, maps_status, maps_cancel, maps_install_path, maps_organiser, maps_official, official_map_view, maps_players, music_tracks, music_audio, skirmish_generals, skirmish_ai_names, multiplayer_colors, map_view, maps_set_enabled, maps_delete, maps_open_pack_page,
+            maps_info, maps_install_pack, maps_status, maps_cancel, maps_install_path, maps_organiser, maps_official, official_map_view, maps_players, music_tracks, music_audio, skirmish_generals, online_art, skirmish_ai_names, multiplayer_colors, map_view, maps_set_enabled, maps_delete, maps_open_pack_page,
             map_share_view, map_share_send, map_share_reply, map_share_cancel, map_share_dismiss, map_share_auto_accept,
             relay_connect, relay_disconnect, room_password_save, room_passwords_saved, relay_connection, relay_forget_key, relay_status, relay_diagnostics, relay_set_ai, relay_set_ai_lock,
             mods_list, mods_get, mods_poll, downloads_dir, mods_cancel_watch, mods_install, mods_remove, open_mods_folder, game_art, open_github, open_homepage, open_download_page, icons_install, set_control_bar,

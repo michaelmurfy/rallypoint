@@ -18,6 +18,7 @@ pub mod mapview;
 pub mod music;
 pub mod maps;
 pub mod mods;
+pub mod pictures;
 pub mod proc;
 pub mod reset;
 pub mod ra2flags;

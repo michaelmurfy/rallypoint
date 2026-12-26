@@ -82,7 +82,7 @@ pub fn country_flags(game_dir: &Path) -> Result<Vec<Ra2Flag>, String> {
     Ok(out)
 }
 
-fn nested_archive(game_dir: &Path, archive: &str, inner: &str) -> Result<MixFile, String> {
+pub(crate) fn nested_archive(game_dir: &Path, archive: &str, inner: &str) -> Result<MixFile, String> {
     let path = resolve_file(game_dir, archive).ok_or_else(|| format!("{archive} is not in {}", game_dir.display()))?;
     MixFile::open(&path)?.open_nested(inner)
 }
