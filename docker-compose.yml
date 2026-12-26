@@ -25,6 +25,10 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    # So the log cannot fill the disk, whatever the host's own Docker settings are.
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
     # The server needs nothing but its UDP socket and the /data volume.
     read_only: true
     tmpfs:
