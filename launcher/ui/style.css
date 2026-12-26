@@ -140,7 +140,7 @@ main:has(.backdrop.none) { --hero: 208px; }
 .heroact { margin-top: 18px; gap: 12px; }
 .herogame { width: auto; max-width: 230px; height: 44px; background-color: color-mix(in srgb, var(--surface) 88%, transparent); }
 .heroline { margin-top: 10px; font-size: 12.5px; display: flex; gap: 10px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
-@media (max-width: 1000px) { .hero h1 { font-size: 32px; } main[data-page="online"], :root[data-game="ra2"] main { --fade: rgba(0, 0, 0, .08); --clear: 88%; } }
+@media (max-width: 1000px) { .hero h1 { font-size: 32px; } main { --clear: 78%; } main[data-page="online"], :root[data-game="ra2"] main { --fade: rgba(0, 0, 0, .08); --clear: 88%; } }
 @media (max-width: 760px) { .heroart { width: 100%; } .herotext { max-width: none; } .heroart.shown { opacity: .55; } }
 
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -716,7 +716,7 @@ img.modtile { padding: 0; object-fit: cover; }
 /* a rule's switch sits where the others have their drop-down, at the same height */
 .rulesw { min-height: 36px; justify-self: start; }
 @media (max-width: 700px) { .rules { grid-template-columns: 1fr 1fr; } }
-.skoptions select { width: 164px; }
+.skoptions select { width: 164px; } .skgroup:first-child select { width: 196px; }
 .skplay { margin-left: auto; }
 
 /* ---- sending maps to the room (mapshare.js) ---- */

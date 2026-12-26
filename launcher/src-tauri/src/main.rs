@@ -862,20 +862,25 @@ async fn maps_delete(app: tauri::AppHandle, names: Vec<String>) -> Result<usize,
     tauri::async_runtime::spawn_blocking(move || maporg::delete(&dir, &lib, &names)).await.map_err(|e| e.to_string())?
 }
 
+/// The folders of these mods, each after the mod it needs (Shockwave, then Chaos).
+fn mod_layers(app: &tauri::AppHandle, mod_folders: &[String]) -> Result<Vec<PathBuf>, String> {
+    let dir = mods_dir(app)?;
+    Ok(mods::with_bases(&catalog()?, mod_folders).iter().map(|f| dir.join(f)).collect())
+}
+
 /// The generals the game offers with these mods laid over it (the game folder is the one on the Play page).
 #[tauri::command]
 async fn skirmish_generals(app: tauri::AppHandle, game_dir: PathBuf, mod_folders: Option<Vec<String>>) -> Result<Vec<generals::General>, String> {
-    let cat = catalog()?;
-    let ordered = mods::with_bases(&cat, &mod_folders.unwrap_or_default());
-    let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
+    let layers = mod_layers(&app, &mod_folders.unwrap_or_default())?;
     tauri::async_runtime::spawn_blocking(move || generals::generals(&game_dir, &layers)).await.map_err(|e| e.to_string())
 }
 
-/// The picture behind the Online page, from the player's files.
+/// The picture behind the Online page, from the player's files: the mod's own when one is being played.
 #[tauri::command]
-async fn online_art(game: String, game_dir: PathBuf) -> Result<Option<String>, String> {
+async fn online_art(app: tauri::AppHandle, game: String, game_dir: PathBuf, mod_folders: Vec<String>) -> Result<Option<String>, String> {
+    let layers = if game == "ra2" { vec![] } else { mod_layers(&app, &mod_folders)? };
     tauri::async_runtime::spawn_blocking(move || {
-        let art = if game == "ra2" { pictures::ra2_online(&game_dir) } else { pictures::online(&game_dir) };
+        let art = if game == "ra2" { pictures::ra2_online(&game_dir) } else { pictures::online(&game_dir, &layers) };
         art.map(|b| format!("data:image/bmp;base64,{}", mapview::base64(&b)))
     })
     .await
@@ -885,18 +890,14 @@ async fn online_art(game: String, game_dir: PathBuf) -> Result<Option<String>, S
 /// The player colours of the game with these mods, in the game's order (a colour's place is its number).
 #[tauri::command]
 async fn multiplayer_colors(app: tauri::AppHandle, game_dir: PathBuf, mod_folders: Option<Vec<String>>) -> Result<Vec<generals::PlayerColor>, String> {
-    let cat = catalog()?;
-    let ordered = mods::with_bases(&cat, &mod_folders.unwrap_or_default());
-    let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
+    let layers = mod_layers(&app, &mod_folders.unwrap_or_default())?;
     tauri::async_runtime::spawn_blocking(move || generals::colors(&game_dir, &layers)).await.map_err(|e| e.to_string())
 }
 
 /// What the game with these mods calls its three computer levels (easy, medium, hard).
 #[tauri::command]
 async fn skirmish_ai_names(app: tauri::AppHandle, game_dir: PathBuf, mod_folders: Option<Vec<String>>) -> Result<[String; 3], String> {
-    let cat = catalog()?;
-    let ordered = mods::with_bases(&cat, &mod_folders.unwrap_or_default());
-    let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
+    let layers = mod_layers(&app, &mod_folders.unwrap_or_default())?;
     tauri::async_runtime::spawn_blocking(move || generals::ai_names(&game_dir, &layers)).await.map_err(|e| e.to_string())
 }
 

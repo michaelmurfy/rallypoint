@@ -2290,7 +2290,7 @@ function onlinePage() {
   const remember = h("input", { type: "checkbox", role: "switch", checked: true });
   const title = h("h1", {}, "Online"), where = h("p", { class: "head-sub" }), art = backdrop();
   const dir = ra2 ? store.cfg.ra2.game_dir : store.cfg.game_dir;
-  if (dir) invoke("online_art", { game: store.cfg.game, gameDir: dir }).then((url) => art.show(url), () => art.show(null));
+  if (dir) invoke("online_art", { game: store.cfg.game, gameDir: dir, modFolders: ra2 ? [] : [selectedGame().folder].filter(Boolean) }).then((url) => art.show(url), () => art.show(null));
   else art.show(null);
   const state = h("div", { class: "row" });
   const problem = h("div", { class: "notice", role: "status", hidden: true });

@@ -73,8 +73,8 @@ pub fn splash_bitmap(mod_dir: &Path) -> Option<std::path::PathBuf> {
 }
 
 /// The game's own picture for the Play page, as the bytes of a BMP. `layers` are the mod folders being played, base first
-/// (Shockwave, then Chaos on top). From the top layer down, each gives its loose loading picture, else a menu picture from
-/// its archives; then Zero Hour's loading screen, else `Install_Final.bmp` from the game folder. Read from the player's files at run time
+/// (Shockwave, then Chaos on top). From the top layer down, each gives the title painting from its archives, else its loose
+/// loading picture, else a menu picture; then Zero Hour's loading screen, else `Install_Final.bmp` from the game folder. Read from the player's files at run time
 /// (nothing of it ships with Rallypoint). Only a plain BMP of sane size, or a TGA that decodes.
 pub fn game_art(game_dir: &Path, layers: &[std::path::PathBuf]) -> Option<Vec<u8>> {
     let bmp = |path: &Path| -> Option<Vec<u8>> {
@@ -85,12 +85,12 @@ pub fn game_art(game_dir: &Path, layers: &[std::path::PathBuf]) -> Option<Vec<u8
         let bytes = std::fs::read(path).ok()?;
         bytes.starts_with(b"BM").then_some(bytes)
     };
+    let picture = |tga: Option<Vec<u8>>| crate::mapview::decode_tga(&tga?).ok().map(|img| crate::mapview::crop_backdrop(&img));
+    let bytes = |img| crate::mapview::to_bmp(&img);
     for dir in layers.iter().rev() {
-        if let Some(b) = splash_bitmap(dir).and_then(|p| bmp(&p)) {
-            return Some(b);
-        }
-        if let Some(img) = crate::generals::menu_art(dir).and_then(|t| crate::mapview::decode_tga(&t).ok()) {
-            return Some(crate::mapview::to_bmp(&crate::mapview::crop_backdrop(&img)));
+        let found = picture(crate::generals::load_page(dir)).and_then(|i| crate::pictures::inside_frame(&i)).map(bytes).or_else(|| splash_bitmap(dir).and_then(|p| bmp(&p))).or_else(|| picture(crate::generals::menu_art(dir)).map(bytes));
+        if found.is_some() {
+            return found;
         }
     }
     crate::pictures::title(game_dir).or_else(|| bmp(&game_dir.join("Install_Final.bmp")))

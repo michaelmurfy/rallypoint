@@ -3,7 +3,7 @@
 use crate::generals::find;
 use crate::mapview::{crop_backdrop, decode_tga, to_bmp, Image};
 use crate::ra2flags::{nested_archive, MixFile};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAX_FILE: u32 = 20 << 20;
 
@@ -21,19 +21,24 @@ fn crop(img: &Image, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Image> {
     Some(Image { w: x1 - x0, h: y1 - y0, rgba })
 }
 
+/// Generals draws a thin frame just inside the edge of its full screens, and so do the mods: the picture within it.
+pub(crate) fn inside_frame(img: &Image) -> Option<Image> {
+    crop(img, img.w / 16, img.h / 12, img.w * 15 / 16, img.h * 9 / 10)
+}
+
 /// Zero Hour's own loading picture (the title over the burning base), in the player's language where it is English.
 pub fn title(game_dir: &Path) -> Option<Vec<u8>> {
-    screen(game_dir, "loadpageuserinterface.tga").map(|i| to_bmp(&i))
+    screen(game_dir, &[], "loadpageuserinterface.tga").and_then(|i| inside_frame(&i)).map(|i| to_bmp(&i))
 }
 
-/// The night battle the game shows after a multiplayer game, without its frame.
-pub fn online(game_dir: &Path) -> Option<Vec<u8>> {
-    let img = screen(game_dir, "mutiplayer_scorescreenuserinterface.tga")?; // the game's own spelling
-    crop(&img, img.w / 16, img.h / 12, img.w * 15 / 16, img.h * 11 / 12).map(|i| to_bmp(&i))
+/// The battle the game shows after a multiplayer game. Mods bring their own.
+pub fn online(game_dir: &Path, layers: &[PathBuf]) -> Option<Vec<u8>> {
+    let img = screen(game_dir, layers, "mutiplayer_scorescreenuserinterface.tga")?; // the game's own spelling
+    inside_frame(&img).map(|i| to_bmp(&i))
 }
 
-fn screen(game_dir: &Path, file: &str) -> Option<Image> {
-    let read = |d: &str| decode_tga(&find(&format!("{d}art\\textures\\{file}"), game_dir, &[], MAX_FILE)?).ok();
+fn screen(game_dir: &Path, layers: &[PathBuf], file: &str) -> Option<Image> {
+    let read = |d: &str| decode_tga(&find(&format!("{d}art\\textures\\{file}"), game_dir, layers, MAX_FILE)?).ok();
     ["data\\english\\", ""].into_iter().find_map(read).map(|i| crop_backdrop(&i))
 }
 
@@ -115,7 +120,7 @@ mod tests {
     #[test]
     fn reads_the_real_games_if_present() {
         if let Some(dir) = std::env::var_os("RALLYPOINT_ZH_DIR") {
-            assert!(title(dir.as_ref()).is_some() && online(dir.as_ref()).is_some());
+            assert!(title(dir.as_ref()).is_some() && online(dir.as_ref(), &[]).is_some());
         }
         if let Some(dir) = std::env::var_os("RA2_INSTALL_DIR") {
             assert!(ra2_title(dir.as_ref()).is_some() && ra2_online(dir.as_ref()).is_some());
