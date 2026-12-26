@@ -176,6 +176,7 @@ const handlers = {
   },
   // drawn stand-ins: the real ones come from the player's own files, which are never kept here
   online_art: () => handlers.game_art(null),
+  game_logo: ({ game }) => "data:image/svg+xml;utf8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 270 100"><rect width="270" height="100" fill="${game === "ra2" ? "#10201c" : "#3a1d10"}"/><text x="135" y="64" text-anchor="middle" textLength="230" lengthAdjust="spacingAndGlyphs" font-family="sans-serif" font-weight="700" font-size="42" fill="${game === "ra2" ? "#e2602c" : "#9cc4ee"}">${game === "ra2" ? "RED ALERT 2" : "ZERO HOUR"}</text></svg>`),
   maps_players: async () => { await new Promise((r) => setTimeout(r, 500)); const o = {}; state.orgMaps.forEach((m, i) => { o[m.name] = /Mission/.test(m.name) ? 0 : [2, 2, 4, 3, 6, 8][i % 6]; }); return o; },
   maps_set_enabled: ({ names, enabled }) => { let n = 0; state.orgMaps.forEach((m) => { if (names.includes(m.name)) { m.enabled = enabled; n++; } }); return n; },
   maps_delete: ({ names }) => { const before = state.orgMaps.length; state.orgMaps = state.orgMaps.filter((m) => !names.includes(m.name)); return before - state.orgMaps.length; },

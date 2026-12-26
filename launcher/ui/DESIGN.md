@@ -19,7 +19,7 @@ It uses the platform's own UI font on purpose (a desktop app should look native)
 | `--text` / `--muted` | `#f4eeec` / `#b5a4a1` | `#261716` / `#6a5452` | body and secondary text (AA or better on every surface) |
 | `--accent` | `#c9302c` | `#b3231f` | the primary action, the live wizard step, the switch when on; `--accent-ink` is its text |
 | `--rose` | `#ec938c` | `#a3322f` | secondary: links |
-| `--gold` | `#e0b04a` | `#8a5a00` | the brand line and the rule under the current game. Not for actions or state |
+| `--gold` | `#e0b04a` | `#8a5a00` | the edge of the current game. Not for actions or state |
 | `--c-play` `--c-mods` `--c-maps` `--c-online` `--c-music` `--c-settings` | coral, amber, green, blue, teal, steel | darker | one hue per section, on the current nav icon, the live tab and the empty state only. `main[data-page]` exposes it as `--page` |
 | `--ok-ink` `--warn-ink` `--bad-ink` | green, gold, light coral | darker | state text and dots only |
 
@@ -70,7 +70,7 @@ State colors stay off the red scale on purpose, so "installed", "waiting" and "f
 ## Red Alert 2 mode
 
 - **Same product, its own palette.** RA2 pages use the same components, type scale and section hues. `data-game="ra2"` on `<html>` swaps the ground and the action colour: navy grounds and a cobalt action instead of warm black and signal red, gold kept as the brand colour. Both schemes have values (`:root[data-game="ra2"]` in `style.css`). Faction colours stay in the player swatches.
-- **Game switch** (`.gameswitch`): two games, so a two-part control under the brand, always in view at every width (`ZH` / `RA2` below 760px). The pressed part has the gold rule. Ctrl or Command with 1 or 2 switches from anywhere. No menu, no extra column: with two games either would be wasted space. The choice is saved (`set_game`).
+- **Game switch** (`.gameswitch`): the two games' own logos, stacked under the brand and always in view, cut from the title pictures in the player's files (`game_logo`). The game on screen is lit with a gold edge, the other is grey until the pointer is on it. A game without files, or whose logo cannot be read, is its name in type (`.plain`), and `ZH` / `RA2` below 760px. Ctrl or Command with 1 or 2 switches from anywhere. The choice is saved (`set_game`).
 - **First run** asks which game the setup is for (`wizardGamePick`) and the Ready step offers the other game's setup.
 - **Play**: the same backdrop, hero and skirmish card, with its title screen cropped to the scene. Your country for a skirmish is picked there.
 - **Match rules** (`ra2Rules()`, one component for the skirmish, the host and the guest): credits, speed and crates as a row of fields, then Superweapons and Allies as two switches (`.rulesw`). A guest sees the same grid with the host's values as text. No Stronger AI and no AI repairs: RA2 games start with the computer at normal strength, repairing its buildings as the game does.
