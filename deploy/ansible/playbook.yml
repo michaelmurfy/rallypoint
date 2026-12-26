@@ -18,7 +18,7 @@
   # Facts are gathered in pre_tasks, after sudo works: gathering needs it and would fail on a password prompt.
   gather_facts: false
   vars:
-    # The UDP port players connect to. If you change it, change it in the game's Online tab too.
+    # The UDP port players connect to. If you change it, change it on the launcher's Online page too.
     rallypoint_port: 7777
     # Only let players from these countries in, like "NZ,AU". Empty lets everyone in.
     rallypoint_countries: ""

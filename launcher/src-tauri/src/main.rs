@@ -770,7 +770,7 @@ fn open_download_page(id: String) -> Result<(), String> {
     open_url(if m.download_page.is_empty() { &m.homepage } else { &m.download_page })
 }
 
-/// Rallypoint's own repository: the version in the sidebar and Settings > Updates link to it.
+/// Rallypoint's own repository: the version in the sidebar and Settings > Rallypoint link to it.
 #[tauri::command]
 fn open_github() -> Result<(), String> {
     open_url(&format!("https://github.com/{}", update::REPO))
@@ -1116,7 +1116,7 @@ async fn set_control_bar(app: tauri::AppHandle, choice: String, width: u32, heig
 }
 
 #[tauri::command]
-fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::State<ZhLobby>, game_dir: PathBuf, mod_folders: Option<Vec<String>>, width: u32, height: u32, fullscreen: bool, skirmish: bool, raised_camera: Option<bool>, skirmish_map: Option<String>, skirmish_ai: Option<u32>, skirmish_difficulty: Option<String>, skirmish_start: Option<u32>, skirmish_speed: Option<u32>, skirmish_cash: Option<u32>, ai_boost: Option<u32>, mut skirmish_slots: Option<Vec<launch::SlotSpec>>, room: Option<bool>) -> Result<(), String> {
+fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::State<ZhLobby>, game_dir: PathBuf, mod_folders: Option<Vec<String>>, width: u32, height: u32, fullscreen: bool, skirmish: bool, skirmish_map: Option<String>, skirmish_ai: Option<u32>, skirmish_difficulty: Option<String>, skirmish_start: Option<u32>, skirmish_speed: Option<u32>, skirmish_cash: Option<u32>, ai_boost: Option<u32>, mut skirmish_slots: Option<Vec<launch::SlotSpec>>, room: Option<bool>) -> Result<(), String> {
     let base = base(&app)?;
     let data = app.path().data_dir().map_err(|e| e.to_string())?;
     let exe = find_engine(&app, &data)
@@ -1153,14 +1153,14 @@ fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::Sta
         }
         None => None,
     };
-    // Host or Join on the Multiplayer page: the room's game, with this player's place from `zh_lobby_place`, set up by the engine.
+    // Host or Join in the room on the Online page: the room's game, with this player's place from `zh_lobby_place`, set up by the engine.
     let status = relay.0.lock().unwrap().as_ref().map(|a| a.status());
     let room_env = match (room.unwrap_or(false), status) {
         (true, Some(Status::Connected(vip))) => {
             let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
             zh.0.lock().unwrap().launch_env(vip, &generals::generals(&game_dir, &layers))?
         }
-        (true, _) => return Err("You are not in a room (see the Online tab)".into()),
+        (true, _) => return Err("You are not in a room (see the Online page)".into()),
         (false, _) => vec![],
     };
     // An official map the loaded game does not ship (a Shockwave map under Zero Hour): unpack it from whichever installed game does,
@@ -1237,7 +1237,6 @@ fn launch_game(app: tauri::AppHandle, relay: tauri::State<Relay>, zh: tauri::Sta
             }
             env
         },
-        raised_camera: raised_camera.unwrap_or(false),
     };
     #[cfg(unix)]
     {
@@ -1785,7 +1784,7 @@ fn ra2_launch(app: tauri::AppHandle, relay: tauri::State<Relay>, setup: ra2launc
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
     std::fs::write(&file, ini).map_err(|e| e.to_string())?;
     let mut cmd = ra2launch::command(&engine, Path::new(&c.ra2.game_dir), &file, &c.ra2);
-    ra2launch::attach_log(&mut cmd, &file.with_file_name("engine.log")); // Settings > Troubleshooting > Debug logs
+    ra2launch::attach_log(&mut cmd, &file.with_file_name("engine.log")); // Settings > Help > Debug logs
     cmd.spawn().map_err(|e| format!("{}: {e}", engine.display()))?;
     Ok(())
 }
@@ -1800,7 +1799,7 @@ fn ra2_campaign(app: tauri::AppHandle) -> Result<(), String> {
     }
     let engine = ra2launch::engine(app.path().resource_dir().ok().as_deref()).ok_or("The RA2 engine is not in this build yet")?;
     let mut cmd = ra2launch::command_plain(&engine, Path::new(&c.ra2.game_dir), &c.ra2);
-    ra2launch::attach_log(&mut cmd, &base(&app)?.join("ra2").join("engine.log")); // Settings > Troubleshooting > Debug logs
+    ra2launch::attach_log(&mut cmd, &base(&app)?.join("ra2").join("engine.log")); // Settings > Help > Debug logs
     cmd.spawn().map_err(|e| format!("{}: {e}", engine.display()))?;
     Ok(())
 }

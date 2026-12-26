@@ -924,7 +924,7 @@ function openMapViewer(entries, start, onChange, from) {
         : { kind: r.kind, difficulty: r.kind === "ai" ? r.difficulty : null, faction: r.faction, team: r.team, start: r.start > 0 ? r.start : null }) });
     },
     head: h("label", { class: "inline" }, h("span", { class: "muted small" }, "Play with"), gameSel),
-    options: (play) => h("div", { class: "playrow" }, cashSelect(), speedSelect(), aiSelect(), resolutionSelect(), play),
+    options: (play) => h("div", { class: "playrow" }, cashSelect(), speedSelect(), aiSelect(), play),
     foot: (send, close) => [listedRow, send, close],
   });
 }
@@ -1274,7 +1274,7 @@ function gameFilesPanel(onChange, game = "generals") {
 
   const zh = g$.found();
   zh.forEach((g) => {
-    detected.append(h("button", { class: "btn", onclick: () => { dir.value = g.dir; check(g.dir); } }, "Use Steam install: " + g.dir));
+    detected.append(h("button", { class: "btn", onclick: () => { dir.value = g.dir; check(g.dir); } }, "Use the Steam copy"), h("p", { class: "muted small path" }, g.dir));
   });
 
   // ---- download from Steam
@@ -1397,10 +1397,9 @@ function modCard(m, compact) {
         h("div", { class: "row" }, h("h3", {}, m.name), role.base ? pill(role.pill) : null),
         h("p", { class: "muted" }, m.description),
         missingBase ? h("p", { class: "small warn-text" }, role.how) : null,
-        !compact && m.notes && !m.installed ? h("details", { class: "help-inline" }, h("summary", {}, "How to install"), h("p", { class: "muted small" }, m.notes)) : null,
-        h("div", { class: "mod-links" },
-          m.pick && !m.installed && !busy && !waiting ? h("button", { class: "linkbtn", disabled: locked, title: lockWhy, onclick: () => choose(m.id, true) }, "Choose a folder instead") : null,
-          h("button", { class: "linkbtn", onclick: page("open_homepage") }, "Mod page"))),
+        !compact && !m.installed && (m.notes || m.pick) ? h("details", { class: "help-inline" }, h("summary", {}, "How to install"), m.notes ? h("p", { class: "muted small" }, m.notes) : null,
+          m.pick && !busy && !waiting ? h("button", { class: "linkbtn", disabled: locked, title: lockWhy, onclick: () => choose(m.id, true) }, "Choose an unpacked folder instead") : null) : null,
+        h("button", { class: "linkbtn", onclick: page("open_homepage") }, "Mod page")),
       actions),
     watchBanner(m.id),
     busy ? h("div", { class: "jobline", role: "status" }, h("span", { class: "spin", "aria-hidden": "true" }), h("span", {}, "Unpacking and installing. A large mod takes a minute or two.")) : null);
@@ -1576,7 +1575,7 @@ function hero(art, title, sub, actions, display) {
 /** Quick skirmish, the same card in both games. `fields` is [label, control]. */
 function skirmishCard(fields, note, start) {
   return h("div", { class: "card" },
-    h("div", { class: "row between" }, h("h2", {}, "Skirmish"), h("button", { class: "linkbtn", onclick: () => go("maps") }, "Choose the map and players")),
+    h("div", { class: "row between" }, h("h2", {}, "Skirmish"), h("button", { class: "linkbtn", onclick: () => go("maps") }, "Choose a map")),
     h("div", { class: "skoptions" }, fields.map(([label, el]) => h("div", { class: "skgroup" }, h("span", { class: "muted small" }, label), el)), h("div", { class: "skplay" }, start)),
     note);
 }
@@ -1618,6 +1617,7 @@ function playPage() {
     const cur = selectedGame();
     fill(game, gameChoices().filter((g) => g.installed).map((g) => new Option(g.name, g.id)), new Option("Get more mods…", MORE));
     game.value = cur.id;
+    game.hidden = game.options.length < 3; // nothing to choose between: the title says it
     title.textContent = cur.name;
     const extras = extraMods(), on = selectedExtras();
     sub.textContent = [cur.id === GAME_ZH ? "" : cur.note, on.length ? `With ${on.join(" and ")}` : ""].filter(Boolean).join(". ");
@@ -2620,8 +2620,8 @@ function resetRow() {
     btn.disabled = false;
   });
   return setting("Reset Rallypoint",
-    h("span", {}, "Removes your settings, saved sign-ins and passwords, mods, logs and downloaded tools, puts the game's Options.ini back if Rallypoint changed it, then restarts at the setup. Your game install, your maps and maps you switched off stay. ",
-      h("label", {}, games, " Also delete game files Rallypoint downloaded"), " ", fb.el),
+    [h("p", {}, "Removes settings, saved passwords, mods, logs and tools, then starts the setup again. Your game, your maps and maps you switched off stay."),
+      h("label", { class: "checkline" }, games, "Also delete game files Rallypoint downloaded"), fb.el],
     btn);
 }
 
@@ -3326,27 +3326,18 @@ const WIZARDS = {
     todo: ["Find or download your game files", "Choose your screen size", "Add mods and maps, if you want them"],
     files: "Rallypoint needs your own copy of Zero Hour (the folder with INIZH.big). If you have it on Steam it's found automatically; otherwise point to it or download it below.",
     steps: [["Display", () => {
-      const nat = nativeRes(), p = prefs.get();
-      const resSel = h("select", { "aria-label": "Resolution", onchange: () => prefs.set({ res: resSel.value }) },
-        new Option(`Native (${nat.w} × ${nat.h})`, "native"), ...[[3840, 2160], [2560, 1440], [1920, 1080], [1600, 900], [1280, 720]].filter(([x]) => x < nat.w).map(([x, y]) => new Option(`${x} × ${y}`, `${x}x${y}`)));
-      resSel.value = [...resSel.options].some((o) => o.value === p.res) ? p.res : "native";
-      const fs = h("input", { type: "checkbox", checked: p.fs, onchange: () => prefs.set({ fs: fs.checked }) });
-      const cam = h("input", { type: "checkbox", checked: !!p.camera, onchange: () => prefs.set({ camera: cam.checked }) });
       const haveIcons = store.mods.other.some((o) => o.folder === ICON_FOLDER);
       const note = h("p", { class: "muted small" }, haveIcons ? "Sharp icons installed. They load with the game." : "Downloading sharp command-bar icons…");
       if (!haveIcons) ensureIcons().then(() => { note.textContent = "Sharp icons installed. They load with the game."; }).catch((e) => { note.textContent = errText(e); });
       return h("div", { class: "stack" }, h("h2", {}, "Display"),
         h("p", { class: "muted" }, "Rallypoint works at any resolution, including 4K and ultrawide. The camera keeps a normal view distance and the menus are scaled, not stretched. Sharp command-bar icons are downloaded for you."),
-        h("label", { class: "field" }, h("span", {}, "Resolution"), resSel),
-        h("label", { class: "switch" }, fs, "Fullscreen"),
-        h("label", { class: "switch" }, cam, "Higher camera"),
-        note);
+        h("div", { class: "settings" }, displayRows(null)), note);
     }], ["Mods", (w) => {
-      const box = h("div", { class: "stack" });
+      const box = h("div", { class: "card modlist" });
       const render = () => fill(box, store.mods.catalog.map((m) => modCard(m, true)));
       refreshers.add(render); render();
       w.dispose = () => refreshers.delete(render);
-      return h("div", { class: "stack" }, h("h2", {}, "Mods (optional)"), h("p", { class: "muted" }, "Mods change the game. Get one now, or add any later from the Mods tab, where you can also drop in your own."), box);
+      return h("div", { class: "stack" }, h("h2", {}, "Mods (optional)"), h("p", { class: "muted" }, "Mods change the game. Get one now, or add any later on the Mods page, where you can also drop in your own."), box);
     }], ["Maps", (w) => {
       const panel = mapsCard();
       w.dispose = panel.dispose;
@@ -3354,9 +3345,9 @@ const WIZARDS = {
         h("p", { class: "muted" }, "Zero Hour comes with a few maps. These packs from GenTool's download page add the ranked 1v1, 2v2 and 3v3 maps that most online players use. You can add more any time on the Maps page."), panel.el);
     }]],
     summary: () => {
-      const pr = prefs.get(), nat = nativeRes();
+      const { w, h: height } = gameSize();
       return [
-        ["Display", (pr.res === "native" ? `Native ${nat.w} × ${nat.h}` : pr.res.replace("x", " × ")) + (pr.fs ? ", fullscreen" : ", windowed") + (store.mods.other.some((o) => o.folder === ICON_FOLDER) ? ", sharp icons" : "") + (pr.camera ? ", higher camera" : "")],
+        ["Display", `${w} × ${height}, ${prefs.get().fs ? "fullscreen" : "windowed"}`],
         ["Game", [selectedGame().name, ...selectedExtras()].join(", ")],
         ["Maps", store.maps && store.maps.count ? `${store.maps.count} installed` : "none added"]];
     },

@@ -19,9 +19,6 @@ pub struct LaunchOptions {
     /// Extra environment for the engine (e.g. `GEN_AUTO_SKIRMISH=1`).
     #[serde(default)]
     pub env: Vec<(String, String)>,
-    /// GenTool-style higher camera. Off unless the user asks, so online games keep the retail view.
-    #[serde(default)]
-    pub raised_camera: bool,
     /// Where to write what the engine prints (its network and error lines); replaced on every launch.
     #[serde(default)]
     pub log: Option<std::path::PathBuf>,
@@ -249,7 +246,7 @@ pub fn relay_for_launch(agent: Option<(String, crate::agent::Status)>) -> Result
         None => Ok(None),
         Some((local, Status::Connected(v))) => Ok(Some((local, format!("{}.{}.{}.{}", v[0], v[1], v[2], v[3])))),
         Some((_, Status::Connecting)) => Err("Still connecting to the server. Try again in a moment.".into()),
-        Some((_, Status::Rejected(_))) => Err("You are not connected to the server (see the Online tab). Fix that, or disconnect to play offline.".into()),
+        Some((_, Status::Rejected(_))) => Err("You are not connected to the server (see the Online page). Fix that, or disconnect to play offline.".into()),
     }
 }
 
@@ -281,10 +278,6 @@ pub fn command(engine: &Path, game_dir: &Path, o: &LaunchOptions) -> Command {
         if let Some(bmp) = splash_bitmap(Path::new(dir)) {
             c.env("GEN_SPLASH", bmp);
         }
-    }
-    if o.raised_camera {
-        c.env("GEN_MAX_CAMERA_HEIGHT", "600");
-        c.env("GEN_CAMERA_PITCH", "37");
     }
     if let Some(f) = o.log.as_ref().and_then(|p| open_log(p, o)) {
         if let Ok(g) = f.try_clone() {
@@ -521,13 +514,10 @@ mod tests {
     }
 
     #[test]
-    fn names_the_zero_hour_folder_and_raises_the_camera_only_when_asked() {
+    fn names_the_zero_hour_folder_and_leaves_the_camera_alone() {
         let c = command(Path::new("e"), Path::new("/games/zh"), &LaunchOptions::default());
         assert!(c.get_envs().any(|(k, v)| k == "GEN_ZH_PATH" && v == Some("/games/zh".as_ref())));
         assert!(!c.get_envs().any(|(k, _)| k == "GEN_MAX_CAMERA_HEIGHT"));
-        let c = command(Path::new("e"), Path::new("/games/zh"), &LaunchOptions { raised_camera: true, ..Default::default() });
-        assert!(c.get_envs().any(|(k, v)| k == "GEN_MAX_CAMERA_HEIGHT" && v == Some("600".as_ref())));
-        assert!(c.get_envs().any(|(k, v)| k == "GEN_CAMERA_PITCH" && v == Some("37".as_ref())));
     }
 
     #[test]
