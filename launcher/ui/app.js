@@ -93,7 +93,6 @@ function liveStatus() {
   return api;
 }
 
-/** A centred notice with a spinner for something that takes a moment and has no progress to show (starting the game). */
 /** A dialog grows out of the button that opened it and shrinks back into it when it closes. Returns the close
  *  function: it plays the shrink, then calls `done`. Without a button, or with reduced motion, it just opens and closes. */
 function growFrom(overlay, from) {
@@ -123,6 +122,58 @@ function backdropCloses(overlay, close) {
   overlay.addEventListener("click", (e) => { if (down && e.target === overlay) close(); down = false; });
 }
 
+const openDialogs = []; // overlays, the top one last: only that one hears the keyboard
+let dialogIds = 0;
+/** The three parts of a dialog. The first heading in it names the dialog to screen readers. */
+const dialogBox = (cls, head, body, foot) => h("div", { class: "wizard " + cls },
+  h("div", { class: "wiz-head" }, head), h("div", { class: "wiz-body" }, body), h("div", { class: "wiz-foot" }, foot));
+/** Every dialog opens through this. It holds the keyboard (Tab goes round, `keys(e)` gets the rest) and hands the focus
+ *  back to `from`, the button it grows out of, or to what had it. `dismiss`: "any" closes on Escape or a click on the
+ *  backdrop, "answer" (a question) on Escape only, "none" on neither. `show(box)` swaps what is in it. */
+function openDialog(box, { from = null, dismiss = "any", keys = null, onClose = null } = {}) {
+  const id = `dialog${++dialogIds}`, back = from || document.activeElement;
+  const overlay = h("div", { class: "overlay", role: dismiss === "answer" ? "alertdialog" : "dialog", "aria-modal": "true", "aria-labelledby": id });
+  function show(next) {
+    next.tabIndex = -1; // a click on plain text keeps the focus in here
+    next.querySelector("h1, h2").id = id;
+    overlay.replaceChildren(next);
+    // the way on (the last primary button that works), else the last button, which closes
+    const all = [...next.querySelectorAll("button:not(:disabled)")].filter((b) => b.getClientRects().length);
+    (all.filter((b) => b.matches(".primary")).pop() || all.pop() || next).focus({ preventScroll: true });
+  }
+  const onKey = (e) => {
+    if (openDialogs[openDialogs.length - 1] !== overlay) return;
+    if (e.key === "Escape") {
+      if (dismiss === "none" || e.target.tagName === "SELECT") return; // Escape also closes an open drop-down
+      e.preventDefault(); e.stopPropagation(); close();
+    } else if (e.key === "Tab") {
+      if (share.dock.contains(e.target)) return; // map offers float above dialogs (Alt+M)
+      const all = [...overlay.querySelectorAll("button, input, select, textarea, summary, a[href]")].filter((x) => !x.disabled && x.tabIndex >= 0 && x.getClientRects().length);
+      const at = all.indexOf(document.activeElement), inside = overlay.contains(document.activeElement);
+      if (all.length && (e.shiftKey ? at <= 0 : at === all.length - 1 || !inside)) { e.preventDefault(); all[e.shiftKey ? all.length - 1 : 0].focus(); }
+    } else if (keys) keys(e);
+  };
+  function close() {
+    if (!openDialogs.includes(overlay)) return;
+    openDialogs.splice(openDialogs.indexOf(overlay), 1);
+    document.removeEventListener("keydown", onKey, true);
+    if (onClose) onClose();
+    shrink(() => overlay.remove());
+    // a list redrawn meanwhile has the same button again
+    const again = back && (back.isConnected ? back : document.querySelector(`[aria-label="${CSS.escape(back.getAttribute("aria-label") || "")}"]`));
+    if (again) again.focus();
+  }
+  openDialogs.push(overlay);
+  document.addEventListener("keydown", onKey, true);
+  overlay.addEventListener("keydown", (e) => { if (!e.altKey) e.stopPropagation(); }); // the page's own shortcuts rest meanwhile
+  if (dismiss === "any") backdropCloses(overlay, close);
+  document.getElementById("root").append(overlay);
+  show(box);
+  const shrink = growFrom(overlay, from);
+  return { overlay, show, close };
+}
+
+/** A centred notice with a spinner for something that takes a moment and has no progress to show (starting the game). */
 function busyOverlay(text) {
   const label = h("span", {}, text);
   const el = h("div", { class: "busy-overlay", role: "status", "aria-live": "polite" }, h("div", { class: "busy-card" }, h("span", { class: "spin big", "aria-hidden": "true" }), label));
@@ -131,6 +182,19 @@ function busyOverlay(text) {
     set: (t) => { label.textContent = t; },
     close: () => { el.classList.add("leaving"); setTimeout(() => el.remove(), 200); },
   };
+}
+
+/** Make a button act on its second click: the first only shows `text()` for four seconds. Returns what takes that back early. */
+function armed(button, text, action) {
+  let timer = 0, label = "";
+  const disarm = () => { if (timer) { clearTimeout(timer); timer = 0; button.textContent = label; } };
+  button.addEventListener("click", () => {
+    if (timer) { disarm(); action(); return; }
+    label = button.textContent;
+    button.textContent = text();
+    timer = setTimeout(disarm, 4000);
+  });
+  return disarm;
 }
 
 /** Page-wide feedback goes in the line under the page title; the setup wizard (no page line) falls back to a toast. */
@@ -477,9 +541,7 @@ async function pickMaps(directory, packId) {
     mapsSay(pack && pack.start_disabled ? `${n} maps added to your library. Choose the ones you want on the Maps page.` : `${n} map${n === 1 ? "" : "s"} added`, "ok");
   } catch (e) { mapsSay(errText(e), "bad"); }
   loadMaps();
-  notifyMaps();
 }
-const notifyMaps = () => refreshers.forEach((f) => f.name === "reloadOrganiser" && f());
 /** Map packs to install with one button, plus adding your own. Used on the Mods page and in the wizard. */
 function mapsCard(installed) { // installed(pack name) -> how many of its maps are in the library, when the page knows
   let timer = null, active = null, last = null; // active: the pack being installed (null for a file or folder you chose)
@@ -688,186 +750,183 @@ function mapTips(view, key) {
   return { attach, remove: () => tip.remove() };
 }
 
-/** A map as the game shows it: the preview picture with the start positions on it, beside the skirmish table. */
-function openMapViewer(entries, start, onChange, from) {
-  let i = start, token = 0, active = 0, shown = null; // active: the row the next click on the map assigns a start position to
-  let generalsList = [];                              // what the chosen game and mod offer: [{ id, name }]
-  let rows = [];                                      // the skirmish table: one per place on this map
-  const canvas = h("canvas", { class: "mapview-canvas", width: MAP_VIEW, height: MAP_VIEW, role: "img", "aria-label": "Map preview: click a start position to give it to the selected place" });
-  const title = h("h2", {});
-  const factline = h("p", { class: "factline" });
+/** What both skirmish dialogs are made of: the map picture with its starts (arrows step through the list the dialog was
+ *  opened from), the player table beside it, Play and the footer. `g` is what the game adds. A row is { kind: "player" | "ai" |
+ *  "closed", difficulty, start (-1 is random), ...g.seat(k) }; `cells(row, k, set, starts)` are its own columns, where
+ *  `set(patch)` changes the row, and `place(row, k)` is its place colour (-1 for none). */
+function skirmishDialog(entries, start, from, g) {
+  let i = start, token = 0, active = 0, view = null, rows = [], spots = [], failed = false; // active: the row the next click on the map gives a start to
+  const canvas = h("canvas", { class: "mapview-canvas", width: MAP_VIEW, height: MAP_VIEW, role: "img", "aria-label": "Map preview: click a start to give it to the selected player" });
+  const stage = h("div", { class: "stage" }, canvas);
+  const title = h("span"), factline = h("p", { class: "factline" });
   const position = h("span", { class: "muted small mappos" });
   const note = h("p", { class: "muted small mapnote", role: "status" });
-  const prev = h("button", { class: "btn iconbtn", "aria-label": "Previous map", onclick: () => go(-1) }, icon("prev"));
-  const next = h("button", { class: "btn iconbtn", "aria-label": "Next map", onclick: () => go(1) }, icon("next"));
-  const listed = h("input", { type: "checkbox", role: "switch", onchange: async () => {
-    const m = entries[i];
-    listed.disabled = true;
-    try { await invoke("maps_set_enabled", { names: [m.name], enabled: listed.checked }); m.enabled = listed.checked; if (onChange) onChange(); }
-    catch (e) { listed.checked = m.enabled; note.textContent = errText(e); }
-    listed.disabled = false;
-  } });
-  const listedRow = h("label", { class: "switch" }, listed, "Show in the game's map list");
-  const close = h("button", { class: "btn", onclick: () => finish() }, "Close");
-  const sendBtn = shareButton(() => entries[i].name, "Send to room");
-
-  // The game (Zero Hour or a mod) the skirmish is played with. Changing it changes the generals on offer.
-  const gameSel = h("select", { "aria-label": "Game", onchange: async () => {
-    prefs.set({ game: gameSel.value }); notifyMods();
-    await loadGenerals(); drawTable(); paint(shown);
-  } });
-  function drawGames() {
-    const cur = selectedGame();
-    gameSel.replaceChildren(...gameChoices().map((g) => { const o = new Option(g.installed ? g.name : `${g.name} (not installed)`, g.id); o.disabled = !g.installed; return o; }));
-    gameSel.value = cur.id;
-  }
-  async function loadGenerals() {
-    try { generalsList = await invoke("skirmish_generals", { gameDir: store.cfg.game_dir, modFolders: launchFolders() }); } catch { generalsList = []; }
-    // the computer levels as this game names them (a mod may rename them: Chaos has "Noob Army" and "Turbo Death Army")
-    try {
-      const names = await invoke("skirmish_ai_names", { gameDir: store.cfg.game_dir, modFolders: launchFolders() });
-      diffs = DIFF_IDS.map((id, k) => [id, names[k] || DIFF_PLAIN[k]]);
-    } catch { diffs = DIFF_IDS.map((id, k) => [id, DIFF_PLAIN[k]]); }
-    // a general the new game does not have goes back to random
-    for (const r of rows) if (r.faction && !generalsList.some((g) => g.id === r.faction)) r.faction = null;
-  }
-
-  // The table: you first, then one row per other place on the map.
-  const table = h("div", { class: "skgrid", role: "group", "aria-label": "Skirmish players" });
+  const errBox = h("div", { hidden: true });
+  const table = h("div", { class: `skgrid ${g.cls}`, role: "group", "aria-label": "Skirmish players" });
   const summary = h("span", { class: "muted small" });
-  const DIFF_IDS = ["easy", "medium", "brutal"], DIFF_PLAIN = ["Easy Army", "Medium Army", "Hard Army"];
-  let diffs = DIFF_IDS.map((id, k) => [id, DIFF_PLAIN[k]]);
-  const sel = (label, options, value, onchange) => {
-    const el = h("select", { "aria-label": label, onchange: () => onchange(el.value) }, ...options.map(([v, t]) => new Option(t, v)));
-    el.value = value;
-    return el;
-  };
-  function newRows(places) {
-    const wantAi = Math.min(Math.max(1, prefs.get().skAi || 1), Math.max(0, places - 1)), diff = ["easy", "medium", "brutal"].includes(prefs.get().skDiff) ? prefs.get().skDiff : "easy";
-    rows = Array.from({ length: places }, (_, k) => k === 0 ? { kind: "player", faction: null, team: null, start: null } : { kind: k <= wantAi ? "ai" : "closed", difficulty: diff, faction: null, team: null, start: null });
+  const prev = h("button", { class: "btn iconbtn", "aria-label": "Previous map", onclick: () => step(-1) }, icon("prev"));
+  const next = h("button", { class: "btn iconbtn", "aria-label": "Next map", onclick: () => step(1) }, icon("next"));
+  const send = shareButton(() => g.share(entries[i]), "Send to room");
+  const close = h("button", { class: "btn", onclick: () => dialog.close() }, "Close");
+  const computers = () => rows.filter((r) => r.kind === "ai").length;
+  const play = h("button", { class: "btn primary big playbtn", onclick: async () => {
+    play.disabled = true;
+    prefs.set({ [g.aiPref]: computers() });
+    try { if (await g.play(entries[i], rows)) dialog.close(); } catch (e) { note.textContent = errText(e); }
+    update();
+  } }, icon("play"), "Play skirmish");
+  /** Why Play cannot start this setup yet ("" when it can). */
+  function update() {
+    const why = (g.why && g.why()) || (failed ? "Pick a map that can be read." : !view ? "Loading the map…" : !rows.length ? "This map has no start positions." : !computers() ? "Give the computer at least one place." : "");
+    play.disabled = !!why; play.title = why;
+    if (g.status) g.status.set(why);
+  }
+
+  function newRows(n) {
+    const p = prefs.get(), ai = Math.min(Math.max(1, p[g.aiPref] || 1), n - 1);
+    const difficulty = g.levels().some(([d]) => d === p[g.levelPref]) ? p[g.levelPref] : g.level;
+    rows = Array.from({ length: n }, (_, k) => ({ kind: k === 0 ? "player" : k <= ai ? "ai" : "closed", difficulty, start: -1, ...g.seat(k) }));
     active = 0;
+  }
+  function set(k, patch) {
+    // one player per start: whoever had it goes back to random
+    if (patch.start > 0) rows.forEach((o) => { if (o.start === patch.start) o.start = -1; });
+    if (g.change) g.change(rows, k, patch);
+    Object.assign(rows[k], patch);
+    draw();
   }
   // Choosing a row only moves the highlight: rebuilding the table here would close a drop-down as it opens.
   function setActive(k) {
     if (active === k) return;
     active = k;
-    table.querySelectorAll(".skrow2").forEach((r, j) => r.classList.toggle("active", j === k));
-    paint(shown);
+    table.querySelectorAll(".skrow2").forEach((el, j) => el.classList.toggle("active", j === k));
+    paint();
   }
-  function drawTable() {
-    if (!rows.length) { fill(table, h("p", { class: "muted small" }, "This map has no start positions for a skirmish (a mission or solo map).")); summary.textContent = ""; updatePlay(); return; }
-    const header = h("div", { class: "skrowhead muted small" }, h("span", {}), h("span", {}, "Player"), h("span", {}, "General"), h("span", {}, "Team"), h("span", {}, "Start"));
-    fill(table, header, rows.map((r, k) => {
-      const closed = r.kind === "closed";
-      const who = k === 0 ? h("span", { class: "skwho" }, "You")
-        : sel(`Place ${k + 1}`, [...diffs, ["closed", "Closed"]], closed ? "closed" : r.difficulty, (v) => {
-          if (v === "closed") r.kind = "closed"; else { r.kind = "ai"; r.difficulty = v; prefs.set({ skDiff: v }); }
-          if (v === "closed" || closed) { drawTable(); paint(shown); }
-        });
-      const general = closed ? h("span", {}) : sel(`General for place ${k + 1}`, [["", "Random general"], ...generalsList.map((g) => [g.id, g.name])], r.faction || "", (v) => { r.faction = v || null; });
-      const team = closed ? h("span", {}) : sel(`Team for place ${k + 1}`, [["", "No team"], ["0", "Team 1"], ["1", "Team 2"], ["2", "Team 3"], ["3", "Team 4"]], r.team == null ? "" : String(r.team), (v) => { r.team = v === "" ? null : +v; });
-      const startSel = closed ? h("span", {}) : sel(`Start for place ${k + 1}`, [["", "Random"], ...Array.from({ length: rows.length }, (_, n) => [String(n + 1), `Start ${n + 1}`])], r.start == null ? "" : String(r.start), (v) => assign(k, v === "" ? null : +v));
-      return h("div", { class: `skrow2 pc${k}` + (k === active ? " active" : "") + (closed ? " closed" : ""), onclick: () => setActive(k), onfocusin: () => setActive(k) }, h("i", { class: "swatch" }), who, general, team, startSel);
-    }));
-    const ai = rows.filter((r) => r.kind === "ai").length;
-    summary.textContent = ai ? `You and ${ai} computer player${ai === 1 ? "" : "s"}` : "No computer players";
-    updatePlay();
+  function rowOf(r, k) {
+    const closed = r.kind === "closed", place = g.place(r, k);
+    const who = k === 0 ? h("span", { class: "skwho" }, "You")
+      : pick(`Place ${k + 1}`, [...g.levels(), ["closed", "Closed"]], closed ? "closed" : r.difficulty, (v) => {
+        if (v === "closed") return set(k, { kind: "closed" });
+        prefs.set({ [g.levelPref]: v });
+        set(k, { kind: "ai", difficulty: v });
+      });
+    return h("div", { class: "skrow2" + (place < 0 ? "" : ` pc${place}`) + (k === active ? " active" : "") + (closed ? " closed" : ""), onclick: () => setActive(k), onfocusin: () => setActive(k) },
+      ra2Swatch(place), who, closed ? g.columns.map(() => h("span")) : g.cells(r, k, (patch) => set(k, patch), rows.length));
   }
-  // Give start position n to place k; whoever had it goes back to random.
-  function assign(k, n) {
-    if (n != null) rows.forEach((r, j) => { if (j !== k && r.start === n) r.start = null; });
-    rows[k].start = n;
-    drawTable(); paint(shown);
+  function draw() {
+    // the table is built again: keep the keyboard on the drop-down it was on
+    const label = table.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
+    fill(table, rows.length ? [h("div", { class: "skrowhead muted small" }, h("span"), ["Player", ...g.columns].map((c) => h("span", {}, c))), rows.map(rowOf)]
+      : view ? h("p", { class: "muted small" }, "This map has no start positions for a skirmish (a mission or solo map).") : null);
+    const again = label && [...table.querySelectorAll("select")].find((x) => x.getAttribute("aria-label") === label);
+    if (again) again.focus();
+    const ai = computers();
+    summary.textContent = !rows.length ? "" : ai ? `You and ${plural(ai, "computer player", "computer players")}` : "No computer players";
+    paint();
+    update();
   }
-  const play = h("button", { class: "btn primary big playbtn", onclick: async () => {
-    const m = entries[i];
-    play.disabled = true;
-    try {
-      // a switched-off map is not in the game's folder: switch it on first
-      if (!m.enabled) { await invoke("maps_set_enabled", { names: [m.name], enabled: true }); m.enabled = true; listed.checked = true; if (onChange) onChange(); }
-      const ai = rows.filter((r) => r.kind === "ai");
-      prefs.set({ skAi: ai.length, skDiff: ai[0].difficulty });
-      const slots = rows.map((r) => r.kind === "closed" ? { kind: "closed" } : { kind: r.kind, difficulty: r.kind === "ai" ? r.difficulty : null, faction: r.faction, team: r.team, start: r.start });
-      if (await startGame({ skirmish: true, map: m.name, slots })) finish();
-    } catch (e) { note.textContent = errText(e); }
-    updatePlay();
-  } }, icon("play"), "Play skirmish");
-  const speedPick = speedSelect();
-  const cashPick = cashSelect();
-  const resPick = resolutionSelect();
-  function updatePlay() {
-    const ai = rows.filter((r) => r.kind === "ai").length;
-    play.disabled = !ai;
-    play.title = !rows.length ? "This map has no start positions for a skirmish" : ai ? "" : "Give the computer at least one place";
-  }
-
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Skirmish setup" },
-    h("div", { class: "wizard mapviewer" },
-      h("div", { class: "wiz-head mvhead" }, h("div", { class: "mvtitle" }, title, factline), h("label", { class: "inline" }, h("span", { class: "muted small" }, "Play with"), gameSel)),
-      h("div", { class: "wiz-body mapbody" },
-        h("div", { class: "mapcol" }, h("div", { class: "stage" }, canvas), h("div", { class: "mapnav" }, prev, position, next)),
-        h("div", { class: "mapside" }, h("div", { class: "sidehead" }, h("h3", {}, "Players"), summary), table, note, h("div", { class: "playrow" }, cashPick, speedPick, aiSelect(), resPick, play))),
-      h("div", { class: "wiz-foot" }, listedRow, sendBtn, close)));
-  const onKey = (e) => { if (e.target.tagName === "SELECT") return; if (e.key === "Escape") finish(); else if (e.key === "ArrowLeft") go(-1); else if (e.key === "ArrowRight") go(1); };
-  let shrink = null;
-  function finish() { document.removeEventListener("keydown", onKey); shrink ? shrink(() => overlay.remove()) : overlay.remove(); }
-  function go(d) { const n = i + d; if (n >= 0 && n < entries.length) { i = n; show(); } }
-
-  // Where the start markers are on the canvas, for drawing them and for clicks.
-  let spots = [];
-  function paint(v) {
-    if (!v) return;
-    shown = v;
-    spots = paintMap(canvas, v, (n) => {
-      const owner = rows.findIndex((r) => r.kind !== "closed" && r.start === n);
-      return owner < 0 ? null : { color: PLACE_COLORS[owner], halo: owner === active };
+  function paint() {
+    if (!view) { const c = canvas.getContext("2d"); c.fillStyle = css("--bg"); c.fillRect(0, 0, MAP_VIEW, MAP_VIEW); spots = []; return; }
+    spots = paintMap(canvas, view, (n) => {
+      const k = rows.findIndex((r) => r.kind !== "closed" && r.start === n);
+      return k < 0 ? null : { color: PLACE_COLORS[g.place(rows[k], k)] || css("--muted"), halo: k === active };
     }, hot());
   }
-  // Click a start position on the picture to give it to the selected place in the table (again to make it random).
-  const hot = startPicker(canvas, () => spots, (s) => { if (rows[active] && rows[active].kind !== "closed") assign(active, rows[active].start === s.n ? null : s.n); },
-    () => paint(shown), "click to give it to the selected place");
+  // Click a start on the picture to give it to the selected player (again to make it random).
+  const hot = startPicker(canvas, () => spots, (s) => { const r = rows[active]; if (r && r.kind !== "closed") set(active, { start: r.start === s.n ? -1 : s.n }); },
+    paint, "click to give it to the selected player");
 
-  async function show() {
-    const m = entries[i], mine = ++token;
-    listed.checked = m.enabled;
-    listedRow.hidden = !!m.official;
-    sendBtn.hidden = !!m.official;
-    sendBtn.dataset.map = m.name;
-    position.textContent = `${i + 1} of ${entries.length}`;
+  async function load() {
+    const m = entries[i], mine = ++token, facts = (v) => fill(factline, g.facts(m, v).map((b) => h("span", {}, b)));
     title.textContent = m.name;
+    position.textContent = `${i + 1} of ${entries.length}`;
     prev.disabled = i === 0; next.disabled = i === entries.length - 1;
-    note.textContent = "Loading…";
-    fill(factline);
-    shown = null; spots = []; rows = [];
-    drawTable();
+    send.hidden = !g.share(m); send.dataset.map = g.share(m) || "";
+    g.opened(m);
+    view = null; rows = []; failed = false; errBox.hidden = true; note.textContent = "Loading…";
+    facts(null);
+    stage.classList.add("loading");
+    draw();
     try {
-      const v = m.official ? await invoke("official_map_view", { gameDir: store.cfg.game_dir, modFolders: officialFolders(m), name: m.name }) : await invoke("map_view", { name: m.name });
+      const v = await g.view(m);
       if (mine !== token) return;
-      const places = v.info ? Math.min(8, v.info.starts.length) : 0;
-      newRows(places >= 2 ? places : 0);
-      await loadGenerals();
+      view = v;
+      const starts = v.info ? Math.min(8, v.info.starts.length) : 0;
+      if (starts >= 2) newRows(starts);
+      facts(v);
+      note.textContent = !v.rgba ? "This map has no preview picture." : rows.length ? "Select a player, then click a start on the map." : "";
+    } catch (e) {
       if (mine !== token) return;
-      paint(v);
-      drawTable();
-      fillFacts(v, m);
-    } catch (e) { if (mine === token) note.textContent = "Couldn't read this map: " + errText(e); }
+      failed = true; note.textContent = ""; errBox.hidden = false;
+      fill(errBox, callout("bad", `This map could not be read (${errText(e)}). Try the next one, or try it again.`, h("button", { class: "btn small", onclick: load }, "Try again")));
+    }
+    stage.classList.remove("loading");
+    draw();
   }
-  function fillFacts(v, m) {
-    const n = v && v.info ? v.info.starts.length : 0;
-    const bits = [m.official ? `Official, ${gameNames(m).join(", ")}` : m.pack];
-    if (v && v.info) bits.push(`${Math.round(v.info.width / 10)} × ${Math.round(v.info.height / 10)}`);
-    bits.push(n ? `${n} players` : "Solo map");
-    if (v) bits.push(v.size_kb >= 1024 ? `${(v.size_kb / 1024).toFixed(1)} MB` : `${v.size_kb} KB`);
-    fill(factline, bits.map((b) => h("span", {}, b)));
-    note.textContent = v && !v.rgba ? "This map has no preview picture." : n > 1 ? "Select a player, then click a start on the map." : "";
+  function step(d) { if (entries[i + d]) { i += d; load(); } }
+  const keys = (e) => { if (e.target.tagName === "SELECT") return; if (e.key === "ArrowLeft") step(-1); else if (e.key === "ArrowRight") step(1); };
+  load();
+  const dialog = openDialog(h("div", { class: `wizard mapviewer ${g.cls}` },
+    h("div", { class: "wiz-head mvhead" }, h("div", { class: "mvtitle" }, h("h2", {}, h("span", { class: "sr" }, "Skirmish on "), title), factline), g.head),
+    h("div", { class: "wiz-body mapbody" },
+      h("div", { class: "mapcol" }, stage, h("div", { class: "mapnav" }, prev, position, next)),
+      h("div", { class: "mapside" }, h("div", { class: "sidehead" }, h("h3", {}, "Players"), summary), table, note, errBox, g.options(play))),
+    h("div", { class: "wiz-foot" }, g.foot(send, close))), { from, keys });
+  return { draw, note, rows: () => rows };
+}
+
+/** A skirmish on a Zero Hour map, with the game or mod it is played with. `onChange` runs when a map is switched on or off. */
+function openMapViewer(entries, start, onChange, from) {
+  const LEVELS = [["easy", "Easy Army"], ["medium", "Medium Army"], ["brutal", "Hard Army"]];
+  let shown = null, generals = [], levels = LEVELS; // what the chosen game and mod offer
+  async function setEnabled(m, enabled) {
+    await invoke("maps_set_enabled", { names: [m.name], enabled });
+    m.enabled = listed.checked = enabled;
+    if (onChange) onChange();
   }
-  document.addEventListener("keydown", onKey);
-  document.getElementById("root").append(overlay);
-  backdropCloses(overlay, finish);
-  shrink = growFrom(overlay, from);
-  drawGames();
-  show();
-  close.focus();
+  const listed = h("input", { type: "checkbox", role: "switch", onchange: async () => {
+    const m = shown;
+    listed.disabled = true;
+    try { await setEnabled(m, listed.checked); } catch (e) { listed.checked = m.enabled; sk.note.textContent = errText(e); }
+    listed.disabled = false;
+  } });
+  const listedRow = h("label", { class: "switch" }, listed, "Show in the game's map list");
+  async function loadGenerals() {
+    const args = { gameDir: store.cfg.game_dir, modFolders: launchFolders() };
+    generals = await invoke("skirmish_generals", args).catch(() => []);
+    // the computer levels as this game names them (a mod may rename them: Chaos has "Noob Army" and "Turbo Death Army")
+    const names = await invoke("skirmish_ai_names", args).catch(() => []);
+    levels = LEVELS.map(([id, plain], k) => [id, names[k] || plain]);
+  }
+  const gameSel = h("select", { "aria-label": "Game", onchange: async () => {
+    prefs.set({ game: gameSel.value }); notifyMods();
+    await loadGenerals();
+    // a general the new game does not have goes back to random
+    for (const r of sk.rows()) if (!generals.some((x) => x.id === r.faction)) r.faction = null;
+    sk.draw();
+  } }, gameChoices().map((x) => h("option", { value: x.id, disabled: !x.installed }, x.installed ? x.name : `${x.name} (not installed)`)));
+  gameSel.value = selectedGame().id;
+  const sk = skirmishDialog(entries, start, from, {
+    cls: "", columns: ["General", "Team", "Start"], aiPref: "skAi", levelPref: "skDiff", level: "easy", levels: () => levels,
+    seat: () => ({ faction: null, team: null }), place: (r, k) => k,
+    cells: (r, k, set, starts) => [
+      pick(`General for place ${k + 1}`, [["", "Random general"], ...generals.map((x) => [x.id, x.name])], r.faction || "", (v) => set({ faction: v || null })),
+      pick(`Team for place ${k + 1}`, [["", "No team"], [0, "Team 1"], [1, "Team 2"], [2, "Team 3"], [3, "Team 4"]], r.team ?? "", (v) => set({ team: v === "" ? null : +v })),
+      pick(`Start for place ${k + 1}`, [[-1, "Random"], ...Array.from({ length: starts }, (_, n) => [n + 1, `Start ${n + 1}`])], r.start, (v) => set({ start: +v }))],
+    share: (m) => (m.official ? null : m.name),
+    opened: (m) => { shown = m; listed.checked = m.enabled; listedRow.hidden = !!m.official; },
+    view: async (m) => (await Promise.all([viewOfMap(m), loadGenerals()]))[0],
+    facts: (m, v) => !v ? [] : [m.official ? `Official, ${gameNames(m).join(", ")}` : m.pack, v.info && `${Math.round(v.info.width / 10)} × ${Math.round(v.info.height / 10)}`,
+      v.info && v.info.starts.length ? `${v.info.starts.length} players` : "Solo map", sizeText(v.size_kb)].filter(Boolean),
+    play: async (m, rows) => {
+      if (!m.enabled) await setEnabled(m, true); // a switched-off map is not in the game's folder
+      return startGame({ skirmish: true, map: m.name, slots: rows.map((r) => r.kind === "closed" ? { kind: "closed" }
+        : { kind: r.kind, difficulty: r.kind === "ai" ? r.difficulty : null, faction: r.faction, team: r.team, start: r.start > 0 ? r.start : null }) });
+    },
+    head: h("label", { class: "inline" }, h("span", { class: "muted small" }, "Play with"), gameSel),
+    options: (play) => h("div", { class: "playrow" }, cashSelect(), speedSelect(), aiSelect(), resolutionSelect(), play),
+    foot: (send, close) => [listedRow, send, close],
+  });
 }
 
 /** The player's maps and the games' official ones as one list; a map of the player's with an official name wins. */
@@ -883,17 +942,122 @@ async function loadMapEntries() {
   return mergeMaps(own, official);
 }
 
-/** Every map, on or off: pick the ones the game should show. Switching a map off moves it aside; nothing is deleted.
- *  With `room` (the Multiplayer page's setup card) the same list picks the room's map instead: Use (the host) and Send,
- *  no switching on and off, no solo maps. */
-function mapOrganiser(onLoad, room = null) {
+/** The list of maps, for both games: search, player chips, sort, the rows, Show more. `g` is what the game adds:
+ *  `load()` reads the maps and `maps()` has them; `players(m)` is null while `counting()`; `share(m)` is the name the room
+ *  gets it under, or null; `keep`, `filtering`, `clear`, `bar` are its own filters; `row(m)` its parts of a Maps page row,
+ *  `skirmish(m, shown, button)` its setup dialog; `drawn(shown)` runs after each draw.
+ *  With `room` (the Multiplayer page's setup card) the list picks the room's map: Use (who may) and Send, no solo maps. */
+function mapList(g, room) {
   const LIMIT = 150;
-  let own = [], official = [], all = [], q = "", packs = new Set(), view = "all", shown = LIMIT, confirmDelete = false;
-  let counts = null, pf = "", sortBy = "name"; // counts: map name -> players, once read (null while counting)
+  let q = "", pf = "", sortBy = "name", shown = LIMIT, loaded = false, error = "", online = false, roomSig = "";
+  const refilter = () => { shown = LIMIT; draw(); };
+  const search = h("input", { type: "text", placeholder: "Search maps by name", "aria-label": "Search maps by name", oninput: () => { q = search.value.trim().toLowerCase(); refilter(); } });
+  const searchClear = h("button", { class: "searchclear", "aria-label": "Clear the search", hidden: true, onclick: () => { q = search.value = ""; refilter(); search.focus(); } }, "\u00d7");
+  const sortSel = h("select", { "aria-label": "Sort maps", onchange: () => { sortBy = sortSel.value; refilter(); } },
+    new Option("Name", "name"), new Option("Fewest players", "players"), new Option("Most players", "players-desc"), new Option("Largest file", "size"));
+  const chips = h("div", { class: "chips", role: "group", "aria-label": "Number of players" });
+  const result = h("p", { class: "muted small mapresult", role: "status" });
+  const clear = h("button", { class: "btn small ghost", hidden: true, onclick: () => { q = pf = search.value = ""; if (g.clear) g.clear(); refilter(); } }, "Clear filters");
+  const list = h("div", { class: "maplist" });
+  const empty = h("div", { class: "listempty", role: "status", hidden: true });
+  const more = h("button", { class: "btn small", hidden: true, onclick: () => { shown += LIMIT; draw(); } }, "Show more");
+  const auto = room && shareAutoAccept(); // a guest's "take the host's maps" switch, under the list
+  const roomFoot = room && h("div", { class: "listfoot" }, auto.el);
+  const tips = mapTips(g.view, g.id);
+  const solo = (m) => { const n = g.players(m); return n !== null && n < 2; };
+  const all = () => g.maps().filter((m) => !(room && solo(m)));
+  const base = () => all().filter((m) => (!q || m.name.toLowerCase().includes(q)) && (!g.keep || g.keep(m)));
+  const byName = (x, y) => x.name.toLowerCase().localeCompare(y.name.toLowerCase());
+  const byPlayers = (x, y) => (g.players(x) ?? 99) - (g.players(y) ?? 99);
+  const visible = () => base().filter((m) => pf === "" || chipOf(m) === pf).sort((x, y) =>
+    (sortBy === "size" ? y.size_kb - x.size_kb : sortBy === "players" ? byPlayers(x, y) : sortBy === "players-desc" ? byPlayers(y, x) : 0) || byName(x, y));
+  const chipOf = (m) => (g.players(m) === null ? null : solo(m) ? "0" : String(g.players(m)));
+  function drawChips() {
+    // only the player counts that the other filters leave, so a chip never leads to nothing
+    const have = new Map();
+    for (const m of base()) { const c = chipOf(m); if (c !== null) have.set(c, (have.get(c) || 0) + 1); }
+    if (pf !== "" && !have.has(pf)) pf = "";
+    const chip = (value, label, what) => h("button", { class: "chip", "aria-pressed": String(pf === value), title: what, "aria-label": what, onclick: () => { pf = value; refilter(); } }, label);
+    fill(chips, h("span", { class: "muted small chiplabel" }, "Players"), chip("", "Any"),
+      [...have].sort((x, y) => x[0] - y[0]).map(([c, n]) => chip(c, [c === "0" ? "Solo" : c, h("span", { class: "chipcount", "aria-hidden": "true" }, String(n))], `${n} ${c === "0" ? "solo" : c + "-player"} ${n === 1 ? "map" : "maps"}`)),
+      g.counting && g.counting() ? h("span", { class: "muted small" }, "counting…") : null);
+  }
+  function emptyKids() {
+    const message = (title, text, label, onclick) => [h("strong", {}, title), h("span", { class: "muted small" }, text), label ? h("button", { class: "btn small", onclick }, label) : null];
+    if (!loaded) return [h("div", { class: "maps-skel", "aria-hidden": "true" }, skeletonLines(6)), h("span", { class: "sr", role: "status" }, "Reading your maps")];
+    if (all().length) return message("No maps match", q ? `Nothing is called “${search.value.trim()}” with these filters.` : "No map fits these filters.", "Clear filters", () => clear.click());
+    if (error) return message("Your maps could not be read", error, "Try again", reload);
+    return room ? message("No maps yet", g.noneRoom, "Open Maps", () => go("maps")) : message("No maps yet", g.none);
+  }
+  function rowOf(m, v) {
+    const name = h("span", { class: "mapname" }, m.name), n = g.players(m);
+    tips.attach(name, m); // only the title, not the buttons or the rest of the row
+    const send = online && g.share(m) ? shareButton(g.share(m)) : null;
+    const text = h("span", { class: "maptext" }, name, g.tag && g.tag(m));
+    const players = h("span", { class: "small mapplayers" }, n === null ? "" : n < 2 ? "Solo" : `${n} players`);
+    if (room) {
+      const on = g.id(m) === room.chosen();
+      const use = h("button", { class: "btn small", "aria-label": `Use ${m.name} for the room`, onclick: async () => {
+        use.disabled = true;
+        try { if (await room.use(m, n) !== false) return say(`${m.name} is the room's map`, "ok"); } catch (e) { say(errText(e), "bad"); }
+        use.disabled = false;
+      } }, "Use");
+      return h("div", { class: "maprow room" + (on ? " chosen" : "") }, text, players, h("span", { class: "rowacts" }, send, on ? pill("Room's map", "ok") : g.edit() ? use : null));
+    }
+    const { tag = "div", cls, lead, extra } = g.row(m);
+    const skirmish = h("button", { class: "btn small", "aria-label": `Set up a skirmish on ${m.name}`, title: g.skirmishTitle, onclick: (e) => { e.preventDefault(); e.stopPropagation(); g.skirmish(m, v, e.currentTarget); } }, icon("play"), "Skirmish");
+    return h(tag, { class: "maprow " + cls + (send ? " sharable" : "") }, lead, text, players, h("span", { class: "muted small mapsize" }, sizeText(m.size_kb)), extra, g.canSkirmish(m) ? skirmish : h("span", {}), send);
+  }
+  function draw() {
+    online = !!share.view;
+    drawChips(); // first: it drops a player count that no map has any more
+    const v = visible(), total = all().length;
+    result.textContent = total ? (v.length === total ? plural(total, "map", "maps") : `${v.length} of ${total} maps`) : "";
+    clear.hidden = !(q || pf !== "" || (g.filtering && g.filtering()));
+    searchClear.hidden = !q;
+    empty.hidden = !!v.length; list.hidden = !v.length;
+    fill(empty, v.length ? null : emptyKids());
+    if (room) roomFoot.hidden = !!g.autoHidden && g.autoHidden();
+    fill(list, v.slice(0, shown).map((m) => rowOf(m, v)));
+    more.hidden = v.length <= shown;
+    more.textContent = `Show more (${v.length - shown} left)`;
+    if (g.drawn) g.drawn(v);
+  }
+  async function reload() {
+    try { await g.load(); error = ""; } catch (e) { error = errText(e); say(error, "bad"); }
+    loaded = true;
+    draw();
+  }
+  // joined or left a room: Send comes and goes
+  const onShare = () => { if (online !== !!share.view) draw(); };
+  // the room's map changed, or whether this player may change it: the rows say so (the lobby is polled every second, so only on a change)
+  const onRoom = () => { const sig = `${g.edit()}|${room.chosen()}`; if (sig !== roomSig) { roomSig = sig; draw(); } };
+  share.listeners.add(onShare);
+  window.addEventListener("maps-changed", reload); // a map was sent to us, or added from a file
+  if (room) window.addEventListener(g.lobby, onRoom);
+  const el = h("div", { class: "organiser" + (room ? " room" : "") },
+    room ? null : g.head || h("h2", {}, "Your maps"),
+    h("div", { class: "organiser-bar" }, h("div", { class: "searchbox" }, search, searchClear), g.bar, room ? chips : null),
+    room ? null : chips,
+    h("div", { class: "listbox" },
+      h("div", { class: "listhead" }, h("div", { class: "row" }, result, clear), h("label", { class: "sortpick" }, h("span", { class: "muted small" }, "Sort by"), sortSel)),
+      list, empty, room ? roomFoot : g.foot),
+    h("div", { class: "row center" }, more),
+    room ? null : g.note);
+  draw();
+  reload();
+  /** Bring the list into view with the search ready (the setup card's Change map). */
+  const find = () => { el.scrollIntoView({ behavior: scrollMotion(), block: "start" }); search.focus({ preventScroll: true }); };
+  return { el, find, draw, refilter, reload, visible, dispose: () => { tips.remove(); share.listeners.delete(onShare); window.removeEventListener("maps-changed", reload); window.removeEventListener(g.lobby, onRoom); if (auto) auto.dispose(); } };
+}
+
+const viewOfMap = (m) => (m.official ? invoke("official_map_view", { gameDir: store.cfg.game_dir, modFolders: officialFolders(m), name: m.name }) : invoke("map_view", { name: m.name }));
+
+/** Zero Hour's maps: yours, on or off (switching a map off moves it aside; nothing is deleted), and the games' official ones. */
+function mapOrganiser(onLoad, room = null) {
+  let own = [], official = [], all = [], packs = new Set(), view = "all";
+  let counts = null; // map name -> players, once read (null while counting)
   const summary = h("span", { class: "pill" });
-  const search = h("input", { type: "text", placeholder: "Search maps by name", "aria-label": "Search maps by name", oninput: () => { q = search.value.trim().toLowerCase(); shown = LIMIT; draw(); } });
-  const searchClear = h("button", { class: "searchclear", "aria-label": "Clear the search", hidden: true, onclick: () => { q = ""; search.value = ""; shown = LIMIT; draw(); search.focus(); } }, "\u00d7");
-  const searchBox = h("div", { class: "searchbox" }, search, searchClear);
   // The pack filter is a menu of tick boxes: show the maps of the ticked packs (none ticked is every pack). It only filters the list.
   const packName = h("span", { class: "packbtn-name" });
   const packBtn = h("button", { class: "btn packbtn", "aria-haspopup": "true", "aria-expanded": "false", "aria-label": "Show maps from", onclick: () => setPackMenu(packMenu.hidden) }, packName);
@@ -907,170 +1071,87 @@ function mapOrganiser(onLoad, room = null) {
   document.addEventListener("pointerdown", closeOutside, true);
   document.addEventListener("focusin", closeOutside);
   document.addEventListener("keydown", closeOnEscape);
-  const seg = (id, label) => h("button", { class: "seg", "data-view": id, onclick: () => { view = id; shown = LIMIT; draw(); } }, label);
+  const seg = (id, label) => h("button", { class: "seg", "data-view": id, onclick: () => { view = id; maps.refilter(); } }, label);
   const segs = h("div", { class: "segs", role: "group", "aria-label": "Show" }, seg("all", "All"), seg("on", "On"), seg("off", "Off"));
-  const sortSel = h("select", { "aria-label": "Sort maps", onchange: () => { sortBy = sortSel.value; shown = LIMIT; draw(); } },
-    new Option("Name", "name"), new Option("Fewest players", "players"), new Option("Most players", "players-desc"), new Option("Largest file", "size"));
-  const chips = h("div", { class: "chips", role: "group", "aria-label": "Number of players" });
-  const result = h("p", { class: "muted small mapresult", role: "status" });
-  const clear = h("button", { class: "btn small ghost", hidden: true, onclick: () => { q = ""; packs.clear(); view = "all"; pf = ""; search.value = ""; shown = LIMIT; draw(); } }, "Clear filters");
-  const list = h("div", { class: "maplist" });
-  const more = h("button", { class: "btn small", hidden: true, onclick: () => { shown += LIMIT; draw(); } }, "Show more");
   const on = h("button", { class: "btn small", onclick: () => bulk(true) }, "Switch on shown");
   const off = h("button", { class: "btn small", onclick: () => bulk(false) }, "Switch off shown");
-  const del = h("button", { class: "btn small ghost danger", onclick: () => remove() }, "Delete shown…");
-  const empty = h("div", { class: "listempty", role: "status", hidden: true });
-  const auto = room && shareAutoAccept(); // a guest's "take the host's maps" switch, under the list
-  const roomFoot = room && h("div", { class: "listfoot" }, auto.el);
-  const tips = mapTips((m) => m.official ? invoke("official_map_view", { gameDir: store.cfg.game_dir, modFolders: officialFolders(m), name: m.name }) : invoke("map_view", { name: m.name }), (m) => m.name);
-  const players = (m) => (m.official ? m.players : counts && m.name in counts ? counts[m.name] : null);
-  const playerText = (n) => (n === null ? "" : n === 0 ? "Solo" : `${n} players`);
-  const base = () => all.filter((m) => (!q || m.name.toLowerCase().includes(q)) && (!packs.size || packs.has(m.pack)) && (view === "all" || (view === "on") === m.enabled) && !(room && players(m) === 0));
-  const visible = () => {
-    const v = base().filter((m) => pf === "" || players(m) === Number(pf));
-    const byName = (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-    if (sortBy === "size") v.sort((a, b) => b.size_kb - a.size_kb || byName(a, b));
-    else if (sortBy.startsWith("players")) { const d = sortBy === "players" ? 1 : -1; v.sort((a, b) => d * ((players(a) ?? 99) - (players(b) ?? 99)) || byName(a, b)); }
-    return v;
-  };
-  function drawChips() {
-    // the player counts that exist among the maps the other filters leave, so a chip never leads to nothing
-    const have = new Map();
-    if (counts) for (const m of base()) { const n = players(m); if (n !== null) have.set(n, (have.get(n) || 0) + 1); }
-    if (pf !== "" && !have.has(Number(pf))) pf = "";
-    const chip = (value, label) => h("button", { class: "chip", "aria-pressed": String(pf === value), onclick: () => { pf = value; shown = LIMIT; draw(); } }, label);
-    fill(chips,
-      h("span", { class: "muted small chiplabel" }, "Players"),
-      chip("", "Any"),
-      ...[...have.keys()].sort((a, b) => a - b).map((n) => {
-        const c = chip(String(n), [n === 0 ? "Solo" : String(n), h("span", { class: "chipcount", "aria-hidden": "true" }, String(have.get(n)))]);
-        const what = `${have.get(n)} ${n === 0 ? "solo" : n + "-player"} map${have.get(n) === 1 ? "" : "s"}`;
-        c.title = what; c.setAttribute("aria-label", what);
-        return c;
-      }),
-      counts ? null : h("span", { class: "muted small" }, "counting…"));
-  }
-  function drawPacks(names) {
-    const total = (p) => all.filter((m) => m.pack === p).length;
+  const del = h("button", { class: "btn small ghost danger" }, "Delete shown…");
+  function drawPacks() {
+    const names = [...new Set(all.map((m) => m.pack))].sort();
     fill(packName, packs.size === 0 ? "All packs" : packs.size === 1 ? [...packs][0] : `${packs.size} packs`);
     packBtn.classList.toggle("filtered", packs.size > 0);
     const row = (label, count, checked, onchange) => h("label", { class: "packrow" }, h("input", { type: "checkbox", checked, "aria-label": label, onchange }), h("span", { class: "packlabel" }, label), h("span", { class: "muted small" }, String(count)));
     packMenu.replaceChildren(
-      row("All packs", all.length, packs.size === 0, () => { packs.clear(); shown = LIMIT; draw(); }),
-      ...names.map((p) => row(p, total(p), packs.has(p), (e) => { if (e.target.checked) packs.add(p); else packs.delete(p); shown = LIMIT; draw(); })));
+      row("All packs", all.length, packs.size === 0, () => { packs.clear(); maps.refilter(); }),
+      ...names.map((p) => row(p, all.filter((m) => m.pack === p).length, packs.has(p), (e) => { if (e.target.checked) packs.add(p); else packs.delete(p); maps.refilter(); })));
   }
   function drawSummary() {
     const mine = all.filter((m) => !m.official), n = mine.filter((m) => m.enabled).length;
     summary.textContent = mine.length ? `${n} of ${mine.length} added maps switched on` : "";
     summary.className = "pill" + (n ? " ok" : "");
   }
-  function draw() {
-    const packNames = [...new Set(all.map((m) => m.pack))].sort();
-    for (const p of [...packs]) if (!packNames.includes(p)) packs.delete(p);
-    drawPacks(packNames);
-    segs.querySelectorAll(".seg").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
-    const v = visible();
-    drawSummary();
-    drawChips();
-    result.textContent = all.length ? (v.length === all.length ? `${all.length} map${all.length === 1 ? "" : "s"}` : `${v.length} of ${all.length} maps`) : "";
-    clear.hidden = !(q || packs.size || view !== "all" || pf !== "");
-    searchClear.hidden = !q;
-    empty.hidden = !!v.length;
-    list.hidden = !v.length;
-    fill(empty, all.length
-      ? [h("strong", {}, "No maps match"), h("span", { class: "muted small" }, q ? `Nothing is called \u201c${search.value.trim()}\u201d with these filters.` : "No map fits these filters."), h("button", { class: "btn small", onclick: () => clear.click() }, "Clear filters")]
-      : room ? [h("strong", {}, "No maps yet"), h("span", { class: "muted small" }, "Install a pack or add your own on the Maps page."), h("button", { class: "btn small", onclick: () => go("maps") }, "Open Maps")]
-      : [h("strong", {}, "No maps yet"), h("span", { class: "muted small" }, "Install a pack below, or add your own maps from a file or folder.")]);
-    if (room) {
-      const edit = room.canEdit(), chosen = room.chosen();
-      fill(list, v.slice(0, shown).map((m) => {
-        const n = players(m), on = m.name === chosen;
-        const use = h("button", { class: "btn small", "aria-label": `Use ${m.name} for the room`, onclick: async () => {
-          use.disabled = true;
-          try { await room.use(m, n); say(`${m.name} is the room's map`, "ok"); } catch (e) { use.disabled = false; say(errText(e), "bad"); }
-        } }, "Use");
-        const row = h("div", { class: "maprow room" + (on ? " chosen" : "") },
-          h("span", { class: "maptext" }, h("span", { class: "mapname" }, m.name), m.official ? h("span", { class: "officialtag" }, "Official") : h("span", { class: "muted small mappack-tag" }, m.pack)),
-          h("span", { class: "small mapplayers" }, playerText(n)),
-          h("span", { class: "rowacts" }, m.official ? null : shareButton(m.name), on ? pill("Room's map", "ok") : edit ? use : null));
-        tips.attach(row.querySelector(".mapname"), m);
-        return row;
-      }));
-    } else fill(list, v.slice(0, shown).map((m) => {
-      const box = h("input", { type: "checkbox", checked: m.enabled, "aria-label": `Use ${m.name}`, onchange: async () => {
-        try { await invoke("maps_set_enabled", { names: [m.name], enabled: box.checked }); m.enabled = box.checked; row.classList.toggle("on", m.enabled); drawSummary(); }
-        catch (e) { box.checked = m.enabled; say(errText(e), "bad"); }
-      } });
-      const idx = v.indexOf(m);
-      const row = h(m.official ? "div" : "label", { class: "maprow" + (m.official ? " official" : m.enabled ? " on" : "") + (!m.official && store.cfg.editor_available ? " editable" : "") + (m.official ? "" : " sharable") }, m.official ? h("span", {}) : box,
-        h("span", { class: "maptext" }, h("span", { class: "mapname" }, m.name), m.official ? h("span", { class: "maptags" }, h("span", { class: "officialtag" }, "Official"), ...gameNames(m).map((g) => h("span", { class: "gametag" }, g))) : h("span", { class: "muted small mappack-tag" }, m.pack)), h("span", { class: "small mapplayers" }, playerText(players(m))), h("span", { class: "muted small mapsize" }, m.size_kb >= 1024 ? `${(m.size_kb / 1024).toFixed(1)} MB` : `${m.size_kb} KB`),
-        m.official || !store.cfg.editor_available ? null : (() => { const b = h("button", { class: "btn small", "aria-label": `Edit ${m.name} in World Builder`, title: `Open ${m.name} in World Builder with ${editorGame().name}`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); launchEditor(m.name, [b]); } }, "Edit"); return b; })(),
-        h("button", { class: "btn small", "aria-label": `Set up a skirmish on ${m.name}`, title: "Choose players, generals, teams and start positions", onclick: (e) => { e.preventDefault(); e.stopPropagation(); openMapViewer(v, idx, () => { row.classList.toggle("on", m.enabled); box.checked = m.enabled; drawSummary(); }, e.currentTarget); } }, icon("play"), "Skirmish"),
-        m.official ? null : shareButton(m.name));
-      tips.attach(row.querySelector(".mapname"), m); // only the title, not the buttons or the rest of the row
-      return row;
-    }));
-    more.hidden = v.length <= shown;
-    more.textContent = `Show more (${v.length - shown} left)`;
-    const yours = v.filter((m) => !m.official).length; // the game's own maps can't be switched off or deleted
-    [on, off, del].forEach((b) => { b.disabled = !yours; });
-    del.textContent = confirmDelete ? `Click again to delete ${yours} map${yours === 1 ? "" : "s"}` : "Delete shown…";
-  }
+  // the game's own maps can't be switched off or deleted
+  const shownOwn = () => maps.visible().filter((m) => !m.official);
   async function bulk(enabled) {
-    const names = visible().filter((m) => !m.official && m.enabled !== enabled).map((m) => m.name);
+    const names = shownOwn().filter((m) => m.enabled !== enabled).map((m) => m.name);
     if (!names.length) return;
     on.disabled = off.disabled = true;
     try {
       const n = await invoke("maps_set_enabled", { names, enabled });
       all.forEach((m) => { if (names.includes(m.name)) m.enabled = enabled; });
-      say(`${n} map${n === 1 ? "" : "s"} switched ${enabled ? "on" : "off"}`, "ok");
+      say(`${plural(n, "map", "maps")} switched ${enabled ? "on" : "off"}`, "ok");
     } catch (e) { say(errText(e), "bad"); }
-    draw();
+    maps.draw();
   }
-  async function remove() {
-    if (!confirmDelete) { confirmDelete = true; draw(); setTimeout(() => { confirmDelete = false; draw(); }, 4000); return; }
-    confirmDelete = false;
-    const names = visible().filter((m) => !m.official).map((m) => m.name);
-    try { const n = await invoke("maps_delete", { names }); say(`${n} map${n === 1 ? "" : "s"} deleted`, "ok"); } catch (e) { say(errText(e), "bad"); }
-    await reloadOrganiser();
+  const disarmDelete = armed(del, () => `Click again to delete ${plural(shownOwn().length, "map", "maps")}`, async () => {
+    try { say(`${plural(await invoke("maps_delete", { names: shownOwn().map((m) => m.name) }), "map", "maps")} deleted`, "ok"); } catch (e) { say(errText(e), "bad"); }
+    await maps.reload();
+  });
+  function merge() {
+    all = mergeMaps(own, official);
+    for (const p of [...packs]) if (!all.some((m) => m.pack === p)) packs.delete(p);
   }
-  // The skirmish maps of every installed game, each tagged with its game(s). A map of yours with the same name wins, as in the game.
-  function merge() { all = mergeMaps(own, official); }
-  async function loadOfficial() {
-    if (!store.cfg.game_dir) return;
-    try { official = await invoke("maps_official", { gameDir: store.cfg.game_dir }); } catch { official = []; }
+  async function load() {
+    let failed = null;
+    try { own = await invoke("maps_organiser"); } catch (e) { own = []; failed = e; }
     merge();
-    draw();
-  }
-  async function reloadOrganiser() {
-    try { own = await invoke("maps_organiser"); } catch (e) { say(errText(e), "bad"); own = []; }
-    merge();
-    draw();
     if (onLoad) onLoad();
-    loadOfficial();
-    // reading each map's start positions takes a moment the first time; the list is usable meanwhile
-    invoke("maps_players").then((c) => { counts = c; draw(); }).catch(() => { counts = {}; draw(); });
+    // the official maps, and reading each map's start positions, take a moment the first time; the list is usable meanwhile
+    if (store.cfg.game_dir) invoke("maps_official", { gameDir: store.cfg.game_dir }).catch(() => []).then((o) => { official = o; merge(); maps.draw(); });
+    invoke("maps_players").catch(() => ({})).then((c) => { counts = c; maps.draw(); });
+    if (failed) throw failed;
   }
-  refreshers.add(reloadOrganiser);
-  reloadOrganiser();
-  // the room's map changed, or whether this player may change it: the rows say so (the lobby is polled every second, so only on a change)
-  let roomSig = "";
-  const onRoom = () => { const k = `${room.canEdit()}|${room.chosen()}`; if (k !== roomSig) { roomSig = k; draw(); } };
-  if (room) window.addEventListener("zhlobby", onRoom);
-  const el = h("div", { class: "organiser" + (room ? " room" : "") },
-    room ? null : h("div", { class: "row between" }, h("h2", {}, "Your maps"), summary),
-    h("div", { class: "organiser-bar" }, searchBox, packPick, room ? chips : segs),
-    room ? null : chips,
-    h("div", { class: "listbox" },
-      h("div", { class: "listhead" }, h("div", { class: "row" }, result, clear), h("label", { class: "sortpick" }, h("span", { class: "muted small" }, "Sort by"), sortSel)),
-      list,
-      empty,
-      room ? roomFoot : h("div", { class: "listfoot" }, h("div", { class: "row" }, on, off), del)),
-    h("div", { class: "row center" }, more),
-    room ? null : h("p", { class: "muted small" }, "Switched-off maps are moved aside, not deleted."));
-  /** Bring the list into view with the search ready (the setup card's Change map). */
-  const find = () => { el.scrollIntoView({ behavior: scrollMotion(), block: "start" }); search.focus({ preventScroll: true }); };
-  return { el, find, packCount: (name) => own.filter((m) => m.pack === name).length, dispose: () => { tips.remove(); refreshers.delete(reloadOrganiser); window.removeEventListener("zhlobby", onRoom); if (auto) auto.dispose(); document.removeEventListener("pointerdown", closeOutside, true); document.removeEventListener("focusin", closeOutside); document.removeEventListener("keydown", closeOnEscape); } };
+  function row(m) {
+    if (m.official) return { cls: "official", lead: h("span", {}) };
+    const box = h("input", { type: "checkbox", checked: m.enabled, "aria-label": `Use ${m.name}`, onchange: async () => {
+      try { await invoke("maps_set_enabled", { names: [m.name], enabled: box.checked }); m.enabled = box.checked; box.closest(".maprow").classList.toggle("on", m.enabled); drawSummary(); }
+      catch (e) { box.checked = m.enabled; say(errText(e), "bad"); }
+    } });
+    const edit = store.cfg.editor_available ? h("button", { class: "btn small", "aria-label": `Edit ${m.name} in World Builder`, title: `Open ${m.name} in World Builder with ${editorGame().name}`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); launchEditor(m.name, [edit]); } }, "Edit") : null;
+    return { tag: "label", cls: (m.enabled ? "on" : "") + (edit ? " editable" : ""), lead: box, extra: edit };
+  }
+  const maps = mapList({
+    load, view: viewOfMap, row, maps: () => all, id: (m) => m.name, share: (m) => (m.official ? null : m.name),
+    players: (m) => (m.official ? m.players : counts && m.name in counts ? counts[m.name] : null), counting: () => !counts,
+    keep: (m) => (!packs.size || packs.has(m.pack)) && (view === "all" || (view === "on") === m.enabled),
+    filtering: () => packs.size || view !== "all", clear: () => { packs.clear(); view = "all"; },
+    tag: (m) => (!m.official ? h("span", { class: "muted small mappack-tag" }, m.pack) : room ? h("span", { class: "officialtag" }, "Official")
+      : h("span", { class: "maptags" }, h("span", { class: "officialtag" }, "Official"), gameNames(m).map((g) => h("span", { class: "gametag" }, g)))),
+    skirmishTitle: "Choose players, generals, teams and start positions", canSkirmish: () => true,
+    skirmish: (m, v, from) => openMapViewer(v, v.indexOf(m), maps.draw, from),
+    drawn: (v) => {
+      drawPacks(); drawSummary();
+      segs.querySelectorAll(".seg").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
+      [on, off, del].forEach((b) => { b.disabled = v.every((m) => m.official); });
+      disarmDelete(); // other maps may be shown now than the ones it counted
+    },
+    head: h("div", { class: "row between" }, h("h2", {}, "Your maps"), summary), bar: [packPick, room ? null : segs],
+    foot: h("div", { class: "listfoot" }, h("div", { class: "row" }, on, off), del), note: h("p", { class: "muted small" }, "Switched-off maps are moved aside, not deleted."),
+    none: "Install a pack below, or add your own maps from a file or folder.", noneRoom: "Install a pack or add your own on the Maps page.",
+    lobby: "zhlobby", edit: () => room.canEdit(),
+  }, room);
+  refreshers.add(maps.reload); // the mods decide which official maps there are
+  return { ...maps, packCount: (name) => own.filter((m) => m.pack === name).length, dispose: () => { maps.dispose(); refreshers.delete(maps.reload); document.removeEventListener("pointerdown", closeOutside, true); document.removeEventListener("focusin", closeOutside); document.removeEventListener("keydown", closeOnEscape); } };
 }
 
 // ---------------------------------------------------------------- map editor (World Builder)
@@ -1276,12 +1357,11 @@ const modHue = (name) => "hue" + ([...name].reduce((a, c) => (a * 31 + c.charCod
 const modTile = (name, kind) => h("span", { class: `modtile ${modHue(name)} ${kind || ""}`, "aria-hidden": "true" }, modInitials(name));
 /** A Remove button that asks for a second click. */
 function removeButton(folder, name) {
-  let armed = false;
-  const rm = h("button", { class: "btn small danger", onclick: async () => {
-    if (!armed) { armed = true; rm.textContent = "Click again to remove"; setTimeout(() => { armed = false; rm.textContent = "Remove"; }, 3000); return; }
+  const rm = h("button", { class: "btn small danger" }, "Remove");
+  armed(rm, () => "Click again to remove", async () => {
     try { await invoke("mods_remove", { folder }); say(name + " removed"); } catch (e) { say(errText(e), "bad"); }
     loadMods();
-  } }, "Remove");
+  });
   return rm;
 }
 
@@ -2425,30 +2505,20 @@ function openBundleDialog(fb, game = "generals") {
   const ra2 = game === "ra2";
   const replay = h("input", { type: "checkbox" });
   const go = h("button", { class: "btn primary", onclick: async () => {
-    go.disabled = true; finish(); fb.busy("Collecting the logs…");
+    go.disabled = true; dialog.close(); fb.busy("Collecting the logs…");
     try { const p = ra2 ? await invoke("make_ra2_debug_bundle") : await invoke("make_debug_bundle", { includeReplay: replay.checked }); fb.ok(`Saved ${p}. Send it to the developer.`); } catch (e) { fb.bad(errText(e)); }
   } }, "Create the zip");
-  const cancel = h("button", { class: "btn", onclick: () => finish() }, "Cancel");
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Debug logs" },
-    h("div", { class: "wizard bundledialog" },
-      h("div", { class: "wiz-head" }, h("h2", {}, "Debug logs")),
-      h("div", { class: "wiz-body" },
-        h("p", {}, "This makes one zip in your Downloads folder. Nothing is sent anywhere: you choose who gets it."),
-        h("div", { class: "stack tight" },
-          h("p", { class: "small" }, h("b", {}, "Included: "), ra2
-            ? "the game's last two logs (they show whether a networked game stalled or went out of sync), the launch file, desync reports, your settings and a list of your game's .mix files."
-            : "the game's last two logs, the sync logs, your settings, the game's crash report and options file, and a list of your game and mod files."),
-          h("p", { class: "small" }, h("b", {}, "Left out: "), ra2 ? "passwords, your server serial and keys, and this game's tunnel token. Your user name is replaced by <home> in the text files."
-            : "passwords, your server serial and keys, and your Steam account name. Your user name is replaced by <home> in the text files."),
-          h("p", { class: "small" }, h("b", {}, "Still in it: "), "the server and room names, and the other players' lobby names.")),
-        ra2 ? null : h("label", { class: "switch" }, replay, "Also include the last replay and crash dump (they can contain the game's chat and some of its memory)")),
-      h("div", { class: "wiz-foot" }, cancel, go)));
-  const onKey = (e) => { if (e.key === "Escape") finish(); };
-  function finish() { document.removeEventListener("keydown", onKey); overlay.remove(); }
-  document.addEventListener("keydown", onKey);
-  document.getElementById("root").append(overlay);
-  backdropCloses(overlay, finish);
-  go.focus();
+  const cancel = h("button", { class: "btn", onclick: () => dialog.close() }, "Cancel");
+  const dialog = openDialog(dialogBox("bundledialog", h("h2", {}, "Debug logs"), [
+    h("p", {}, "This makes one zip in your Downloads folder. Nothing is sent anywhere: you choose who gets it."),
+    h("div", { class: "stack tight" },
+      h("p", { class: "small" }, h("b", {}, "Included: "), ra2
+        ? "the game's last two logs (they show whether a networked game stalled or went out of sync), the launch file, desync reports, your settings and a list of your game's .mix files."
+        : "the game's last two logs, the sync logs, your settings, the game's crash report and options file, and a list of your game and mod files."),
+      h("p", { class: "small" }, h("b", {}, "Left out: "), ra2 ? "passwords, your server serial and keys, and this game's tunnel token. Your user name is replaced by <home> in the text files."
+        : "passwords, your server serial and keys, and your Steam account name. Your user name is replaced by <home> in the text files."),
+      h("p", { class: "small" }, h("b", {}, "Still in it: "), "the server and room names, and the other players' lobby names.")),
+    ra2 ? null : h("label", { class: "switch" }, replay, "Also include the last replay and crash dump (they can contain the game's chat and some of its memory)")], [cancel, go]));
 }
 
 /** Settings > Help: finding out why two games went out of sync. */
@@ -2538,23 +2608,17 @@ function settingsPage() {
 /** Back to a first run. Two clicks (the first arms it); the downloaded game files stay unless the box is ticked. */
 function resetRow() {
   const fb = liveStatus();
-  let armed = null;
   const games = h("input", { type: "checkbox", "aria-label": "Also delete the game files Rallypoint downloaded" });
-  const btn = h("button", { class: "btn danger", onclick: async () => {
-    if (!armed) {
-      btn.textContent = "Click again to reset";
-      armed = setTimeout(() => { armed = null; btn.textContent = "Reset…"; }, 4000);
-      return;
-    }
-    clearTimeout(armed);
+  const btn = h("button", { class: "btn danger" }, "Reset…");
+  armed(btn, () => "Click again to reset", async () => {
     btn.disabled = true;
     fb.busy("Resetting…");
     try {
       const left = await invoke("reset_rallypoint", { deleteGameFiles: games.checked }); // restarts the app when all went
       fb.bad(`Could not remove: ${left.join("; ")}`);
     } catch (e) { fb.bad(errText(e)); }
-    armed = null; btn.disabled = false; btn.textContent = "Reset…";
-  } }, "Reset…");
+    btn.disabled = false;
+  });
   return setting("Reset Rallypoint",
     h("span", {}, "Removes your settings, saved sign-ins and passwords, mods, logs and downloaded tools, puts the game's Options.ini back if Rallypoint changed it, then restarts at the setup. Your game install, your maps and maps you switched off stay. ",
       h("label", {}, games, " Also delete game files Rallypoint downloaded"), " ", fb.el),
@@ -2769,268 +2833,49 @@ function ra2PlayPage() {
     dir ? skirmishCard([["Opponents", skAi.el], ["Difficulty", skDiff.el]], why, start) : null) };
 }
 
-/** The skirmish setup for one map, in a dialog laid out like the Generals map viewer: the map's name and facts on top,
- *  the picture with its starts on the left (arrows step through the list the dialog was opened from), the players and
- *  rules on the right with Play under them. Assigning a start or a colour someone else has takes it from them (a start
- *  goes back to random, a colour is swapped). */
+/** A skirmish on a Red Alert 2 map: everyone's country, colour, start and team, and the rules. */
 function openRa2Skirmish(entries, start, from) {
-  let i = start, view = null, rows = [], active = 0, spots = [], token = 0;
-  const file = () => fileOf(entries[i].path);
-  const canvas = h("canvas", { class: "mapview-canvas", width: MAP_VIEW, height: MAP_VIEW, role: "img", "aria-label": "Map preview: click a start to give it to the selected player" });
-  const stage = h("div", { class: "stage" }, canvas);
-  const title = h("h2", {});
-  const facts = h("p", { class: "factline" });
-  const note = h("p", { class: "muted small mapnote", role: "status" });
-  const errBox = h("div", { hidden: true });
-  const table = h("div", { class: "skgrid ra2", role: "group", "aria-label": "Skirmish players" });
-  const summary = h("span", { class: "muted small" });
-  const position = h("span", { class: "muted small mappos" });
-  const prev = h("button", { class: "btn iconbtn", "aria-label": "Previous map", onclick: () => step(-1) }, icon("prev"));
-  const next = h("button", { class: "btn iconbtn", "aria-label": "Next map", onclick: () => step(1) }, icon("next"));
   const status = liveStatus();
-  const sendBtn = shareButton(() => file(), "Send to room");
-  const starts = () => (view && view.info ? Math.min(8, view.info.starts.length) : 0);
-
-  function newRows(n) {
-    const wantAi = Math.min(Math.max(1, prefs.get().ra2Ai || 1), n - 1), diff = RA2_DIFFS.some(([d]) => d === prefs.get().ra2Diff) ? prefs.get().ra2Diff : "medium";
-    const mine = store.cfg.ra2.color >= 0 ? store.cfg.ra2.color : 0;
-    rows = Array.from({ length: n }, (_, k) => ({ kind: k === 0 ? "you" : k <= wantAi ? "ai" : "closed", difficulty: diff, side: k === 0 ? store.cfg.ra2.side : -1, color: -1, start: -1, team: -1 }));
-    // every open place gets its own colour, so the map and the table agree from the start
-    rows[0].color = mine;
-    rows.forEach((r, k) => { if (k && r.kind !== "closed") r.color = freeColor(k); });
-    active = 0;
-  }
-  function freeColor(k, want = -1) {
-    const used = new Set(rows.filter((r, j) => j !== k && r.kind !== "closed").map((r) => r.color).filter((c) => c >= 0));
-    if (want >= 0 && !used.has(want)) return want;
-    for (let c = 0; c < RA2_COLORS.length; c++) if (!used.has(c)) return c;
-    return -1;
-  }
-  function change(k, patch) {
-    const r = rows[k];
-    if ("start" in patch && patch.start > 0) rows.forEach((o, j) => { if (j !== k && o.start === patch.start) o.start = -1; });
-    if ("color" in patch && patch.color >= 0) rows.forEach((o, j) => { if (j !== k && o.color === patch.color) o.color = r.color; });
-    Object.assign(r, patch);
-    draw();
-  }
-  // Choosing a row only moves the highlight: rebuilding the table here would close a drop-down as it opens.
-  function setActive(k) {
-    if (active === k) return;
-    active = k;
-    table.querySelectorAll(".skrow2").forEach((el, j) => el.classList.toggle("active", j === k));
-    paint();
-  }
-  function draw() {
-    const n = starts();
-    if (!rows.length) {
-      fill(table, view ? h("p", { class: "muted small" }, "This map has no start positions for a skirmish.") : null);
-      summary.textContent = "";
-    } else {
-      const head = h("div", { class: "skrowhead muted small" }, h("span", {}), h("span", {}, "Player"), h("span", {}, "Side"), h("span", {}, "Colour"), h("span", {}, "Start"), h("span", {}, "Team"));
-      fill(table, head, rows.map((r, k) => {
-        const closed = r.kind === "closed";
-        const who = k === 0 ? h("span", { class: "skwho" }, "You")
-          : pick(`Place ${k + 1}`, [...RA2_DIFFS.map(([d, t]) => [d, `${t} AI`]), ["closed", "Closed"]], closed ? "closed" : r.difficulty, (v) => {
-            if (v === "closed") change(k, { kind: "closed" });
-            else { prefs.set({ ra2Diff: v }); change(k, { kind: "ai", difficulty: v, color: closed ? freeColor(k) : r.color }); }
-          });
-        const cells = closed ? [h("span", {}), h("span", {}), h("span", {}), h("span", {})] : seatCells(k === 0 ? "you" : `place ${k + 1}`, r, n, (p) => change(k, p));
-        return h("div", { class: "skrow2" + (closed ? " closed" : ra2RowClass(r.color)) + (k === active ? " active" : ""), onclick: () => setActive(k), onfocusin: () => setActive(k) }, ra2Swatch(closed ? -1 : r.color), who, cells);
-      }));
-      const ai = rows.filter((r) => r.kind === "ai").length;
-      summary.textContent = ai ? `You and ${ai} computer player${ai === 1 ? "" : "s"}` : "No computer players";
-    }
-    paint();
-    update();
-  }
-  function paint() {
-    if (!view) { const c = canvas.getContext("2d"); c.fillStyle = css("--bg"); c.fillRect(0, 0, MAP_VIEW, MAP_VIEW); spots = []; return; }
-    spots = paintMap(canvas, view, (n) => {
-      const k = rows.findIndex((r) => r.kind !== "closed" && r.start === n);
-      return k < 0 ? null : { color: markerColor(rows[k].color), halo: k === active };
-    }, hot());
-  }
-  // Click a start on the picture to give it to the selected player (again to make it random).
-  const hot = startPicker(canvas, () => spots, (s) => { const r = rows[active]; if (r && r.kind !== "closed") change(active, { start: r.start === s.n ? -1 : s.n }); },
-    () => paint(), "click to give it to the selected player");
-
-  async function load() {
-    const m = entries[i], mine = ++token;
-    prefs.set({ ra2Map: file() });
-    title.textContent = m.name;
-    position.textContent = `${i + 1} of ${entries.length}`;
-    prev.disabled = i === 0; next.disabled = i === entries.length - 1;
-    sendBtn.hidden = !ra2Shareable(m);
-    sendBtn.dataset.map = file();
-    view = null; rows = []; errBox.hidden = true; note.textContent = "Loading…";
-    fill(facts, [playersText(m.players), sizeText(m.size_kb)].map((b) => h("span", {}, b)));
-    stage.classList.add("loading");
-    draw();
-    try {
-      const v = await invoke("ra2_map_view", { file: file() });
-      if (mine !== token) return;
-      view = v;
-      if (starts() >= 2) newRows(starts());
-      fill(facts, [`${v.cells_w} × ${v.cells_h}`, playersText(v.info ? v.info.starts.length : 0), sizeText(m.size_kb)].map((b) => h("span", {}, b)));
-      note.textContent = !v.rgba ? "This map has no preview picture." : rows.length ? "Select a player, then click a start on the map." : "";
-    } catch (e) {
-      if (mine !== token) return;
-      note.textContent = "";
-      errBox.hidden = false;
-      fill(errBox, callout("bad", `This map could not be read (${errText(e)}). Try the next one, or try it again.`, h("button", { class: "btn small", onclick: load }, "Try again")));
-    }
-    stage.classList.remove("loading");
-    draw();
-  }
-  function step(d) { const n = i + d; if (n >= 0 && n < entries.length) { i = n; load(); } }
-
-  const setup = () => ({
-    map: file(), seed: 0,
-    ...ra2RulesNow(),
-    players: rows.filter((r) => r.kind !== "closed").map((r) => ({ name: r.kind === "you" ? (store.cfg.player_name || store.cfg.default_player_name || "Player") : "", ...(r.kind === "ai" ? { ai: r.difficulty } : {}), side: r.side, color: r.color, start: r.start, team: r.team })),
+  const freeColor = (rows, k) => RA2_COLORS.findIndex((_, c) => !rows.some((r, j) => j !== k && r.kind !== "closed" && r.color === c));
+  const sk = skirmishDialog(entries, start, from, {
+    cls: "ra2", status, columns: ["Side", "Colour", "Start", "Team"], aiPref: "ra2Ai", levelPref: "ra2Diff", level: "medium", levels: () => RA2_DIFFS.map(([d, t]) => [d, `${t} AI`]),
+    // every place gets its own colour, so the map and the table agree from the start
+    seat: (k) => { const mine = Math.max(0, store.cfg.ra2.color); return { side: k === 0 ? store.cfg.ra2.side : -1, color: k === 0 ? mine : k <= mine ? k - 1 : k, team: -1 }; },
+    place: (r) => (r.kind === "closed" || r.color < 0 ? -1 : RA2_PC[r.color]),
+    cells: (r, k, set, starts) => seatCells(k === 0 ? "you" : `place ${k + 1}`, r, starts, set),
+    change: (rows, k, patch) => {
+      if (patch.color >= 0) rows.forEach((o, j) => { if (j !== k && o.color === patch.color) o.color = rows[k].color; }); // taking a colour swaps it
+      if (patch.kind === "ai" && rows[k].kind === "closed") patch.color = freeColor(rows, k);
+    },
+    share: (m) => (ra2Shareable(m) ? fileOf(m.path) : null),
+    opened: (m) => prefs.set({ ra2Map: fileOf(m.path) }),
+    view: (m) => invoke("ra2_map_view", { file: fileOf(m.path) }),
+    facts: (m, v) => [...(v ? [`${v.cells_w} × ${v.cells_h}`] : []), playersText(!v ? m.players : v.info ? v.info.starts.length : 0), sizeText(m.size_kb)],
+    why: () => !store.cfg.ra2_engine ? "This build has no Red Alert 2 engine yet." : !store.cfg.ra2.game_dir ? "Find your game files first." : "",
+    play: (m, rows) => launchRa2({ map: fileOf(m.path), seed: 0, ...ra2RulesNow(),
+      players: rows.filter((r) => r.kind !== "closed").map((r) => ({ name: r.kind === "player" ? (store.cfg.player_name || store.cfg.default_player_name || "Player") : "", ...(r.kind === "ai" ? { ai: r.difficulty } : {}), side: r.side, color: r.color, start: r.start, team: r.team })) }),
+    options: (play) => [h("h3", { class: "ruleshead" }, "Rules"), ra2Rules(ra2RulesNow(), (p) => ra2SaveRules(p)), play],
+    foot: (send, close) => [status.el, h("div", { class: "row" }, send, close)],
   });
-  /** Why Play cannot start this setup yet ("" when it can). */
-  const why = () => !store.cfg.ra2_engine ? "This build has no Red Alert 2 engine yet." : !store.cfg.ra2.game_dir ? "Find your game files first."
-    : !errBox.hidden ? "Pick a map that can be read." : !view ? "Loading the map…" : !rows.length ? "This map has no start positions."
-    : !rows.some((r) => r.kind === "ai") ? "Give the computer at least one place." : "";
-  const play = h("button", { class: "btn primary big playbtn", onclick: async () => {
-    play.disabled = true;
-    prefs.set({ ra2Ai: rows.filter((r) => r.kind === "ai").length });
-    if (await launchRa2(setup())) finish(); else update();
-  } }, icon("play"), "Play skirmish");
-  function update() { const w = why(); play.disabled = !!w; status.set(w); }
-
-  const close = h("button", { class: "btn", onclick: () => finish() }, "Close");
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Skirmish setup" },
-    h("div", { class: "wizard mapviewer ra2" },
-      h("div", { class: "wiz-head mvhead" }, h("div", { class: "mvtitle" }, title, facts)),
-      h("div", { class: "wiz-body mapbody" },
-        h("div", { class: "mapcol" }, stage, h("div", { class: "mapnav" }, prev, position, next)),
-        h("div", { class: "mapside" },
-          h("div", { class: "sidehead" }, h("h3", {}, "Players"), summary), table, note, errBox,
-          h("h3", { class: "ruleshead" }, "Rules"), ra2Rules(ra2RulesNow(), (p) => ra2SaveRules(p)),
-          play)),
-      h("div", { class: "wiz-foot" }, status.el, h("div", { class: "row" }, sendBtn, close))));
-  const onKey = (e) => {
-    if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
-    if (e.key === "Escape") finish(); else if (e.key === "ArrowLeft") step(-1); else if (e.key === "ArrowRight") step(1);
-  };
-  let shrink = null;
-  function finish() { document.removeEventListener("keydown", onKey); shrink(() => overlay.remove()); }
-  document.addEventListener("keydown", onKey);
-  document.getElementById("root").append(overlay);
-  backdropCloses(overlay, finish);
-  shrink = growFrom(overlay, from);
-  ra2FlagArt().then(() => { if (rows.length) draw(); }); // the official side flags arrive a moment later; redraw then
-  load();
-  close.focus();
+  ra2FlagArt().then(sk.draw); // the official side flags arrive a moment later
 }
 
 /** Maps that came out of the game's own archives (the extracted catalogue) are on everyone's computer: nothing to send. */
 const ra2Shareable = (m) => !/[\\/]maps-cache[\\/]/.test(String(m.path));
-/** Red Alert 2's map list: search, player chips, sort, one row per map. On the Maps page each row has Skirmish and Send.
- *  With `room` (the Multiplayer page's lobby card) only maps with starts are listed, with Send, and Use for the host.
- *  The list is read when it opens and again whenever the window is focused again. */
+/** Red Alert 2's maps: everything in the map folder and the game. */
 function ra2MapList(room = null, onReload = null) {
-  const LIMIT = 150;
-  let maps = [], q = "", pf = "", sortBy = "name", shown = LIMIT;
-  const search = h("input", { type: "text", placeholder: "Search maps by name", "aria-label": "Search maps by name", oninput: () => { q = search.value.trim().toLowerCase(); shown = LIMIT; draw(); } });
-  const searchClear = h("button", { class: "searchclear", "aria-label": "Clear the search", hidden: true, onclick: () => { q = ""; search.value = ""; shown = LIMIT; draw(); search.focus(); } }, "×");
-  const chips = h("div", { class: "chips", role: "group", "aria-label": "Number of players" });
-  const sortSel = h("select", { "aria-label": "Sort maps", onchange: () => { sortBy = sortSel.value; shown = LIMIT; draw(); } },
-    new Option("Name", "name"), new Option("Fewest players", "players"), new Option("Most players", "players-desc"), new Option("Largest file", "size"));
-  const result = h("p", { class: "muted small mapresult", role: "status" });
-  const clear = h("button", { class: "btn small ghost", hidden: true, onclick: () => { q = ""; pf = ""; search.value = ""; shown = LIMIT; draw(); } }, "Clear filters");
-  const list = h("div", { class: "maplist" });
-  const empty = h("div", { class: "listempty", role: "status", hidden: true });
-  const more = h("button", { class: "btn small", hidden: true, onclick: () => { shown += LIMIT; draw(); } }, "Show more");
-  const auto = room && shareAutoAccept(); // a guest's "take the host's maps" switch, under the list
-  const roomFoot = room && h("div", { class: "listfoot" }, auto.el);
-  const tips = mapTips((m) => invoke("ra2_map_view", { file: fileOf(m.path) }), (m) => m.path);
-  const byName = (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-  const base = () => maps.filter((m) => (!q || m.name.toLowerCase().includes(q)) && !(room && m.players < 2));
-  const visible = () => {
-    const v = base().filter((m) => pf === "" || m.players === Number(pf));
-    if (sortBy === "size") v.sort((a, b) => b.size_kb - a.size_kb || byName(a, b));
-    else if (sortBy.startsWith("players")) { const d = sortBy === "players" ? 1 : -1; v.sort((a, b) => d * (a.players - b.players) || byName(a, b)); }
-    else v.sort(byName);
-    return v;
-  };
-  function drawChips() {
-    // only the player counts that the search leaves, so a chip never leads to nothing
-    const have = new Map();
-    for (const m of base()) have.set(m.players, (have.get(m.players) || 0) + 1);
-    if (pf !== "" && !have.has(Number(pf))) pf = "";
-    const chip = (value, label) => h("button", { class: "chip", "aria-pressed": String(pf === value), onclick: () => { pf = value; shown = LIMIT; draw(); } }, label);
-    fill(chips, h("span", { class: "muted small chiplabel" }, "Players"), chip("", "Any"),
-      ...[...have.keys()].sort((a, b) => a - b).map((n) => {
-        const c = chip(String(n), [n < 2 ? "Solo" : String(n), h("span", { class: "chipcount", "aria-hidden": "true" }, String(have.get(n)))]);
-        const what = `${have.get(n)} ${n < 2 ? "solo" : n + "-player"} map${have.get(n) === 1 ? "" : "s"}`;
-        c.title = what; c.setAttribute("aria-label", what);
-        return c;
-      }));
-  }
-  const nameOf = (m) => { const n = h("span", { class: "mapname" }, m.name); tips.attach(n, m); return n; };
-  function draw() {
-    const v = visible(), total = base().length;
-    drawChips();
-    result.textContent = total ? (v.length === total ? `${total} map${total === 1 ? "" : "s"}` : `${v.length} of ${total} maps`) : "";
-    clear.hidden = !(q || pf !== "");
-    searchClear.hidden = !q;
-    empty.hidden = !!v.length; list.hidden = !v.length;
-    fill(empty, maps.length
-      ? [h("strong", {}, "No maps match"), h("span", { class: "muted small" }, q ? `Nothing is called “${search.value.trim()}” with these filters.` : "No map fits these filters."), h("button", { class: "btn small", onclick: () => clear.click() }, "Clear filters")]
-      : room ? [h("strong", {}, "No maps yet"), h("span", { class: "muted small" }, "Install the community packs on the Maps page."), h("button", { class: "btn small", onclick: () => go("maps") }, "Open Maps")]
-      : [h("strong", {}, "No maps yet"), h("span", { class: "muted small" }, "Install the community packs below, or put .map, .mpr and .yrm files in your map folder.")]);
-    if (room) {
-      const host = room.host(), chosen = room.chosen();
-      roomFoot.hidden = host;
-      fill(list, v.slice(0, shown).map((m) => {
-        const file = fileOf(m.path), on = file === chosen;
-        const use = h("button", { class: "btn small", "aria-label": `Use ${m.name} for the room`, onclick: async () => {
-          use.disabled = true;
-          if (await room.use(m)) say(`${m.name} is the room's map`, "ok"); else use.disabled = false;
-        } }, "Use");
-        return h("div", { class: "maprow room" + (on ? " chosen" : "") },
-          h("span", { class: "maptext" }, nameOf(m)),
-          h("span", { class: "small mapplayers" }, `${m.players} players`),
-          h("span", { class: "rowacts" }, ra2Shareable(m) ? shareButton(file) : null, !host ? null : on ? pill("Room's map", "ok") : use));
-      }));
-    } else fill(list, v.slice(0, shown).map((m) => h("div", { class: "maprow ra2" + (ra2Shareable(m) ? " sharable" : "") },
-      h("span", { class: "maptext" }, nameOf(m)),
-      h("span", { class: "small mapplayers" }, m.players >= 2 ? `${m.players} players` : "Solo"),
-      h("span", { class: "muted small mapsize" }, sizeText(m.size_kb)),
-      m.players >= 2 ? h("button", { class: "btn small", "aria-label": `Set up a skirmish on ${m.name}`, title: "Choose countries, colours, teams and start positions", onclick: (e) => { const list = playable(v); openRa2Skirmish(list, list.indexOf(m), e.currentTarget); } }, icon("play"), "Skirmish") : h("span", {}),
-      ra2Shareable(m) ? shareButton(fileOf(m.path)) : null)));
-    more.hidden = v.length <= shown;
-    more.textContent = `Show more (${v.length - shown} left)`;
-  }
-  async function reload(first) {
-    if (first) fill(empty, h("div", { class: "maps-skel", "aria-hidden": "true" }, skeletonLines(6)), h("span", { class: "sr", role: "status" }, "Reading your maps")), empty.hidden = false, list.hidden = true;
-    maps = await loadRa2Maps();
-    draw();
-    if (onReload) onReload();
-  }
+  const maps = mapList({
+    load: async () => { store.ra2Maps = await invoke("ra2_maps").catch((e) => { store.ra2Maps = []; throw e; }).finally(() => { if (onReload) onReload(); }); },
+    maps: () => store.ra2Maps || [], view: (m) => invoke("ra2_map_view", { file: fileOf(m.path) }), id: (m) => fileOf(m.path), players: (m) => m.players,
+    share: (m) => (ra2Shareable(m) ? fileOf(m.path) : null), row: () => ({ cls: "ra2" }),
+    skirmishTitle: "Choose countries, colours, teams and start positions", canSkirmish: (m) => m.players >= 2,
+    skirmish: (m, v, from) => { const list = playable(v); openRa2Skirmish(list, list.indexOf(m), from); },
+    none: "Install the community packs below, or put .map, .mpr and .yrm files in your map folder.", noneRoom: "Install the community packs on the Maps page.",
+    lobby: "lobby", edit: () => room.host(), autoHidden: () => room.host(),
+  }, room);
   // The folder can change while the launcher is in the background (a download, a copied map): look again on return.
-  const onFocus = () => reload(false);
-  window.addEventListener("focus", onFocus);
-  window.addEventListener("maps-changed", onFocus); // a map was sent to us
-  // the room's map or its host changed: the rows say so (the lobby is polled every second, so only on a change)
-  let roomSig = "";
-  const onRoom = () => { const k = `${room.host()}|${room.chosen()}`; if (k !== roomSig) { roomSig = k; draw(); } };
-  if (room) window.addEventListener("lobby", onRoom);
-  reload(true);
-  const el = h("div", { class: "organiser" + (room ? " room" : "") },
-    room ? null : h("h2", {}, "Your maps"),
-    h("div", { class: "organiser-bar" }, h("div", { class: "searchbox" }, search, searchClear), room ? chips : null),
-    room ? null : chips,
-    h("div", { class: "listbox" },
-      h("div", { class: "listhead" }, h("div", { class: "row" }, result, clear), h("label", { class: "sortpick" }, h("span", { class: "muted small" }, "Sort by"), sortSel)),
-      list, empty, room ? roomFoot : null),
-    h("div", { class: "row center" }, more));
-  /** Bring the list into view with the search ready (the lobby card's Change map). */
-  const find = () => { el.scrollIntoView({ behavior: scrollMotion(), block: "start" }); search.focus({ preventScroll: true }); };
-  return { el, find, reload: () => reload(false), dispose: () => { tips.remove(); window.removeEventListener("focus", onFocus); window.removeEventListener("maps-changed", onFocus); window.removeEventListener("lobby", onRoom); if (auto) auto.dispose(); } };
+  window.addEventListener("focus", maps.reload);
+  return { ...maps, dispose: () => { maps.dispose(); window.removeEventListener("focus", maps.reload); } };
 }
 /** Maps for Red Alert 2, laid out like the Generals page: the list, then a "Get more maps" card. */
 function ra2MapsPage() {
@@ -3468,42 +3313,19 @@ function shell() {
 }
 
 // ---------------------------------------------------------------- first-run wizard
-let wizardEl = null;
-function closeWizard() { wizardEl && wizardEl.remove(); wizardEl = null; }
+let wizardEl = null; // the open wizard's dialog
+function closeWizard() { if (wizardEl) wizardEl.close(); wizardEl = null; }
 
-function openWizard() {
-  closeWizard();
-  if (isRa2()) return openRa2Wizard();
-  const steps = ["Welcome", "Game files", "Display", "Mods", "Maps", "Ready"];
-  const w = { i: 0, filesOk: !!store.cfg.game_dir, dispose: null };
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Set up Rallypoint" });
-  wizardEl = overlay;
-  document.getElementById("root").append(overlay);
-
-  const finish = async (then) => {
-    await invoke("set_setup_done", { done: true }).catch(() => {});
-    store.cfg.setup_done = true;
-    w.dispose && w.dispose();
-    closeWizard();
-    go("play");
-    updateSidebar();
-    then && then();
-  };
-
-  function body(step) {
-    w.dispose = null;
-    if (step === 0) {
-      return h("div", { class: "stack" }, h("div", { class: "intro" }, h("img", { src: "logo.png", alt: "" }),
-        h("div", { class: "stack" }, h("h1", {}, "Set up Rallypoint"),
-          h("p", { class: "muted" }, "Rallypoint runs Command & Conquer: Generals – Zero Hour on your Mac or PC, at any screen size. It needs your own copy of the game. This takes about two minutes and everything can be changed later."),
-          h("ol", { class: "checklist" }, h("li", {}, "Find or download your game files"), h("li", {}, "Choose your screen size"), h("li", {}, "Add mods and maps, if you want them")))), wizardGamePick("generals"));
-    }
-    if (step === 1) {
-      const panel = gameFilesPanel((ok) => { w.filesOk = ok; nav(); });
-      w.dispose = panel.dispose;
-      return h("div", { class: "stack" }, h("h2", {}, "Your game files"), h("p", { class: "muted" }, "Rallypoint needs your own copy of Zero Hour (the folder with INIZH.big). If you have it on Steam it's found automatically; otherwise point to it or download it below."), panel.el);
-    }
-    if (step === 2) {
+/** What each game's setup says and asks. `steps` sit between Game files and Ready, as [name, build(w)]; `w` lasts while the
+ *  wizard is open, and a step that has something to stop sets `w.dispose`. */
+const WIZARDS = {
+  generals: {
+    done: () => { store.cfg.setup_done = true; return invoke("set_setup_done", { done: true }); },
+    art: () => h("img", { src: "logo.png", alt: "" }), title: "Set up Rallypoint",
+    intro: "Rallypoint runs Command & Conquer: Generals – Zero Hour on your Mac or PC, at any screen size. It needs your own copy of the game. This takes about two minutes and everything can be changed later.",
+    todo: ["Find or download your game files", "Choose your screen size", "Add mods and maps, if you want them"],
+    files: "Rallypoint needs your own copy of Zero Hour (the folder with INIZH.big). If you have it on Steam it's found automatically; otherwise point to it or download it below.",
+    steps: [["Display", () => {
       const nat = nativeRes(), p = prefs.get();
       const resSel = h("select", { "aria-label": "Resolution", onchange: () => prefs.set({ res: resSel.value }) },
         new Option(`Native (${nat.w} × ${nat.h})`, "native"), ...[[3840, 2160], [2560, 1440], [1920, 1080], [1600, 900], [1280, 720]].filter(([x]) => x < nat.w).map(([x, y]) => new Option(`${x} × ${y}`, `${x}x${y}`)));
@@ -3519,92 +3341,35 @@ function openWizard() {
         h("label", { class: "switch" }, fs, "Fullscreen"),
         h("label", { class: "switch" }, cam, "Higher camera"),
         note);
-    }
-    if (step === 3) {
+    }], ["Mods", (w) => {
       const box = h("div", { class: "stack" });
       const render = () => fill(box, store.mods.catalog.map((m) => modCard(m, true)));
       refreshers.add(render); render();
       w.dispose = () => refreshers.delete(render);
       return h("div", { class: "stack" }, h("h2", {}, "Mods (optional)"), h("p", { class: "muted" }, "Mods change the game. Get one now, or add any later from the Mods tab, where you can also drop in your own."), box);
-    }
-    if (step === 4) {
+    }], ["Maps", (w) => {
       const panel = mapsCard();
       w.dispose = panel.dispose;
       return h("div", { class: "stack" }, h("h2", {}, "Maps (optional)"),
-        h("p", { class: "muted" }, "Zero Hour comes with a few maps. These packs from GenTool's download page add the ranked 1v1, 2v2 and 3v3 maps that most online players use. You can add more any time from the Mods tab."), panel.el);
-    }
-    const pr = prefs.get(), nat = nativeRes();
-    return h("div", { class: "stack" }, h("h1", {}, "Ready to play"),
-      h("dl", { class: "summary" },
-        h("dt", {}, "Game files"), h("dd", {}, store.cfg.game_dir || "not set yet"),
-        h("dt", {}, "Display"), h("dd", {}, (pr.res === "native" ? `Native ${nat.w} × ${nat.h}` : pr.res.replace("x", " × ")) + (pr.fs ? ", fullscreen" : ", windowed") + (store.mods.other.some((o) => o.folder === ICON_FOLDER) ? ", sharp icons" : "") + (pr.camera ? ", higher camera" : "")),
-        h("dt", {}, "Game"), h("dd", {}, [selectedGame().name, ...selectedExtras()].join(", ")),
-        h("dt", {}, "Maps"), h("dd", {}, store.maps && store.maps.count ? `${store.maps.count} installed` : "none added")),
-      h("p", { class: "muted small" }, "To play with friends, open the Online tab and enter a server and room."), otherGameOffer(finish),
-      h("div", { class: "row" }, h("button", { class: "btn primary big", onclick: () => finish() }, icon("play"), "Open Rallypoint"), h("button", { class: "btn big", onclick: () => finish(() => go("mods")) }, "Browse mods")));
-  }
-
-  let nextBtn, backBtn;
-  function nav() {
-    if (!nextBtn) return;
-    nextBtn.disabled = w.i === 1 && !w.filesOk;
-    nextBtn.textContent = ["Start setup", "Use these game files", "Continue to mods", "Continue to maps", "Review"][w.i] || "Continue";
-    backBtn.hidden = w.i === 0;
-  }
-  function render() {
-    w.dispose && w.dispose();
-    nextBtn = h("button", { class: "btn primary", onclick: () => { w.i++; render(); } }, "Continue");
-    backBtn = h("button", { class: "btn", onclick: () => { w.i--; render(); } }, "Back");
-    const last = w.i === steps.length - 1;
-    overlay.replaceChildren(h("div", { class: "wizard" },
-      h("div", { class: "wiz-head" }, h("div", { class: "row between" }, h("span", { class: "muted small" }, `Step ${w.i + 1} of ${steps.length}: ${steps[w.i]}`), last ? null : h("button", { class: "btn small ghost", onclick: () => finish() }, "Skip setup")),
-        h("div", { class: "chevs", role: "img", "aria-label": `Step ${w.i + 1} of ${steps.length}` }, steps.map((_, k) => h("i", { class: k < w.i ? "done" : k === w.i ? "now" : "" })))),
-      h("div", { class: "wiz-body" }, body(w.i)),
-      h("div", { class: "wiz-foot" }, backBtn, last ? h("span") : nextBtn)));
-    nav();
-  }
-  render();
-}
-
-/** First run for Red Alert 2: same shape as the Generals wizard (welcome, files, display, maps, ready). */
-function openRa2Wizard() {
-  const steps = ["Welcome", "Game files", "Display", "Maps", "Ready"];
-  const w = { i: 0, filesOk: !!store.cfg.ra2.game_dir, dispose: null, mapsNote: "" };
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Set up Red Alert 2" });
-  wizardEl = overlay;
-  document.getElementById("root").append(overlay);
-
-  const finish = async (then) => {
-    await invoke("set_ra2_setup_done", { done: true }).catch(() => {});
-    store.cfg.ra2.setup_done = true;
-    w.dispose && w.dispose();
-    closeWizard();
-    go("play");
-    updateSidebar();
-    then && then();
-  };
-
-  function body(step) {
-    w.dispose = null;
-    if (step === 0) {
-      return h("div", { class: "stack" }, h("div", { class: "intro" }, gameTile("ra2"),
-        h("div", { class: "stack" }, h("h1", {}, `Set up ${RA2_NAME}`),
-          h("p", { class: "muted" }, "Needs your own copy of the game. About a minute; change anything later in Settings."),
-          h("ol", { class: "checklist" },
-            h("li", {}, "Find or download your game files"),
-            h("li", {}, "Choose your screen size"),
-            h("li", {}, "Add community maps (optional)")))), wizardGamePick("ra2"));
-    }
-    if (step === 1) {
-      const panel = gameFilesPanel((ok) => { w.filesOk = ok; nav(); }, "ra2");
-      w.dispose = panel.dispose;
-      return h("div", { class: "stack" }, h("h2", {}, "Your game files"),
-        h("p", { class: "muted" }, "Choose the folder with your game, or download it from Steam below. Steam and EA installs are found for you."), panel.el);
-    }
-    if (step === 2) {
-      return h("div", { class: "stack" }, h("h2", {}, "Display"), ra2DisplayFields(null));
-    }
-    if (step === 3) {
+        h("p", { class: "muted" }, "Zero Hour comes with a few maps. These packs from GenTool's download page add the ranked 1v1, 2v2 and 3v3 maps that most online players use. You can add more any time on the Maps page."), panel.el);
+    }]],
+    summary: () => {
+      const pr = prefs.get(), nat = nativeRes();
+      return [
+        ["Display", (pr.res === "native" ? `Native ${nat.w} × ${nat.h}` : pr.res.replace("x", " × ")) + (pr.fs ? ", fullscreen" : ", windowed") + (store.mods.other.some((o) => o.folder === ICON_FOLDER) ? ", sharp icons" : "") + (pr.camera ? ", higher camera" : "")],
+        ["Game", [selectedGame().name, ...selectedExtras()].join(", ")],
+        ["Maps", store.maps && store.maps.count ? `${store.maps.count} installed` : "none added"]];
+    },
+    tip: "To play with friends, open the Online tab and enter a server and room.",
+    browse: "mods",
+  },
+  ra2: {
+    done: () => { store.cfg.ra2.setup_done = true; return invoke("set_ra2_setup_done", { done: true }); },
+    art: () => gameTile("ra2"), title: `Set up ${RA2_NAME}`,
+    intro: "Needs your own copy of the game. About a minute; change anything later in Settings.",
+    todo: ["Find or download your game files", "Choose your screen size", "Add community maps (optional)"],
+    files: "Choose the folder with your game, or download it from Steam below. Steam and EA installs are found for you.",
+    steps: [["Display", () => h("div", { class: "stack" }, h("h2", {}, "Display"), ra2DisplayFields(null))], ["Maps", (w) => {
       const note = h("p", { class: "muted small", role: "status" }, w.mapsNote);
       const install = h("button", { class: "btn primary", onclick: async () => {
         install.disabled = true;
@@ -3632,39 +3397,53 @@ function openRa2Wizard() {
       return h("div", { class: "stack" }, h("h2", {}, "Maps (optional)"),
         h("p", { class: "muted" }, "Extra classic multiplayer maps. Skip if you only want the ones that came with the game."),
         h("div", { class: "row" }, install), note);
-    }
-    const r = store.cfg.ra2;
-    return h("div", { class: "stack" }, h("h1", {}, "Ready to play"),
-      h("dl", { class: "summary" },
-        h("dt", {}, "Game files"), h("dd", {}, r.game_dir || "not set yet"),
-        h("dt", {}, "Display"), h("dd", {}, ra2DisplayLabel(r, nativeRes())),
-        h("dt", {}, "Maps"), h("dd", {}, w.mapsNote || "add packs later from Maps")), otherGameOffer(finish),
-      h("div", { class: "row" },
-        h("button", { class: "btn primary big", onclick: () => finish() }, icon("play"), "Open Rallypoint"),
-        h("button", { class: "btn big", onclick: () => finish(() => go("maps")) }, "Browse maps")));
-  }
+    }]],
+    summary: (w) => [["Display", ra2DisplayLabel(store.cfg.ra2, nativeRes())], ["Maps", w.mapsNote || "add packs later from Maps"]],
+    browse: "maps",
+  },
+};
 
-  let nextBtn, backBtn;
-  function nav() {
-    if (!nextBtn) return;
-    nextBtn.disabled = w.i === 1 && !w.filesOk;
-    nextBtn.textContent = ["Start setup", "Use these game files", "Continue to maps", "Review"][w.i] || "Continue";
-    backBtn.hidden = w.i === 0;
-  }
+/** First run: welcome, game files, the game's own steps, ready. */
+function openWizard() {
+  closeWizard();
+  const game = isRa2() ? "ra2" : "generals", g = WIZARDS[game], dir = () => (game === "ra2" ? store.cfg.ra2 : store.cfg).game_dir;
+  const w = { i: 0, filesOk: !!dir(), dispose: null, mapsNote: "" };
+  const finish = async (then) => {
+    await g.done().catch(() => {});
+    closeWizard();
+    go("play");
+    updateSidebar();
+    then && then();
+  };
+  const steps = [["Welcome", () => h("div", { class: "stack" }, h("div", { class: "intro" }, g.art(),
+    h("div", { class: "stack" }, h("h1", {}, g.title), h("p", { class: "muted" }, g.intro),
+      h("ol", { class: "checklist" }, g.todo.map((t) => h("li", {}, t))))), wizardGamePick(game))],
+  ["Game files", () => {
+    const panel = gameFilesPanel((ok) => { w.filesOk = ok; nextBtn.disabled = w.i === 1 && !ok; }, game);
+    w.dispose = panel.dispose;
+    return h("div", { class: "stack" }, h("h2", {}, "Your game files"), h("p", { class: "muted" }, g.files), panel.el);
+  }],
+  ...g.steps,
+  ["Ready", () => h("div", { class: "stack" }, h("h1", {}, "Ready to play"),
+    h("dl", { class: "summary" }, [["Game files", dir() || "not set yet"], ...g.summary(w)].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+    g.tip ? h("p", { class: "muted small" }, g.tip) : null, otherGameOffer(finish),
+    h("div", { class: "row" }, h("button", { class: "btn primary big", onclick: () => finish() }, icon("play"), "Open Rallypoint"), h("button", { class: "btn big", onclick: () => finish(() => go(g.browse)) }, `Browse ${g.browse}`)))]];
+
+  let nextBtn;
+  const stop = () => { if (w.dispose) w.dispose(); w.dispose = null; };
+  const move = (d) => () => { w.i += d; render(); };
   function render() {
-    w.dispose && w.dispose();
-    nextBtn = h("button", { class: "btn primary", onclick: () => { w.i++; render(); } }, "Continue");
-    backBtn = h("button", { class: "btn", onclick: () => { w.i--; render(); } }, "Back");
-    const last = w.i === steps.length - 1;
-    overlay.replaceChildren(h("div", { class: "wizard" },
-      h("div", { class: "wiz-head" }, h("div", { class: "row between" },
-        h("span", { class: "muted small" }, `Step ${w.i + 1} of ${steps.length}: ${steps[w.i]}`),
-        last ? null : h("button", { class: "btn small ghost", onclick: () => finish() }, "Skip setup")),
-        h("div", { class: "chevs", role: "img", "aria-label": `Step ${w.i + 1} of ${steps.length}` },
-          steps.map((_, k) => h("i", { class: k < w.i ? "done" : k === w.i ? "now" : "" })))),
-      h("div", { class: "wiz-body" }, body(w.i)),
-      h("div", { class: "wiz-foot" }, backBtn, last ? h("span") : nextBtn)));
-    nav();
+    stop();
+    const { i } = w, last = i === steps.length - 1, at = `Step ${i + 1} of ${steps.length}`;
+    nextBtn = h("button", { class: "btn primary", onclick: move(1) },
+      i === 0 ? "Start setup" : i === 1 ? "Use these game files" : i < steps.length - 2 ? `Continue to ${steps[i + 1][0].toLowerCase()}` : "Review");
+    const body = steps[i][1](w);
+    nextBtn.disabled = i === 1 && !w.filesOk;
+    const box = dialogBox("", [
+      h("div", { class: "row between" }, h("span", { class: "muted small" }, `${at}: ${steps[i][0]}`), last ? null : h("button", { class: "btn small ghost", onclick: () => finish() }, "Skip setup")),
+      h("div", { class: "chevs", role: "img", "aria-label": at }, steps.map((_, k) => h("i", { class: k < i ? "done" : k === i ? "now" : "" })))],
+    body, [h("button", { class: "btn", hidden: i === 0, onclick: move(-1) }, "Back"), last ? h("span") : nextBtn]);
+    if (wizardEl) wizardEl.show(box); else wizardEl = openDialog(box, { dismiss: "none", onClose: stop });
   }
   render();
 }
@@ -3707,28 +3486,12 @@ function renderNotes(text) {
   return root;
 }
 
-/** Shown once, on the first start after an update. */
-function showWhatsNew(w) {
-  const close = () => overlay.remove();
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": `What's new in ${w.version}` },
-    h("div", { class: "wizard whatsnew" },
-      h("div", { class: "wiz-head" }, h("h2", {}, `Rallypoint ${w.version}`), h("p", { class: "muted small" }, "You're up to date. Here's what changed.")),
-      h("div", { class: "wiz-body" }, renderNotes(w.notes)),
-      h("div", { class: "wiz-foot" }, h("span"), h("button", { class: "btn primary", onclick: close }, "Continue"))));
-  document.getElementById("root").append(overlay);
-  backdropCloses(overlay, close);
-}
-
-/** The release notes shipped with this version (the last three releases), opened from Settings > Updates. */
-function showChangelog(notes, title = "Changelog") {
-  const close = () => overlay.remove();
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": title },
-    h("div", { class: "wizard whatsnew" },
-      h("div", { class: "wiz-head" }, h("h2", {}, title)),
-      h("div", { class: "wiz-body" }, renderNotes(notes)),
-      h("div", { class: "wiz-foot" }, h("span"), h("button", { class: "btn primary", onclick: close }, "Close"))));
-  document.getElementById("root").append(overlay);
-  backdropCloses(overlay, close);
+/** Release notes: the ones shipped with this version (Settings > Updates), an offered release's, or what an update changed. */
+function showChangelog(notes, title = "Changelog", sub = "", action = "Close") {
+  const dialog = openDialog(dialogBox("whatsnew",
+    [h("h2", {}, title), sub ? h("p", { class: "muted small" }, sub) : null],
+    renderNotes(notes),
+    [h("span"), h("button", { class: "btn primary", onclick: () => dialog.close() }, action)]));
 }
 
 // ---------------------------------------------------------------- start
@@ -3759,7 +3522,7 @@ async function start() {
   if (store.cfg.check_updates !== false) checkUpdate();
   // A launcher left open still hears about a release: look again every six hours.
   setInterval(() => { if (store.cfg.check_updates !== false) checkUpdate(true); }, 6 * 3600 * 1000);
-  invoke("whats_new_take").then((w) => { if (w) showWhatsNew(w); }).catch(() => {});
+  invoke("whats_new_take").then((w) => { if (w) showChangelog(w.notes, `Rallypoint ${w.version}`, "You're up to date. Here's what changed.", "Continue"); }).catch(() => {});
 
   // Dropping a file or folder on the window installs it as a mod.
   try {
