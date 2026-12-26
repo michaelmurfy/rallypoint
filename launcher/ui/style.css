@@ -104,29 +104,70 @@ progress, .pct { font-variant-numeric: tabular-nums; }
 main { --page: var(--c-play); overflow-y: auto; padding: 28px 32px 48px; scrollbar-color: var(--surface-2) transparent; }
 main[data-page="mods"] { --page: var(--c-mods); } main[data-page="maps"] { --page: var(--c-maps); } main[data-page="online"] { --page: var(--c-online); }
 main[data-page="settings"] { --page: var(--c-settings); } main[data-page="music"] { --page: var(--c-music); }
-.page { max-width: 1040px; display: grid; gap: 16px; }
+.page { max-width: 1120px; margin: 0 auto; display: grid; gap: 16px; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
 
 /* ---- surfaces ---- */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 20px; display: grid; gap: 16px; align-content: start; }
-/* the one rich moment: the game's own picture, with Play on the calm side of it */
-.hero { position: relative; overflow: hidden; display: grid; align-items: end; min-height: min(340px, 46vh); padding: 28px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
-.heroart { position: absolute; top: 0; right: 0; width: 74%; height: 100%; object-fit: cover; object-position: center 30%; opacity: 0; transition: opacity .6s var(--ease);
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 56%); mask-image: linear-gradient(to right, transparent, #000 56%); }
+/* the one rich moment: the game's own picture across the top of the page, melting into the ground under the first card.
+   It hangs on main, not on the page, so it reaches the window's edges whatever the page's width. */
+main { --fade: transparent; --clear: 46%; position: relative; --hero: clamp(320px, 48vh, 430px); }
+main[data-page="online"] { --hero: 250px; }
+/* a scene without a title in the middle can fill the width; the second position leaves out the logos in its corners */
+main[data-page="online"], :root[data-game="ra2"] main { --fade: rgba(0, 0, 0, .18); --clear: 64%; }
+main[data-page="online"] .heroart, :root[data-game="ra2"] .heroart { width: 100%; object-position: center 80%; }
+:root[data-game="ra2"] main[data-page="online"] .heroart { object-position: center 10%; }
+main:has(.backdrop.none) { --hero: 208px; }
+.backdrop { position: absolute; inset: 0 0 auto; height: calc(var(--hero) + 110px); overflow: hidden; }
+.heroart { position: absolute; inset: 0 0 0 auto; width: min(76%, 980px); height: 100%; object-fit: cover; object-position: center 22%; opacity: 0; transition: opacity .7s var(--ease);
+  -webkit-mask-image: linear-gradient(to bottom, #000 45%, transparent), linear-gradient(to right, var(--fade), #000 var(--clear)); -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(to bottom, #000 45%, transparent), linear-gradient(to right, var(--fade), #000 var(--clear)); mask-composite: intersect; }
 .heroart.shown { opacity: 1; }
-/* Red Alert 2 has a small logo on black, not a picture: shown whole, its black melting into the ground */
-:root[data-game="ra2"] .heroart { width: 50%; right: 24px; object-fit: contain; object-position: right center; mix-blend-mode: screen; -webkit-mask-image: none; mask-image: none; }
-/* dark in the light scheme too: both pictures are made for it */
+.hero { position: relative; display: grid; align-items: end; height: calc(var(--hero) - 28px); padding-bottom: 12px; }
+.page > .card { position: relative; }
+/* dark in the light scheme too, since the pictures are made for it: a band with an edge, instead of melting into white */
 @media (prefers-color-scheme: light) {
-  .hero { color-scheme: dark; --surface: #1b1313; --surface-2: #2a1f1f; --line: rgba(255, 230, 226, .16); --line-strong: rgba(255, 230, 226, .3); --text: #f4eeec; --muted: #b5a4a1; --accent: #c9302c; --rose: #ec938c; --warn-ink: #e9c35a; color: var(--text); }
+  .backdrop { height: var(--hero); background: #130d0d; }
+  .heroart { -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, .5), #000 45%), linear-gradient(to right, var(--fade), #000 var(--clear)); mask-image: linear-gradient(to top, rgba(0, 0, 0, .5), #000 45%), linear-gradient(to right, var(--fade), #000 var(--clear)); }
+  .hero { margin-bottom: 12px; padding-bottom: 28px; color-scheme: dark; --surface: #1b1313; --surface-2: #2a1f1f; --line: rgba(255, 230, 226, .16); --line-strong: rgba(255, 230, 226, .3); --text: #f4eeec; --muted: #b5a4a1; --accent: #c9302c; --rose: #ec938c; --warn-ink: #e9c35a; color: var(--text); }
+  :root[data-game="ra2"] .backdrop { background: #0b1019; }
   :root[data-game="ra2"] .hero { --surface: #111824; --surface-2: #1d2736; --text: #eef3fb; --muted: #a2afc2; --accent: #2a6ad4; --rose: #83b4f5; }
 }
-.herotext { position: relative; display: grid; gap: 4px; max-width: 46%; }
-.herotext h1 { font-size: 32px; line-height: 1.15; letter-spacing: -.02em; overflow-wrap: anywhere; }
-.heroact { margin-top: 16px; gap: 12px; }
+.herotext { display: grid; gap: 4px; max-width: 46%; }
+.hero h1 { font-size: 40px; line-height: 1.1; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.herotext .muted, .heroline, .hero .head-sub { color: color-mix(in srgb, var(--text) 78%, var(--muted)); }
+.hero .head-sub { font-size: 14px; }
+.heroact { margin-top: 18px; gap: 12px; }
 .herogame { width: auto; max-width: 230px; height: 44px; background-color: color-mix(in srgb, var(--surface) 88%, transparent); }
-.heroline { margin-top: 8px; font-size: 12.5px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
-@media (max-width: 760px) { .hero { min-height: 260px; padding: 20px; } .herotext { max-width: none; } .heroart { width: 100%; } .heroart.shown { opacity: .3; } }
+.heroline { margin-top: 10px; font-size: 12.5px; display: flex; gap: 10px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 1000px) { .hero h1 { font-size: 32px; } main[data-page="online"], :root[data-game="ra2"] main { --fade: rgba(0, 0, 0, .08); --clear: 88%; } }
+@media (max-width: 760px) { .heroart { width: 100%; } .herotext { max-width: none; } .heroart.shown { opacity: .55; } }
+
+/* choose who to play as, by face */
+.sidepicker { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 20px; }
+.sidebig { aspect-ratio: 1; border-radius: var(--r-btn); overflow: hidden; background: var(--bg); }
+.sideface { display: block; width: 100%; height: 100%; object-fit: cover; }
+.sideface.none, .rowface.none { display: grid; place-items: center; background: var(--surface-2); color: var(--muted); font-weight: 600; }
+.sidebig .sideface.none { font-size: 72px; }
+.sidemix { display: grid; grid-template-columns: repeat(3, 1fr); height: 100%; }
+.sidemix .sideface { aspect-ratio: 1; }
+.sideinfo { display: flex; flex-direction: column; justify-content: space-between; gap: 14px; min-width: 0; }
+.sidewords { display: grid; gap: 4px; align-content: start; min-height: 72px; }
+.sidewords h3 { font-size: 20px; line-height: 1.25; }
+.sidewords p:empty { display: none; }
+.sidegood { color: var(--gold); }
+.sidetiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); gap: 8px; }
+.sidetile { position: relative; aspect-ratio: 1; border-radius: var(--r-btn); overflow: hidden; cursor: pointer; background: var(--bg); }
+.sidetile input { position: absolute; opacity: 0; pointer-events: none; }
+.sidetile .sideface { opacity: .62; transition: opacity .16s var(--ease); font-size: 22px; }
+:root[data-game="ra2"] .sidetile .sideface { opacity: .85; }
+.sidetile:hover .sideface, .sidetile input:checked + .sideface, :root[data-game="ra2"] .sidetile:hover .sideface { opacity: 1; }
+.sidetile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .16s var(--ease); }
+.sidetile:has(input:checked)::after { box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 0 4px var(--surface); }
+.sidetile:has(input:focus-visible) { outline: 2px solid var(--rose); outline-offset: 2px; }
+@media (max-width: 860px) { .sidepicker { grid-template-columns: 1fr; } .sidebig { display: none; } .sidewords { min-height: 0; } }
+/* the same faces, small, in the skirmish and lobby tables */
+.rowface { width: 26px; height: 26px; flex: none; border-radius: 6px; object-fit: cover; font-size: 12px; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .row.pick > input { flex: 1; width: auto; min-width: 0; }
 .row.end { justify-content: flex-end; }
@@ -185,10 +226,10 @@ input[type=number] { width: 7em; }
 .tile-text b { overflow-wrap: anywhere; }
 .tile:has(input:focus-visible) { outline: 2px solid var(--rose); outline-offset: 2px; }
 /* one tick box: the extra mods and the map list */
-.tile input, .maprow input { appearance: none; flex: none; width: 18px; height: 18px; margin: 0; border-radius: 5px; border: 1.5px solid var(--muted); background: none; display: grid; place-items: center; cursor: pointer; transition: background .12s var(--ease), border-color .12s var(--ease); }
-.tile input::after, .maprow input::after { content: ""; width: 9px; height: 5px; border-left: 2px solid var(--accent-ink); border-bottom: 2px solid var(--accent-ink); transform: translateY(-1px) rotate(-45deg) scale(0); transition: transform .12s var(--ease); }
-.tile input:checked, .maprow input:checked { background: var(--accent); border-color: var(--accent); }
-.tile input:checked::after, .maprow input:checked::after { transform: translateY(-1px) rotate(-45deg) scale(1); }
+.tile input, .maprow input, .mapcard input { appearance: none; flex: none; width: 18px; height: 18px; margin: 0; border-radius: 5px; border: 1.5px solid var(--muted); background: none; display: grid; place-items: center; cursor: pointer; transition: background .12s var(--ease), border-color .12s var(--ease); }
+.tile input::after, .maprow input::after, .mapcard input::after { content: ""; width: 9px; height: 5px; border-left: 2px solid var(--accent-ink); border-bottom: 2px solid var(--accent-ink); transform: translateY(-1px) rotate(-45deg) scale(0); transition: transform .12s var(--ease); }
+.tile input:checked, .maprow input:checked, .mapcard input:checked { background: var(--accent); border-color: var(--accent); }
+.tile input:checked::after, .maprow input:checked::after, .mapcard input:checked::after { transform: translateY(-1px) rotate(-45deg) scale(1); }
 .maprow:has(input:focus-visible) { outline: 2px solid var(--rose); outline-offset: -2px; }
 progress { width: 100%; height: 6px; border-radius: 999px; overflow: hidden; border: 0; background: var(--surface-2); accent-color: var(--accent); }
 progress::-webkit-progress-bar { background: var(--surface-2); }
@@ -257,7 +298,7 @@ code { font: 12px ui-monospace, Menlo, Consolas, monospace; background: var(--bg
 
 /* ---- motion: short, ease-out, no overshoot; the reduced-motion rule below switches all of it off ---- */
 /* Only things built once per visit animate. Lists that refresh while you look at them (mods, the sidebar status) must not replay. */
-.page { animation: rise .2s var(--ease) both; }
+.page > :not(.backdrop) { animation: rise .2s var(--ease) both; } /* not the page: a moving page would carry the backdrop with it */
 .overlay { animation: fade .16s var(--ease); }
 .wiz-body { animation: step-in .2s var(--ease); }
 .wizard.whatsnew { animation: rise .22s var(--ease); }
@@ -321,6 +362,12 @@ input:disabled { opacity: .55; cursor: not-allowed; }
 .busy-overlay { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(2, 10, 13, .5); z-index: 15; animation: fade .16s var(--ease); transition: opacity .2s var(--ease); }
 .busy-overlay.leaving { opacity: 0; }
 .busy-card { display: flex; align-items: center; gap: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-float); box-shadow: var(--shadow); padding: 20px 26px; font-size: 16px; font-weight: 500; animation: rise .22s var(--ease); }
+/* starting a game: its own picture over the whole window */
+.busy-overlay.cinema { place-items: end start; background: #000; padding: 40px; }
+.busy-overlay.cinema > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; animation: settle 6s var(--ease) both;
+  -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, .25), #000 45%); mask-image: linear-gradient(to top, rgba(0, 0, 0, .25), #000 45%); }
+.busy-overlay.cinema .busy-card { position: relative; padding: 0; border: 0; background: none; box-shadow: none; color: #fff; font-size: 20px; }
+@keyframes settle { from { transform: scale(1.05); } to { transform: none; } }
 .spin.big { width: 24px; height: 24px; border-width: 3px; }
 .busy-overlay.updating { background: rgba(2, 10, 13, .82); z-index: 30; }
 .update-card { display: grid; justify-items: center; gap: 10px; width: min(420px, 90vw); text-align: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-float); box-shadow: var(--shadow); padding: 30px 34px; animation: rise .22s var(--ease); }
@@ -466,6 +513,25 @@ input:disabled { opacity: .55; cursor: not-allowed; }
 .listfoot { border-top: 1px solid var(--line); }
 .listhead select { width: auto; height: 28px; font-size: 12px; padding-right: 30px; background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; }
 .listbox .maplist { border: 0; border-radius: 0; max-height: max(420px, 56vh); }
+/* the maps as pictures */
+.maplist.gallery { grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 16px 14px; padding: 14px; }
+.mapcard { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.mapshot { position: relative; display: block; width: 100%; aspect-ratio: 3 / 2; padding: 0; border: 0; border-radius: var(--r-btn); overflow: hidden; background: var(--surface-2); color: #fff; font: inherit; cursor: pointer; }
+.mapshot::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line); }
+.mapthumb { display: block; width: 100%; height: 100%; opacity: 0; transition: opacity .25s var(--ease), transform .35s var(--ease); }
+.mapthumb.shown { opacity: 1; }
+.mapshot:not(:disabled):hover .mapthumb, .mapshot:focus-visible .mapthumb { transform: scale(1.04); }
+.shotcount, .shotgo { position: absolute; bottom: 8px; padding: 3px 8px; border-radius: 6px; background: rgba(12, 8, 8, .78); font-size: 12px; font-weight: 500; line-height: 1.4; }
+.shotcount { left: 8px; }
+.shotgo { right: 8px; display: flex; align-items: center; gap: 5px; background: var(--accent); color: var(--accent-ink); opacity: 0; transition: opacity .16s var(--ease); }
+.shotgo svg { width: 12px; height: 12px; }
+.mapshot:not(:disabled):hover .shotgo, .mapshot:focus-visible .shotgo { opacity: 1; }
+.mapshot:disabled { cursor: default; }
+.mapcard.off .mapthumb.shown { opacity: .38; }
+.mapcard.chosen .mapshot::after { box-shadow: inset 0 0 0 3px var(--accent); }
+.cardline { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.cardname { display: flex; align-items: flex-start; gap: 9px; flex: 1; min-width: 0; font-size: 13px; }
+label.cardname { cursor: pointer; }
 .maptext { display: grid; min-width: 0; line-height: 1.3; }
 .maptext .mapname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; justify-self: start; max-width: 100%; } /* just the words, so the hover picture only follows the title */
 .mapplayers { color: var(--text); min-width: 4.8em; text-align: right; }
@@ -552,6 +618,7 @@ input:disabled { opacity: .55; cursor: not-allowed; }
 .modrow .mod > .row.end { align-self: center; }
 /* a mod's two letters on its own colour (one of six, picked from its name) */
 .modtile { --hue: var(--c-mods); width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; font-weight: 600; font-size: 14px; background: color-mix(in srgb, var(--hue) 16%, var(--surface)); color: var(--hue); }
+img.modtile { padding: 0; object-fit: cover; }
 .modtile.hue0 { --hue: var(--c-play); } .modtile.hue1 { --hue: var(--c-mods); } .modtile.hue2 { --hue: var(--c-maps); }
 .modtile.hue3 { --hue: var(--c-online); } .modtile.hue4 { --hue: var(--c-settings); } .modtile.hue5 { --hue: var(--gold); }
 .modhead { margin: 8px 0 -4px; }
@@ -614,7 +681,7 @@ input:disabled { opacity: .55; cursor: not-allowed; }
   }
 }
 .app.leaving main > *, .app.leaving .nav { opacity: 0; transform: translateY(-4px); transition: opacity .15s ease-in, transform .15s ease-in; }
-.app.entering main > *, .app.entering .nav { animation: gameswap .3s var(--ease) both; }
+.app.entering .page > :not(.backdrop), .app.entering .nav { animation: gameswap .3s var(--ease) both; }
 .app.entering .nav:nth-child(4) { animation-delay: 20ms; } .app.entering .nav:nth-child(5) { animation-delay: 40ms; } .app.entering .nav:nth-child(6) { animation-delay: 60ms; } .app.entering .nav:nth-child(7) { animation-delay: 80ms; }
 @keyframes gameswap { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 

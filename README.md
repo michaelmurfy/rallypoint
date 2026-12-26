@@ -95,7 +95,7 @@ Rallypoint needs the folder with `INIZH.big` (that's Zero Hour's main data file)
 On the **Play** page:
 
 - **Play** opens the full game. With mods installed, pick which one beside it, and tick any extra mods below.
-- **Start skirmish** starts a match straight away with the opponents (1 to 3) and difficulty you choose.
+- **Start skirmish** starts a match straight away. Pick your general by their portrait, the number of opponents (1 to 3) and how hard they are.
 - The line under Play says which screen size it starts at (your screen's own by default). **Change** takes you to it.
 
 **Widescreen and HiDPI** are on by default: wide screens see more of the map instead of a zoomed-in one, and the menus, command bar and text scale together. Set `GEN_STRETCH=1` to get the original stretched look back. *Settings → Graphics* has camera distance and the community's high-quality graphics settings (your `Options.ini` is backed up first).
@@ -106,7 +106,7 @@ Rallypoint plays Red Alert 2 and Yuri's Revenge on a native port of the original
 
 1. Switch to Red Alert 2 with the game switcher in the sidebar. The whole launcher follows: Play, Maps, Online and Settings.
 2. Point Rallypoint at your game folder, or let it find the Steam install. It needs Yuri's Revenge: `ra2.mix`, `ra2md.mix`, `language.mix`, `multimd.mix` and a supported `gamemd.exe` (Steam, the EA app, or a CD patched to 1.001).
-3. Press **Play** for the game's own menu, or **Skirmish** on a map in **Maps**: choose Allied, Soviet, Yuri or a country, your opponents and their difficulty, then start.
+3. Press **Play** for the game's own menu, or pick your country right there and press **Start skirmish**. **Skirmish** on a map in **Maps** has every seat, team and start position.
 
 - **Skirmish:** every start position, team and computer level, played by the original game's own AI. **Stronger AI** (three levels) makes the computer build faster and cheaper and play at least at Normal or Brutal, using the game's own settings.
 - **Campaign:** **Play** opens the game's own main menu: the Allied and Soviet campaigns, saved games and the game's own options.

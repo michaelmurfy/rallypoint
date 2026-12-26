@@ -82,7 +82,7 @@ pub fn country_flags(game_dir: &Path) -> Result<Vec<Ra2Flag>, String> {
     Ok(out)
 }
 
-fn nested_archive(game_dir: &Path, archive: &str, inner: &str) -> Result<MixFile, String> {
+pub(crate) fn nested_archive(game_dir: &Path, archive: &str, inner: &str) -> Result<MixFile, String> {
     let path = resolve_file(game_dir, archive).ok_or_else(|| format!("{archive} is not in {}", game_dir.display()))?;
     MixFile::open(&path)?.open_nested(inner)
 }
@@ -553,7 +553,7 @@ fn decode_pcx(d: &[u8]) -> Result<Pcx, String> {
     Ok(Pcx { w, h, indices, palette })
 }
 
-fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
     for row in rgba.chunks(w as usize * 4) {
         raw.push(0); // filter: none

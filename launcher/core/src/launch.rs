@@ -74,7 +74,7 @@ pub fn splash_bitmap(mod_dir: &Path) -> Option<std::path::PathBuf> {
 
 /// The game's own picture for the Play page, as the bytes of a BMP. `layers` are the mod folders being played, base first
 /// (Shockwave, then Chaos on top). From the top layer down, each gives its loose loading picture, else a menu picture from
-/// its archives; then Zero Hour's `Install_Final.bmp` from the game folder. Read from the player's files at run time
+/// its archives; then Zero Hour's loading screen, else `Install_Final.bmp` from the game folder. Read from the player's files at run time
 /// (nothing of it ships with Rallypoint). Only a plain BMP of sane size, or a TGA that decodes.
 pub fn game_art(game_dir: &Path, layers: &[std::path::PathBuf]) -> Option<Vec<u8>> {
     let bmp = |path: &Path| -> Option<Vec<u8>> {
@@ -93,7 +93,7 @@ pub fn game_art(game_dir: &Path, layers: &[std::path::PathBuf]) -> Option<Vec<u8
             return Some(crate::mapview::to_bmp(&crate::mapview::crop_backdrop(&img)));
         }
     }
-    bmp(&game_dir.join("Install_Final.bmp"))
+    crate::pictures::title(game_dir).or_else(|| bmp(&game_dir.join("Install_Final.bmp")))
 }
 
 /// "Stronger AI" (0 off, 1 to 3): the engine's computer players build faster (structures, teams and rebuilds),

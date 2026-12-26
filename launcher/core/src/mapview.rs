@@ -333,11 +333,11 @@ pub fn crop_backdrop(img: &Image) -> Image {
     Image { w: w as u32, h: h as u32, rgba }
 }
 
-/// A 24-bit BMP of `img`, shrunk by two (box filter) while it is wider than 640 pixels: a picture for an `<img>`, which
+/// A 24-bit BMP of `img`, shrunk by two (box filter) while it is wider than 1024 pixels: a picture for an `<img>`, which
 /// cannot show a TGA.
 pub fn to_bmp(img: &Image) -> Vec<u8> {
     let (mut w, mut h, mut px) = (img.w as usize, img.h as usize, img.rgba.clone());
-    while w > 640 && w % 2 == 0 && h % 2 == 0 {
+    while w > 1024 && w % 2 == 0 && h % 2 == 0 {
         let mut out = Vec::with_capacity(w / 2 * h / 2 * 4);
         for y in 0..h / 2 {
             for x in 0..w / 2 {

@@ -173,10 +173,12 @@ function openDialog(box, { from = null, dismiss = "any", keys = null, onClose = 
   return { overlay, show, close };
 }
 
-/** A centred notice with a spinner for something that takes a moment and has no progress to show (starting the game). */
-function busyOverlay(text) {
+/** A notice with a spinner for something that takes a moment and has no progress to show (starting the game). With `art`
+ *  it is the game's picture over the whole window, so the wait already looks like the game. */
+function busyOverlay(text, art = null) {
   const label = h("span", {}, text);
-  const el = h("div", { class: "busy-overlay", role: "status", "aria-live": "polite" }, h("div", { class: "busy-card" }, h("span", { class: "spin big", "aria-hidden": "true" }), label));
+  const el = h("div", { class: "busy-overlay" + (art ? " cinema" : ""), role: "status", "aria-live": "polite" }, art ? h("img", { alt: "", src: art }) : null,
+    h("div", { class: "busy-card" }, h("span", { class: "spin big", "aria-hidden": "true" }), label));
   document.getElementById("root").append(el);
   return {
     set: (t) => { label.textContent = t; },
@@ -249,6 +251,7 @@ const prefs = {
 const refreshers = new Set(); // views that show mods re-render through these
 const notifyMods = () => refreshers.forEach((f) => f());
 async function loadMods() {
+  sideLists.clear(); modArt.clear(); // a mod may have changed on disk
   try { store.mods = await invoke("mods_list"); } catch (e) { say(errText(e), "bad"); }
   notifyMods();
 }
@@ -747,8 +750,42 @@ function mapTips(view, key) {
     target.addEventListener("mousemove", place);
     target.addEventListener("mouseleave", () => { token++; clearTimeout(timer); tip.hidden = true; });
   }
-  return { attach, remove: () => tip.remove() };
+  // The gallery's pictures: each is read when its card comes into view, three at a time.
+  let reading = 0;
+  const waiting = [];
+  function next() {
+    while (reading < 3 && waiting.length) {
+      const [canvas, m] = waiting.pop(); // the last one to come into view is what the player is looking at
+      if (!canvas.isConnected) continue;
+      reading++;
+      pictureOf(m).then((pic) => drawThumb(canvas, pic)).finally(() => { reading--; next(); });
+    }
+  }
+  const seen = new IntersectionObserver((list) => {
+    for (const e of list) if (e.isIntersecting) { seen.unobserve(e.target); waiting.push([e.target, maps.get(e.target)]); }
+    next();
+  }, { rootMargin: "200px" });
+  const maps = new WeakMap(); // canvas -> its map
+  function drawThumb(canvas, pic) {
+    canvas.classList.add(pic ? "shown" : "none");
+    if (!pic) return;
+    // the whole map fills the card: the picture is square, the map may not be
+    const w = canvas.width, hh = canvas.height, scale = Math.max(w / pic.ratio, hh), pw = pic.ratio * scale;
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(pic.bmp, (w - pw) / 2, (hh - scale) / 2, pw, scale);
+  }
+  function thumb(m) {
+    const canvas = h("canvas", { class: "mapthumb", width: 360, height: 240, "aria-hidden": "true" });
+    if (pictures.has(key(m))) drawThumb(canvas, pictures.get(key(m)));
+    else { maps.set(canvas, m); seen.observe(canvas); }
+    return canvas;
+  }
+  return { attach, thumb, remove: () => { tip.remove(); seen.disconnect(); } };
 }
+
+/** A general's face in front of what names them, in the skirmish and lobby tables. */
+const withFace = (sides, id, el) => h("div", { class: "sidecell" }, sideFace(sides.find((x) => x.id === id), "rowface"), el);
 
 /** What both skirmish dialogs are made of: the map picture with its starts (arrows step through the list the dialog was
  *  opened from), the player table beside it, Play and the footer. `g` is what the game adds. A row is { kind: "player" | "ai" |
@@ -893,7 +930,7 @@ function openMapViewer(entries, start, onChange, from) {
   const listedRow = h("label", { class: "switch" }, listed, "Show in the game's map list");
   async function loadGenerals() {
     const args = { gameDir: store.cfg.game_dir, modFolders: launchFolders() };
-    generals = await invoke("skirmish_generals", args).catch(() => []);
+    generals = await sidesOf(args.modFolders);
     // the computer levels as this game names them (a mod may rename them: Chaos has "Noob Army" and "Turbo Death Army")
     const names = await invoke("skirmish_ai_names", args).catch(() => []);
     levels = LEVELS.map(([id, plain], k) => [id, names[k] || plain]);
@@ -908,9 +945,9 @@ function openMapViewer(entries, start, onChange, from) {
   gameSel.value = selectedGame().id;
   const sk = skirmishDialog(entries, start, from, {
     cls: "", columns: ["General", "Team", "Start"], aiPref: "skAi", levelPref: "skDiff", level: "easy", levels: () => levels,
-    seat: () => ({ faction: null, team: null }), place: (r, k) => k,
+    seat: (k) => ({ faction: k === 0 && generals.some((x) => x.id === prefs.get().skSide) ? prefs.get().skSide : null, team: null }), place: (r, k) => k,
     cells: (r, k, set, starts) => [
-      pick(`General for place ${k + 1}`, [["", "Random general"], ...generals.map((x) => [x.id, x.name])], r.faction || "", (v) => set({ faction: v || null })),
+      withFace(generals, r.faction, pick(`General for place ${k + 1}`, [["", "Random general"], ...generals.map((x) => [x.id, x.name])], r.faction || "", (v) => set({ faction: v || null }))),
       pick(`Team for place ${k + 1}`, [["", "No team"], [0, "Team 1"], [1, "Team 2"], [2, "Team 3"], [3, "Team 4"]], r.team ?? "", (v) => set({ team: v === "" ? null : +v })),
       pick(`Start for place ${k + 1}`, [[-1, "Random"], ...Array.from({ length: starts }, (_, n) => [n + 1, `Start ${n + 1}`])], r.start, (v) => set({ start: +v }))],
     share: (m) => (m.official ? null : m.name),
@@ -965,6 +1002,8 @@ function mapList(g, room) {
   const roomFoot = room && h("div", { class: "listfoot" }, auto.el);
   const tips = mapTips(g.view, g.id);
   const solo = (m) => { const n = g.players(m); return n !== null && n < 2; };
+  let gallery = prefs.get().mapList !== "list";
+  const layout = segmented("Show maps as", [["gallery", "Pictures"], ["list", "List"]], gallery ? "gallery" : "list", (v) => { prefs.set({ mapList: v }); gallery = v === "gallery"; draw(); });
   const all = () => g.maps().filter((m) => !(room && solo(m)));
   const base = () => all().filter((m) => (!q || m.name.toLowerCase().includes(q)) && (!g.keep || g.keep(m)));
   const byName = (x, y) => x.name.toLowerCase().localeCompare(y.name.toLowerCase());
@@ -989,6 +1028,21 @@ function mapList(g, room) {
     if (error) return message("Your maps could not be read", error, "Try again", reload);
     return room ? message("No maps yet", g.noneRoom, "Open Maps", () => go("maps")) : message("No maps yet", g.none);
   }
+  /** A map as a picture. Clicking it sets up a skirmish or, in a room, plays it there; the rest is as in the list. */
+  function cardOf(m, v) {
+    const n = g.players(m), on = room && g.id(m) === room.chosen(), { lead, extra } = room ? {} : g.row(m);
+    const label = room ? (on ? `${m.name}, the room's map` : `Use ${m.name} for the room`) : `Set up a skirmish on ${m.name}`;
+    const shot = h("button", { class: "mapshot", "aria-label": label, title: room ? null : g.skirmishTitle, disabled: room ? on || !g.edit() : !g.canSkirmish(m), onclick: () => (room ? useMap(m, n, shot) : g.skirmish(m, v, shot)) },
+      tips.thumb(m), h("span", { class: "shotgo" }, room ? "Use" : [icon("play"), "Skirmish"]), n === null ? null : h("span", { class: "shotcount" }, n < 2 ? "Solo" : `${n} players`));
+    return h("div", { class: "mapcard" + (on ? " chosen" : "") + (!room && m.enabled === false ? " off" : "") }, shot,
+      h("div", { class: "cardline" }, h(lead && lead.type === "checkbox" ? "label" : "div", { class: "cardname" }, lead, h("span", { class: "maptext" }, h("span", { class: "mapname", title: m.name }, m.name), g.tag && g.tag(m))),
+        extra, online && g.share(m) ? shareButton(g.share(m)) : null, on ? pill("Room's map", "ok") : null));
+  }
+  async function useMap(m, n, button) {
+    button.disabled = true;
+    try { if (await room.use(m, n) !== false) return say(`${m.name} is the room's map`, "ok"); } catch (e) { say(errText(e), "bad"); }
+    button.disabled = false;
+  }
   function rowOf(m, v) {
     const name = h("span", { class: "mapname" }, m.name), n = g.players(m);
     tips.attach(name, m); // only the title, not the buttons or the rest of the row
@@ -997,11 +1051,7 @@ function mapList(g, room) {
     const players = h("span", { class: "small mapplayers" }, n === null ? "" : n < 2 ? "Solo" : `${n} players`);
     if (room) {
       const on = g.id(m) === room.chosen();
-      const use = h("button", { class: "btn small", "aria-label": `Use ${m.name} for the room`, onclick: async () => {
-        use.disabled = true;
-        try { if (await room.use(m, n) !== false) return say(`${m.name} is the room's map`, "ok"); } catch (e) { say(errText(e), "bad"); }
-        use.disabled = false;
-      } }, "Use");
+      const use = h("button", { class: "btn small", "aria-label": `Use ${m.name} for the room`, onclick: () => useMap(m, n, use) }, "Use");
       return h("div", { class: "maprow room" + (on ? " chosen" : "") }, text, players, h("span", { class: "rowacts" }, send, on ? pill("Room's map", "ok") : g.edit() ? use : null));
     }
     const { tag = "div", cls, lead, extra } = g.row(m);
@@ -1018,7 +1068,8 @@ function mapList(g, room) {
     empty.hidden = !!v.length; list.hidden = !v.length;
     fill(empty, v.length ? null : emptyKids());
     if (room) roomFoot.hidden = !!g.autoHidden && g.autoHidden();
-    fill(list, v.slice(0, shown).map((m) => rowOf(m, v)));
+    list.classList.toggle("gallery", gallery);
+    fill(list, v.slice(0, shown).map((m) => (gallery ? cardOf(m, v) : rowOf(m, v))));
     more.hidden = v.length <= shown;
     more.textContent = `Show more (${v.length - shown} left)`;
     if (g.drawn) g.drawn(v);
@@ -1040,7 +1091,7 @@ function mapList(g, room) {
     h("div", { class: "organiser-bar" }, h("div", { class: "searchbox" }, search, searchClear), g.bar, room ? chips : null),
     room ? null : chips,
     h("div", { class: "listbox" },
-      h("div", { class: "listhead" }, h("div", { class: "row" }, result, clear), h("label", { class: "sortpick" }, h("span", { class: "muted small" }, "Sort by"), sortSel)),
+      h("div", { class: "listhead" }, h("div", { class: "row" }, result, clear), h("div", { class: "row" }, h("label", { class: "sortpick" }, h("span", { class: "muted small" }, "Sort by"), sortSel), layout.el)),
       list, empty, room ? roomFoot : g.foot),
     h("div", { class: "row center" }, more),
     room ? null : g.note);
@@ -1124,7 +1175,7 @@ function mapOrganiser(onLoad, room = null) {
   function row(m) {
     if (m.official) return { cls: "official", lead: h("span", {}) };
     const box = h("input", { type: "checkbox", checked: m.enabled, "aria-label": `Use ${m.name}`, onchange: async () => {
-      try { await invoke("maps_set_enabled", { names: [m.name], enabled: box.checked }); m.enabled = box.checked; box.closest(".maprow").classList.toggle("on", m.enabled); drawSummary(); }
+      try { await invoke("maps_set_enabled", { names: [m.name], enabled: box.checked }); m.enabled = box.checked; const row = box.closest(".maprow, .mapcard"); row.classList.toggle("on", m.enabled); row.classList.toggle("off", !m.enabled); drawSummary(); }
       catch (e) { box.checked = m.enabled; say(errText(e), "bad"); }
     } });
     const edit = store.cfg.editor_available ? h("button", { class: "btn small", "aria-label": `Edit ${m.name} in World Builder`, title: `Open ${m.name} in World Builder with ${editorGame().name}`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); launchEditor(m.name, [edit]); } }, "Edit") : null;
@@ -1356,6 +1407,17 @@ function modInitials(name) {
 const modHue = (name) => "hue" + ([...name].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 6);
 const modTile = (name, kind) => h("span", { class: `modtile ${modHue(name)} ${kind || ""}`, "aria-hidden": "true" }, modInitials(name));
 /** A Remove button that asks for a second click. */
+/** An installed mod's own title picture, else its letters. The game answers with its own picture for a mod without one. */
+const modArt = new Map(); // folder ("" is the game itself) -> promise of a picture
+function modPicture(m) {
+  const tile = modTile(m.name, "on");
+  const art = (folder) => {
+    if (!modArt.has(folder)) modArt.set(folder, invoke("game_art", { gameDir: store.cfg.game_dir || "", gameFolders: folder ? [folder] : [] }).catch(() => null));
+    return modArt.get(folder);
+  };
+  Promise.all([art(m.path), art("")]).then(([own, game]) => { if (own && own !== game) tile.replaceWith(h("img", { class: "modtile", alt: "", src: own })); });
+  return tile;
+}
 function removeButton(folder, name) {
   const rm = h("button", { class: "btn small danger" }, "Remove");
   armed(rm, () => "Click again to remove", async () => {
@@ -1392,7 +1454,7 @@ function modCard(m, compact) {
   const missingBase = role.base && !role.base.installed && !m.installed;
   return h("div", { class: "modrow" },
     h("div", { class: "mod" },
-      modTile(m.name, m.installed ? "on" : ""),
+      m.installed ? modPicture(m) : modTile(m.name),
       h("div", { class: "stack tight" },
         h("div", { class: "row" }, h("h3", {}, m.name), role.base ? pill(role.pill) : null),
         h("p", { class: "muted" }, m.description),
@@ -1530,10 +1592,10 @@ const aiSelect = () => optionPick("ai", "Stronger AI", AI_BOOSTS.map(([v, t]) =>
 async function startGame({ skirmish = false, map = null, ai = null, difficulty = null, start = null, slots = null, room = null, game = null } = {}) {
   if (!store.cfg.game_dir) { openWizard(); return false; }
   const { w, h: hh } = gameSize();
-  const busy = busyOverlay(map ? `Starting a skirmish on ${map}…` : skirmish ? "Starting a skirmish…" : "Starting the game…");
+  const busy = busyOverlay(map ? `Starting a skirmish on ${map}…` : skirmish ? "Starting a skirmish…" : `Starting ${(game || selectedGame()).name}…`, titleArt.generals);
   let started = false;
   try {
-    await invoke("launch_game", { gameDir: store.cfg.game_dir, modFolders: launchFolders(game || selectedGame()), width: w, height: hh, fullscreen: !!prefs.get().fs, skirmish, skirmishMap: map, skirmishAi: ai, skirmishDifficulty: difficulty, skirmishStart: start, skirmishSpeed: slots ? skirmishSpeed() : null, skirmishCash: slots && skirmishCash() ? skirmishCash() : null, aiBoost: aiLocal(), skirmishSlots: slots, room: !!room });
+    await invoke("launch_game", { gameDir: store.cfg.game_dir, modFolders: launchFolders(game || selectedGame()), width: w, height: hh, fullscreen: !!prefs.get().fs, skirmish, skirmishMap: map, skirmishAi: ai, skirmishDifficulty: difficulty, skirmishStart: start, skirmishSpeed: map ? skirmishSpeed() : null, skirmishCash: map && skirmishCash() ? skirmishCash() : null, aiBoost: aiLocal(), skirmishSlots: slots, room: !!room });
     started = true;
   } catch (e) { say(errText(e), "bad"); }
   // The game's own window takes a few seconds to appear; keep the notice up until then.
@@ -1557,25 +1619,73 @@ const toggle = (label, checked, onchange, props = {}) => {
 };
 const openSettings = (tab) => { store.settingsTab = tab; go("settings"); };
 
-/** The picture behind Play: two layers, so a new one fades in while the old one fades out. */
-function heroArt() {
-  const layers = [0, 1].map(() => h("img", { class: "heroart", alt: "", "aria-hidden": "true" }));
+/** The last title picture shown for each game: the starting screen uses it too. */
+const titleArt = { generals: null, ra2: null };
+/** The game's own picture across the top of a page: two layers, so a new one fades in while the old one fades out. */
+function backdrop() {
+  const layers = [0, 1].map(() => h("img", { class: "heroart", alt: "" }));
+  const el = h("div", { class: "backdrop", "aria-hidden": "true" }, layers);
   let front = 0;
-  return { layers, show(url) {
+  return { el, show(url) {
+    el.classList.toggle("none", !url); // the page keeps no room for a picture that is not there
     if (url) { front = 1 - front; layers[front].src = url; }
-    requestAnimationFrame(() => layers.forEach((el, i) => el.classList.toggle("shown", !!url && i === front)));
+    requestAnimationFrame(() => layers.forEach((x, i) => x.classList.toggle("shown", !!url && i === front)));
   } };
 }
 /** The top of both Play pages: the game's own picture, its name, Play, and the screen it will start on. */
-function hero(art, title, sub, actions, display) {
-  return h("section", { class: "hero" }, art.layers, h("div", { class: "herotext" }, title, sub,
+function hero(title, sub, actions, display) {
+  return h("section", { class: "hero" }, h("div", { class: "herotext" }, title, sub,
     h("div", { class: "row heroact" }, actions),
     display ? h("p", { class: "heroline" }, display, h("button", { class: "linkbtn", onclick: () => openSettings("graphics") }, "Change")) : null));
 }
+
+// The generals and countries to choose from, with the pictures and words the game has for them: read once per game and mods.
+const sideLists = new Map(); // key -> promise of [{ id, name, about, features, picture }]
+function sidesOf(folders) {
+  const dir = isRa2() ? store.cfg.ra2.game_dir : store.cfg.game_dir, key = [store.cfg.game, dir, ...folders].join("|");
+  if (!sideLists.has(key)) sideLists.set(key, (async () => {
+    if (!dir) return [];
+    const args = { gameDir: dir, modFolders: folders };
+    if (isRa2()) return (await invoke("ra2_sides", { gameDir: dir }).catch(() => [])).map((x) => ({ ...x, name: RA2_SIDES[+x.id] }));
+    const [names, more] = await Promise.all([invoke("skirmish_generals", args).catch(() => []), invoke("skirmish_sides", args).catch(() => [])]);
+    return names.map((g) => ({ about: null, features: [], picture: null, ...more.find((x) => x.id === g.id), ...g }));
+  })());
+  return sideLists.get(key);
+}
+const sideFace = (side, cls) => (side && side.picture ? h("img", { class: cls, alt: "", src: side.picture }) : h("span", { class: cls + " none", "aria-hidden": "true" }, side ? modInitials(side.name) : "?"));
+
+/** Choose who to play as, by face: the chosen side large with the game's words about it, and all of them as tiles.
+ *  `random` is what "Random" is called; `onPick(id)` gets null for it. */
+let pickerCount = 0;
+function sidePicker(random, onPick) {
+  const name = "side" + ++pickerCount;
+  const big = h("div", { class: "sidebig", "aria-hidden": "true" }), title = h("h3", {}), about = h("p", { class: "muted" }), good = h("p", { class: "sidegood small" });
+  const tiles = h("div", { class: "sidetiles", role: "radiogroup", "aria-label": "Play as" });
+  const el = h("div", { class: "sidepicker", hidden: true }, big, h("div", { class: "sideinfo" }, h("div", { class: "sidewords" }, title, about, good), tiles));
+  let sides = [];
+  function show(id) {
+    const s = sides.find((x) => x.id === id);
+    title.textContent = s ? s.name : random;
+    about.textContent = s ? s.about || "" : "A different one every time.";
+    good.textContent = s ? s.features.slice(0, 5).join(" \u00b7 ") : "";
+    const faces = sides.filter((x) => x.picture).slice(-9);
+    fill(big, s ? sideFace(s, "sideface") : faces.length === 9 ? h("div", { class: "sidemix" }, faces.map((x) => sideFace(x, "sideface"))) : sideFace(null, "sideface"));
+  }
+  const tile = (s, on) => h("label", { class: "sidetile", title: s ? s.name : random },
+    h("input", { type: "radio", name, checked: on, "aria-label": s ? s.name : random, onchange: () => { show(s && s.id); onPick(s ? s.id : null); } }), sideFace(s, "sideface"));
+  return { el, set(list, id) {
+    sides = list;
+    el.hidden = !list.length;
+    const cur = list.some((x) => x.id === id) ? id : null;
+    fill(tiles, tile(null, cur === null), list.map((s) => tile(s, s.id === cur)));
+    show(cur);
+  } };
+}
 /** Quick skirmish, the same card in both games. `fields` is [label, control]. */
-function skirmishCard(fields, note, start) {
+function skirmishCard(picker, fields, note, start) {
   return h("div", { class: "card" },
     h("div", { class: "row between" }, h("h2", {}, "Skirmish"), h("button", { class: "linkbtn", onclick: () => go("maps") }, "Choose a map")),
+    picker.el,
     h("div", { class: "skoptions" }, fields.map(([label, el]) => h("div", { class: "skgroup" }, h("span", { class: "muted small" }, label), el)), h("div", { class: "skplay" }, start)),
     note);
 }
@@ -1584,14 +1694,24 @@ const noFiles = () => h("p", { class: "msg warn-text" }, "Rallypoint needs your 
 const findFiles = () => h("button", { class: "btn primary big", onclick: () => openWizard() }, "Find game files");
 
 function playPage() {
-  const p = prefs.get(), art = heroArt(), hasFiles = !!store.cfg.game_dir;
+  const p = prefs.get(), art = backdrop(), hasFiles = !!store.cfg.game_dir;
   let artKey = null;
   async function loadArt(folders) {
     const key = folders.join("/");
-    if (!hasFiles || key === artKey) return;
+    if (!hasFiles) return art.show(null);
+    if (key === artKey) return;
     artKey = key;
     const url = await invoke("game_art", { gameDir: store.cfg.game_dir, gameFolders: folders }).catch(() => null);
-    if (key === artKey) art.show(url); // else the choice changed while it loaded
+    if (key === artKey) art.show(titleArt.generals = url); // else the choice changed while it loaded
+  }
+  const side = sidePicker("Random general", (id) => prefs.set({ skSide: id }));
+  let sides = [], sideKey = null; // the generals of the game picked, once read
+  async function loadSides() {
+    const folders = launchFolders(), key = folders.join("/");
+    if (!hasFiles || key === sideKey) return;
+    sideKey = key;
+    const list = await sidesOf(folders);
+    if (key === sideKey) side.set(sides = list, prefs.get().skSide);
   }
   const title = h("h1", {}), sub = h("p", { class: "muted" });
   const MORE = "more";
@@ -1624,6 +1744,7 @@ function playPage() {
     // the mod folders being played, base first (Chaos plays on Shockwave), for the picture
     const entry = store.mods.catalog.find((m) => m.id === cur.id), base = entry && entry.addon_for ? store.mods.catalog.find((m) => m.id === entry.addon_for) : null;
     loadArt([base && base.path, cur.folder].filter(Boolean));
+    loadSides();
     extrasCard.hidden = !extras.length;
     fill(picks, extras.map((m) => {
       const box = h("input", { type: "checkbox", checked: on.includes(m.folder), onchange: () => toggleExtra(m.folder, box.checked) });
@@ -1634,12 +1755,15 @@ function playPage() {
 
   async function launch(skirmish) {
     play.disabled = start.disabled = true;
-    const started = await startGame(skirmish ? { skirmish, ai: +skAi.value, difficulty: skDiff.value } : {});
+    const mine = prefs.get().skSide, ai = +skAi.value, difficulty = skDiff.value;
+    // a chosen general goes to the game as a table of places; without one the game fills its own
+    const slots = sides.some((x) => x.id === mine) ? [{ kind: "player", faction: mine }, ...Array.from({ length: ai }, () => ({ kind: "ai", difficulty }))] : null;
+    const started = await startGame(skirmish ? { skirmish, ai, difficulty, slots } : {});
     setTimeout(() => { play.disabled = start.disabled = false; }, started ? 5000 : 0);
   }
   const el = h("div", { class: "page" },
-    hero(art, title, hasFiles ? sub : noFiles(), hasFiles ? [play, game] : findFiles(), hasFiles ? displayLabel() : null),
-    hasFiles ? skirmishCard([["Opponents", skAi.el], ["Difficulty", skDiff.el], ["Stronger AI", boost]], aiNote, start) : null,
+    art.el, hero(title, hasFiles ? sub : noFiles(), hasFiles ? [play, game] : findFiles(), hasFiles ? displayLabel() : null),
+    hasFiles ? skirmishCard(side, [["Opponents", skAi.el], ["Difficulty", skDiff.el], ["Stronger AI", boost]], aiNote, start) : null,
     extrasCard);
   return { el, dispose: () => refreshers.delete(fillMods) };
 }
@@ -1976,7 +2100,7 @@ function zhMultiplayerCard(findMap) {
     meta[id] = null;
     const args = { gameDir: store.cfg.game_dir, modFolders: launchFolders(gameOf(id) || selectedGame()) };
     let generals = [], names = [], colors = [];
-    try { generals = await invoke("skirmish_generals", args); } catch { /* ids will do */ }
+    generals = await sidesOf(args.modFolders);
     try { names = await invoke("skirmish_ai_names", args); } catch { /* plain names will do */ }
     try { colors = await invoke("multiplayer_colors", args); } catch { /* random colours only */ }
     meta[id] = { generals, names, colors };
@@ -2069,11 +2193,11 @@ function zhMultiplayerCard(findMap) {
       // someone else's choice as text: what is left to chance is quieter than what was chosen
       const text = (t, chosen) => h("span", { class: "skcell" + (chosen ? "" : " muted") }, t);
       const placeCells = (q, who, on, set) => on ? [
-        pick(`General of ${who}`, [["", "Random general"], ...(m ? m.generals : []).map((x) => [x.id, x.name])], q.faction || "", (x) => set({ faction: x || null })),
+        withFace(m ? m.generals : [], q.faction, pick(`General of ${who}`, [["", "Random general"], ...(m ? m.generals : []).map((x) => [x.id, x.name])], q.faction || "", (x) => set({ faction: x || null }))),
         pick(`Team of ${who}`, MP_TEAMS, q.team ?? "", (x) => set({ team: x === "" ? null : +x })),
         pick(`Start of ${who}`, [["", "Any start"], ...freeStarts(q).map((n) => [n, startText(n)])], q.start || "", (x) => set({ start: x ? +x : null })),
         colors.length ? pick(`Colour of ${who}`, [["", "Any colour"], ...freeColors(q).map((c) => [c, colors[c].name])], q.color ?? "", (x) => set({ color: x === "" ? null : +x })) : text("Any colour", false),
-      ] : [text(generalName(q.faction), !!q.faction), text(q.team == null ? "No team" : `Team ${q.team + 1}`, q.team != null), text(startText(q.start), !!q.start), text(colorText(q.color), !!colors[q.color])];
+      ] : [withFace(m ? m.generals : [], q.faction, text(generalName(q.faction), !!q.faction)), text(q.team == null ? "No team" : `Team ${q.team + 1}`, q.team != null), text(startText(q.start), !!q.start), text(colorText(q.color), !!colors[q.color])];
       // a row wears its place's colour: the swatch, and the ring around your own row (the one a click on the map moves)
       const row = (q, cls, ...cells) => {
         const r = h("div", { class: "skrow2 static" + cls }, h("i", { class: "swatch" + (colors[q.color] ? "" : " any"), "aria-hidden": "true" }), ...cells);
@@ -2205,7 +2329,10 @@ function onlinePage() {
   const room = h("input", { type: "text", placeholder: "friday-night", maxlength: ra2 ? 28 : 32, value: store.cfg.room || "", "aria-label": "Room" });
   const pw = h("input", { type: "password", autocomplete: "off", "aria-label": "Room password" });
   const remember = h("input", { type: "checkbox", role: "switch", checked: true });
-  const title = h("h1", {}, "Online"), where = h("p", { class: "head-sub" });
+  const title = h("h1", {}, "Online"), where = h("p", { class: "head-sub" }), art = backdrop();
+  const dir = ra2 ? store.cfg.ra2.game_dir : store.cfg.game_dir;
+  if (dir) invoke("online_art", { game: store.cfg.game, gameDir: dir }).then((url) => art.show(url), () => art.show(null));
+  else art.show(null);
   const state = h("div", { class: "row" });
   const problem = h("div", { class: "notice", role: "status", hidden: true });
   const saved$ = h("div", { class: "card", hidden: true });
@@ -2291,7 +2418,8 @@ function onlinePage() {
     else if (!connected && view) { view.dispose(); view = null; fill(inRoom); }
     leaveBtn.hidden = !connected;
     title.textContent = connected ? store.cfg.room || "Your room" : "Online";
-    where.textContent = connected ? store.cfg.server ? `On ${splitServer(store.cfg.server).host}` : "" : "";
+    where.textContent = !connected ? "Make a room, or join a friend's." : store.cfg.server ? `On ${splitServer(store.cfg.server).host}` : "";
+    head.classList.toggle("hero", !connected); art.el.hidden = connected;
     fill(state, on || s === "Offline" ? null : pill(s, "bad"), s === "Connecting..." ? h("span", { class: "live busy" }, h("span", { class: "spin", "aria-hidden": "true" }), "Connecting…") : null);
     // Why it is not working, in the words of what to check.
     let c = null;
@@ -2318,6 +2446,7 @@ function onlinePage() {
     fill(problem, lines);
   }
   const leaveBtn = h("button", { class: "btn", hidden: true, onclick: leave }, "Leave the room");
+  const head = h("div", { class: "page-head short" }, h("div", { class: "head-text" }, title, where), leaveBtn);
   refreshers.add(refresh); refresh();
   drawServers();
   // Enter in any of the four fields joins (not while connecting: Cancel is a deliberate click)
@@ -2325,8 +2454,7 @@ function onlinePage() {
     f.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing && btn.dataset.mode !== "disconnect" && !btn.disabled) { e.preventDefault(); btn.click(); } });
   }
   const el = h("div", { class: "page" },
-    h("div", { class: "page-head" }, h("div", { class: "head-text" }, title, where), leaveBtn),
-    problem, join, saved$, inRoom);
+    art.el, head, problem, join, saved$, inRoom);
   return { el, dispose: () => { refreshers.delete(refresh); if (view) view.dispose(); } };
 }
 
@@ -2743,7 +2871,7 @@ const playable = (maps) => (maps || []).filter((m) => m.players >= 2);
 
 /** Start Red Alert 2 with a setup (a skirmish, or the lobby's game). */
 async function launchRa2(setup) {
-  const busy = busyOverlay(`Starting ${RA2_NAME}…`);
+  const busy = busyOverlay(`Starting ${RA2_NAME}…`, titleArt.ra2);
   let ok = false;
   try { await invoke("ra2_launch", { setup }); ok = true; } catch (e) { say(errText(e), "bad"); }
   setTimeout(() => busy.close(), ok ? 5000 : 0);
@@ -2752,7 +2880,7 @@ async function launchRa2(setup) {
 
 /** Start Red Alert 2 with no setup: the game's own main menu, for campaigns, loading and the game's own menus. */
 async function launchCampaign() {
-  const busy = busyOverlay(`Starting ${RA2_NAME}…`);
+  const busy = busyOverlay(`Starting ${RA2_NAME}…`, titleArt.ra2);
   let ok = false;
   try { await invoke("ra2_campaign"); ok = true; } catch (e) { say(errText(e), "bad"); }
   setTimeout(() => busy.close(), ok ? 5000 : 0);
@@ -2795,7 +2923,7 @@ const ra2FlagUrl = (v) => RA2_FLAG_ART[v] || "data:image/svg+xml;utf8," + encode
 /** Play for Red Alert 2, laid out like Generals: the game with its full setup (Maps), Quick Skirmish (opponents,
  *  difficulty, one button: a random map, your default side, the rules last used), then the screen options. */
 function ra2PlayPage() {
-  const art = heroArt(), why = h("p", { class: "muted small", role: "status" });
+  const art = backdrop(), side = sidePicker("Random country", (id) => ra2SaveSettings({ side: id === null ? -1 : +id })), why = h("p", { class: "muted small", role: "status" });
   let maps = null; // null while they are being read
   const p = prefs.get(), dir = store.cfg.ra2.game_dir;
   const skAi = opponentsPick(p.ra2Ai, (n) => prefs.set({ ra2Ai: n }));
@@ -2825,12 +2953,13 @@ function ra2PlayPage() {
   }
   if (dir) {
     loadRa2Maps().then((all) => { maps = playable(all); update(); });
-    invoke("ra2_game_art", { gameDir: dir }).then((url) => art.show(url), () => { /* no picture */ });
-  }
+    invoke("ra2_game_art", { gameDir: dir }).then((url) => art.show(titleArt.ra2 = url), () => art.show(null));
+    sidesOf([]).then((list) => side.set(list, String(store.cfg.ra2.side)));
+  } else art.show(null);
   update();
   return { el: h("div", { class: "page" },
-    hero(art, h("h1", {}, "Yuri's Revenge"), dir ? h("p", { class: "muted" }, "Red Alert 2") : noFiles(), dir ? play : findFiles(), dir ? ra2DisplayLabel(store.cfg.ra2, nativeRes()) : null),
-    dir ? skirmishCard([["Opponents", skAi.el], ["Difficulty", skDiff.el]], why, start) : null) };
+    art.el, hero(h("h1", {}, "Yuri's Revenge"), dir ? h("p", { class: "muted" }, "Red Alert 2") : noFiles(), dir ? play : findFiles(), dir ? ra2DisplayLabel(store.cfg.ra2, nativeRes()) : null),
+    dir ? skirmishCard(side, [["Opponents", skAi.el], ["Difficulty", skDiff.el]], why, start) : null) };
 }
 
 /** A skirmish on a Red Alert 2 map: everyone's country, colour, start and team, and the rules. */
@@ -3163,7 +3292,6 @@ function preferencesCard() {
   return panel("Preferences", fb.el, h("div", { class: "settings" },
     setting("Your name", "What other players see.", nameInput()),
     isRa2() ? [
-      setting("Side", null, pick("Default side", [[-1, "Random"], ...RA2_SIDES.map((s, i) => [i, s])], r.side, (v) => put({ side: +v }))),
       setting("Colour", "If it is taken, you get the next free one.", pick("Default colour", [[-1, "Any free one"], ...RA2_COLORS.map((c, i) => [i, c])], r.color, (v) => put({ color: +v }))),
       setting("Game sound", null, toggle("Game sound", r.sound !== false, (on) => put({ sound: on }))),
     ] : null));

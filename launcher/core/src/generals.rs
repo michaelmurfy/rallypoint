@@ -239,7 +239,7 @@ pub fn parse_str(text: &str) -> std::collections::HashMap<String, String> {
 }
 
 /// The game's on-screen text with the mod folders laid over it: the string table, then a mod's `Generals.str` on top.
-fn strings(base: &Path, layers: &[PathBuf]) -> std::collections::HashMap<String, String> {
+pub(crate) fn strings(base: &Path, layers: &[PathBuf]) -> std::collections::HashMap<String, String> {
     let mut strings = find("data\\english\\generals.csf", base, layers, MAX_CSF).map(|b| parse_csf(&b)).unwrap_or_default();
     if let Some(b) = find("data\\generals.str", base, layers, MAX_CSF) {
         // the file is in the Windows code page; Latin-1 keeps every byte and is right for the names we show
