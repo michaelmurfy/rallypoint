@@ -3908,20 +3908,12 @@ function renderNotes(text) {
   return root;
 }
 
-/** Shown once, on the first start after an update. */
-function showWhatsNew(w) {
+/** Release notes: the ones shipped with this version (Settings > Updates), an offered release's, or what an update changed. */
+function showChangelog(notes, title = "Changelog", sub = "", action = "Close") {
   const dialog = openDialog(dialogBox("whatsnew",
-    [h("h2", {}, `Rallypoint ${w.version}`), h("p", { class: "muted small" }, "You're up to date. Here's what changed.")],
-    renderNotes(w.notes),
-    [h("span"), h("button", { class: "btn primary", onclick: () => dialog.close() }, "Continue")]));
-}
-
-/** The release notes shipped with this version (the last three releases), opened from Settings > Updates. */
-function showChangelog(notes, title = "Changelog") {
-  const dialog = openDialog(dialogBox("whatsnew",
-    [h("h2", {}, title)],
+    [h("h2", {}, title), sub ? h("p", { class: "muted small" }, sub) : null],
     renderNotes(notes),
-    [h("span"), h("button", { class: "btn primary", onclick: () => dialog.close() }, "Close")]));
+    [h("span"), h("button", { class: "btn primary", onclick: () => dialog.close() }, action)]));
 }
 
 // ---------------------------------------------------------------- start
@@ -3950,7 +3942,7 @@ async function start() {
   if (store.cfg.check_updates !== false) checkUpdate();
   // A launcher left open still hears about a release: look again every six hours.
   setInterval(() => { if (store.cfg.check_updates !== false) checkUpdate(true); }, 6 * 3600 * 1000);
-  invoke("whats_new_take").then((w) => { if (w) showWhatsNew(w); }).catch(() => {});
+  invoke("whats_new_take").then((w) => { if (w) showChangelog(w.notes, `Rallypoint ${w.version}`, "You're up to date. Here's what changed.", "Continue"); }).catch(() => {});
 
   // Dropping a file or folder on the window installs it as a mod.
   try {
