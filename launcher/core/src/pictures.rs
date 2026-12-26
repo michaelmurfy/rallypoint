@@ -31,8 +31,12 @@ pub fn title(game_dir: &Path) -> Option<Vec<u8>> {
     screen(game_dir, &[], "loadpageuserinterface.tga").and_then(|i| inside_frame(&i)).map(|i| to_bmp(&i))
 }
 
-/// The battle the game shows after a multiplayer game. Mods bring their own.
+/// The battle the game shows after a multiplayer game. Mods bring their own, under the same name; Cold War Crisis has none
+/// and gets the tank at dusk from its credits.
 pub fn online(game_dir: &Path, layers: &[PathBuf]) -> Option<Vec<u8>> {
+    if let Some(img) = screen(game_dir, layers, "cwcgencreditscreen2.tga") {
+        return Some(to_bmp(&img));
+    }
     let img = screen(game_dir, layers, "mutiplayer_scorescreenuserinterface.tga")?; // the game's own spelling
     inside_frame(&img).map(|i| to_bmp(&i))
 }
