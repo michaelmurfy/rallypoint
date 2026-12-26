@@ -90,7 +90,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-tauri*
-          key: tauri-cli-2.12.4-${{ runner.os }}
+          key: tauri-cli-2.12.4-${{ runner.os }}-${{ runner.arch }} # an arm64 binary does not run on an Intel Mac
       - if: steps.tauri-cli.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
