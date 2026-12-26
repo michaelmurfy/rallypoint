@@ -253,38 +253,6 @@ function renderDock() {
 }
 
 
-// ---------------------------------------------------------------- modal plumbing
-
-/** A modal: Escape and the Cancel button close it, Tab stays inside it, and focus returns to what opened it. */
-function shareModal(label, body, foot, from, { alert = false } = {}) {
-  const overlay = h("div", { class: "overlay", role: alert ? "alertdialog" : "dialog", "aria-modal": "true", "aria-label": label },
-    h("div", { class: "wizard sharedialog" }, h("div", { class: "wiz-head" }, h("h2", {}, label)), h("div", { class: "wiz-body" }, body), h("div", { class: "wiz-foot" }, foot)));
-  // Capture phase, so a page or dialog underneath (the map viewer closes on Escape and moves on arrow keys) does not also react
-  const onKey = (e) => {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
-    if (overlay.contains(e.target)) e.stopPropagation();
-    if (e.key !== "Tab") return;
-    const f = [...overlay.querySelectorAll("button:not(:disabled), input:not(:disabled)")];
-    if (!f.length) return;
-    const [first, last] = [f[0], f[f.length - 1]];
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-  };
-  let closed = false, onClose = null;
-  function close() {
-    if (closed) return;
-    closed = true;
-    document.removeEventListener("keydown", onKey, true);
-    overlay.remove();
-    if (onClose) onClose();
-    if (from && from.isConnected) from.focus();
-  }
-  document.addEventListener("keydown", onKey, true);
-  document.getElementById("root").append(overlay);
-  if (!alert) backdropCloses(overlay, close); // a question that needs an answer stays until it gets one
-  return { overlay, close, onClose: (f) => { onClose = f; } };
-}
-
 // ---------------------------------------------------------------- Send to room
 
 function openSendDialog(name, from) {
@@ -303,7 +271,7 @@ function openSendDialog(name, from) {
     } catch (e) { fb.bad(errText(e)); send.disabled = false; }
   } }, "Send");
   const cancel = h("button", { class: "btn", onclick: () => modal.close() }, "Cancel");
-  const modal = shareModal(`Send “${name}” to the room`, [intro, list, h("p", { class: "muted small" }, "Nothing is sent until a player says yes. They can also say no, or block you."), fb.el], [cancel, send], from);
+  const modal = openDialog(dialogBox("sharedialog", h("h2", {}, `Send “${name}” to the room`), [intro, list, h("p", { class: "muted small" }, "Nothing is sent until a player says yes. They can also say no, or block you."), fb.el], [cancel, send]), { from, onClose: () => share.listeners.delete(draw) });
   function draw() {
     const v = share.view, why = shareWhy();
     const eligible = v ? v.peers.filter((p) => p.can_receive) : [];
@@ -324,7 +292,6 @@ function openSendDialog(name, from) {
     send.textContent = picked.size > 1 ? `Send to ${picked.size} players` : picked.size === 1 ? "Send to 1 player" : "Send";
   }
   share.listeners.add(draw);
-  modal.onClose(() => share.listeners.delete(draw));
   draw();
   pollShare();
   (list.querySelector("input:not(:disabled)") || cancel).focus();
@@ -336,16 +303,13 @@ function openConflictDialog(i) {
   if (share.conflict) return;
   share.conflict = true;
   const reply = (r) => { modal.close(); shareCall("map_share_reply", { from: i.from, id: i.id, reply: r }); };
-  const keep = h("button", { class: "btn primary", onclick: () => reply("accept") }, "Keep both");
-  const modal = shareModal(`You already have “${i.name}”`, [
+  const modal = openDialog(dialogBox("sharedialog", h("h2", {}, `You already have “${i.name}”`), [
     h("p", {}, `${i.from_name} sent a different map with the same name. What should happen?`),
     h("ul", { class: "conflictlist" },
       h("li", {}, h("b", {}, "Keep both: "), `theirs is saved as “${i.name} (2)”, yours stays as it is.`),
       h("li", {}, h("b", {}, "Replace mine: "), "theirs takes its place. Your map is moved to a backup folder, not deleted.")),
     h("p", { class: "muted small" }, `${shareKB(i.size)}${i.players >= 2 ? `, ${i.players} players` : ""}, ${gameLabel(i.game)}`)],
-    [h("button", { class: "btn ghost", onclick: () => modal.close() }, "Decide later"), h("button", { class: "btn", onclick: () => reply("decline") }, "Decline"), h("button", { class: "btn danger", onclick: () => reply("replace") }, "Replace mine"), keep], null, { alert: true });
-  modal.onClose(() => { share.conflict = false; });
-  keep.focus();
+    [h("button", { class: "btn ghost", onclick: () => modal.close() }, "Decide later"), h("button", { class: "btn", onclick: () => reply("decline") }, "Decline"), h("button", { class: "btn danger", onclick: () => reply("replace") }, "Replace mine"), h("button", { class: "btn primary", onclick: () => reply("accept") }, "Keep both")]), { dismiss: "answer", onClose: () => { share.conflict = false; } });
 }
 
 // ---------------------------------------------------------------- the Online page's room setting

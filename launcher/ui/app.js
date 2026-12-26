@@ -93,7 +93,6 @@ function liveStatus() {
   return api;
 }
 
-/** A centred notice with a spinner for something that takes a moment and has no progress to show (starting the game). */
 /** A dialog grows out of the button that opened it and shrinks back into it when it closes. Returns the close
  *  function: it plays the shrink, then calls `done`. Without a button, or with reduced motion, it just opens and closes. */
 function growFrom(overlay, from) {
@@ -123,6 +122,56 @@ function backdropCloses(overlay, close) {
   overlay.addEventListener("click", (e) => { if (down && e.target === overlay) close(); down = false; });
 }
 
+const openDialogs = []; // overlays, the top one last: only that one hears the keyboard
+let dialogIds = 0;
+/** The three parts of a dialog. The first heading in it names the dialog to screen readers. */
+const dialogBox = (cls, head, body, foot) => h("div", { class: "wizard " + cls },
+  h("div", { class: "wiz-head" }, head), h("div", { class: "wiz-body" }, body), h("div", { class: "wiz-foot" }, foot));
+/** Every dialog opens through this. It holds the keyboard (Tab goes round, `keys(e)` gets the rest) and hands the focus
+ *  back to `from`, the button it grows out of, or to what had it. `dismiss`: "any" closes on Escape or a click on the
+ *  backdrop, "answer" (a question) on Escape only, "none" on neither. `show(box)` swaps what is in it. */
+function openDialog(box, { from = null, dismiss = "any", keys = null, onClose = null } = {}) {
+  const id = `dialog${++dialogIds}`, back = from || document.activeElement;
+  const overlay = h("div", { class: "overlay", role: dismiss === "answer" ? "alertdialog" : "dialog", "aria-modal": "true", "aria-labelledby": id });
+  function show(next) {
+    next.tabIndex = -1; // a click on plain text keeps the focus in here
+    next.querySelector("h1, h2").id = id;
+    overlay.replaceChildren(next);
+    // the way on (the last primary button that works), else the last button, which closes
+    const all = [...next.querySelectorAll("button:not(:disabled)")].filter((b) => b.getClientRects().length);
+    (all.filter((b) => b.matches(".primary")).pop() || all.pop() || next).focus({ preventScroll: true });
+  }
+  const onKey = (e) => {
+    if (openDialogs[openDialogs.length - 1] !== overlay) return;
+    if (e.key === "Escape") {
+      if (dismiss === "none" || e.target.tagName === "SELECT") return; // Escape also closes an open drop-down
+      e.preventDefault(); e.stopPropagation(); close();
+    } else if (e.key === "Tab") {
+      if (share.dock.contains(e.target)) return; // map offers float above dialogs (Alt+M)
+      const all = [...overlay.querySelectorAll("button, input, select, textarea, summary, a[href]")].filter((x) => !x.disabled && x.tabIndex >= 0 && x.getClientRects().length);
+      const at = all.indexOf(document.activeElement), inside = overlay.contains(document.activeElement);
+      if (all.length && (e.shiftKey ? at <= 0 : at === all.length - 1 || !inside)) { e.preventDefault(); all[e.shiftKey ? all.length - 1 : 0].focus(); }
+    } else if (keys) keys(e);
+  };
+  function close() {
+    if (!openDialogs.includes(overlay)) return;
+    openDialogs.splice(openDialogs.indexOf(overlay), 1);
+    document.removeEventListener("keydown", onKey, true);
+    if (onClose) onClose();
+    shrink(() => overlay.remove());
+    if (back && back.isConnected) back.focus();
+  }
+  openDialogs.push(overlay);
+  document.addEventListener("keydown", onKey, true);
+  overlay.addEventListener("keydown", (e) => { if (!e.altKey) e.stopPropagation(); }); // the page's own shortcuts rest meanwhile
+  if (dismiss === "any") backdropCloses(overlay, close);
+  document.getElementById("root").append(overlay);
+  show(box);
+  const shrink = growFrom(overlay, from);
+  return { overlay, show, close };
+}
+
+/** A centred notice with a spinner for something that takes a moment and has no progress to show (starting the game). */
 function busyOverlay(text) {
   const label = h("span", {}, text);
   const el = h("div", { class: "busy-overlay", role: "status", "aria-live": "polite" }, h("div", { class: "busy-card" }, h("span", { class: "spin big", "aria-hidden": "true" }), label));
@@ -708,7 +757,7 @@ function openMapViewer(entries, start, onChange, from) {
     listed.disabled = false;
   } });
   const listedRow = h("label", { class: "switch" }, listed, "Show in the game's map list");
-  const close = h("button", { class: "btn", onclick: () => finish() }, "Close");
+  const close = h("button", { class: "btn", onclick: () => dialog.close() }, "Close");
   const sendBtn = shareButton(() => entries[i].name, "Send to room");
 
   // The game (Zero Hour or a mod) the skirmish is played with. Changing it changes the generals on offer.
@@ -788,7 +837,7 @@ function openMapViewer(entries, start, onChange, from) {
       const ai = rows.filter((r) => r.kind === "ai");
       prefs.set({ skAi: ai.length, skDiff: ai[0].difficulty });
       const slots = rows.map((r) => r.kind === "closed" ? { kind: "closed" } : { kind: r.kind, difficulty: r.kind === "ai" ? r.difficulty : null, faction: r.faction, team: r.team, start: r.start });
-      if (await startGame({ skirmish: true, map: m.name, slots })) finish();
+      if (await startGame({ skirmish: true, map: m.name, slots })) dialog.close();
     } catch (e) { note.textContent = errText(e); }
     updatePlay();
   } }, icon("play"), "Play skirmish");
@@ -801,16 +850,13 @@ function openMapViewer(entries, start, onChange, from) {
     play.title = !rows.length ? "This map has no start positions for a skirmish" : ai ? "" : "Give the computer at least one place";
   }
 
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Skirmish setup" },
-    h("div", { class: "wizard mapviewer" },
+  const box = h("div", { class: "wizard mapviewer" },
       h("div", { class: "wiz-head mvhead" }, h("div", { class: "mvtitle" }, title, factline), h("label", { class: "inline" }, h("span", { class: "muted small" }, "Play with"), gameSel)),
       h("div", { class: "wiz-body mapbody" },
         h("div", { class: "mapcol" }, h("div", { class: "stage" }, canvas), h("div", { class: "mapnav" }, prev, position, next)),
         h("div", { class: "mapside" }, h("div", { class: "sidehead" }, h("h3", {}, "Players"), summary), table, note, h("div", { class: "playrow" }, cashPick, speedPick, aiSelect(), resPick, play))),
-      h("div", { class: "wiz-foot" }, listedRow, sendBtn, close)));
-  const onKey = (e) => { if (e.target.tagName === "SELECT") return; if (e.key === "Escape") finish(); else if (e.key === "ArrowLeft") go(-1); else if (e.key === "ArrowRight") go(1); };
-  let shrink = null;
-  function finish() { document.removeEventListener("keydown", onKey); shrink ? shrink(() => overlay.remove()) : overlay.remove(); }
+      h("div", { class: "wiz-foot" }, listedRow, sendBtn, close));
+  const keys = (e) => { if (e.target.tagName === "SELECT") return; if (e.key === "ArrowLeft") go(-1); else if (e.key === "ArrowRight") go(1); };
   function go(d) { const n = i + d; if (n >= 0 && n < entries.length) { i = n; show(); } }
 
   // Where the start markers are on the canvas, for drawing them and for clicks.
@@ -861,13 +907,9 @@ function openMapViewer(entries, start, onChange, from) {
     fill(factline, bits.map((b) => h("span", {}, b)));
     note.textContent = v && !v.rgba ? "This map has no preview picture." : n > 1 ? "Select a player, then click a start on the map." : "";
   }
-  document.addEventListener("keydown", onKey);
-  document.getElementById("root").append(overlay);
-  backdropCloses(overlay, finish);
-  shrink = growFrom(overlay, from);
   drawGames();
   show();
-  close.focus();
+  const dialog = openDialog(box, { from, keys });
 }
 
 /** The player's maps and the games' official ones as one list; a map of the player's with an official name wins. */
@@ -2524,30 +2566,20 @@ function openBundleDialog(fb, game = "generals") {
   const ra2 = game === "ra2";
   const replay = h("input", { type: "checkbox" });
   const go = h("button", { class: "btn primary", onclick: async () => {
-    go.disabled = true; finish(); fb.busy("Collecting the logs…");
+    go.disabled = true; dialog.close(); fb.busy("Collecting the logs…");
     try { const p = ra2 ? await invoke("make_ra2_debug_bundle") : await invoke("make_debug_bundle", { includeReplay: replay.checked }); fb.ok(`Saved ${p}. Send it to the developer.`); } catch (e) { fb.bad(errText(e)); }
   } }, "Create the zip");
-  const cancel = h("button", { class: "btn", onclick: () => finish() }, "Cancel");
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Debug logs" },
-    h("div", { class: "wizard bundledialog" },
-      h("div", { class: "wiz-head" }, h("h2", {}, "Debug logs")),
-      h("div", { class: "wiz-body" },
-        h("p", {}, "This makes one zip in your Downloads folder. Nothing is sent anywhere: you choose who gets it."),
-        h("div", { class: "stack tight" },
-          h("p", { class: "small" }, h("b", {}, "Included: "), ra2
-            ? "the game's last two logs (they show whether a networked game stalled or went out of sync), the launch file, desync reports, your settings and a list of your game's .mix files."
-            : "the game's last two logs, the sync logs, your settings, the game's crash report and options file, and a list of your game and mod files."),
-          h("p", { class: "small" }, h("b", {}, "Left out: "), ra2 ? "passwords, your server serial and keys, and this game's tunnel token. Your user name is replaced by <home> in the text files."
-            : "passwords, your server serial and keys, and your Steam account name. Your user name is replaced by <home> in the text files."),
-          h("p", { class: "small" }, h("b", {}, "Still in it: "), "the server and room names, and the other players' lobby names.")),
-        ra2 ? null : h("label", { class: "switch" }, replay, "Also include the last replay and crash dump (they can contain the game's chat and some of its memory)")),
-      h("div", { class: "wiz-foot" }, cancel, go)));
-  const onKey = (e) => { if (e.key === "Escape") finish(); };
-  function finish() { document.removeEventListener("keydown", onKey); overlay.remove(); }
-  document.addEventListener("keydown", onKey);
-  document.getElementById("root").append(overlay);
-  backdropCloses(overlay, finish);
-  go.focus();
+  const cancel = h("button", { class: "btn", onclick: () => dialog.close() }, "Cancel");
+  const dialog = openDialog(dialogBox("bundledialog", h("h2", {}, "Debug logs"), [
+    h("p", {}, "This makes one zip in your Downloads folder. Nothing is sent anywhere: you choose who gets it."),
+    h("div", { class: "stack tight" },
+      h("p", { class: "small" }, h("b", {}, "Included: "), ra2
+        ? "the game's last two logs (they show whether a networked game stalled or went out of sync), the launch file, desync reports, your settings and a list of your game's .mix files."
+        : "the game's last two logs, the sync logs, your settings, the game's crash report and options file, and a list of your game and mod files."),
+      h("p", { class: "small" }, h("b", {}, "Left out: "), ra2 ? "passwords, your server serial and keys, and this game's tunnel token. Your user name is replaced by <home> in the text files."
+        : "passwords, your server serial and keys, and your Steam account name. Your user name is replaced by <home> in the text files."),
+      h("p", { class: "small" }, h("b", {}, "Still in it: "), "the server and room names, and the other players' lobby names.")),
+    ra2 ? null : h("label", { class: "switch" }, replay, "Also include the last replay and crash dump (they can contain the game's chat and some of its memory)")], [cancel, go]));
 }
 
 /** Settings card for finding out why a multiplayer game crashed or went out of sync. */
@@ -3016,13 +3048,12 @@ function openRa2Skirmish(entries, start, from) {
   const play = h("button", { class: "btn primary big playbtn", onclick: async () => {
     play.disabled = true;
     prefs.set({ ra2Ai: rows.filter((r) => r.kind === "ai").length });
-    if (await launchRa2(setup())) finish(); else update();
+    if (await launchRa2(setup())) dialog.close(); else update();
   } }, icon("play"), "Play skirmish");
   function update() { const w = why(); play.disabled = !!w; status.set(w); }
 
-  const close = h("button", { class: "btn", onclick: () => finish() }, "Close");
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Skirmish setup" },
-    h("div", { class: "wizard mapviewer ra2" },
+  const close = h("button", { class: "btn", onclick: () => dialog.close() }, "Close");
+  const box = h("div", { class: "wizard mapviewer ra2" },
       h("div", { class: "wiz-head mvhead" }, h("div", { class: "mvtitle" }, title, facts)),
       h("div", { class: "wiz-body mapbody" },
         h("div", { class: "mapcol" }, stage, h("div", { class: "mapnav" }, prev, position, next)),
@@ -3030,20 +3061,11 @@ function openRa2Skirmish(entries, start, from) {
           h("div", { class: "sidehead" }, h("h3", {}, "Players"), summary), table, note, errBox,
           h("h3", { class: "ruleshead" }, "Rules"), ra2Rules(ra2RulesNow(), (p) => ra2SaveRules(p)),
           play)),
-      h("div", { class: "wiz-foot" }, status.el, h("div", { class: "row" }, sendBtn, close))));
-  const onKey = (e) => {
-    if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
-    if (e.key === "Escape") finish(); else if (e.key === "ArrowLeft") step(-1); else if (e.key === "ArrowRight") step(1);
-  };
-  let shrink = null;
-  function finish() { document.removeEventListener("keydown", onKey); shrink(() => overlay.remove()); }
-  document.addEventListener("keydown", onKey);
-  document.getElementById("root").append(overlay);
-  backdropCloses(overlay, finish);
-  shrink = growFrom(overlay, from);
+      h("div", { class: "wiz-foot" }, status.el, h("div", { class: "row" }, sendBtn, close)));
+  const keys = (e) => { if (e.target.tagName === "SELECT") return; if (e.key === "ArrowLeft") step(-1); else if (e.key === "ArrowRight") step(1); };
   ra2FlagArt().then(() => { if (rows.length) draw(); }); // the official side flags arrive a moment later; redraw then
   load();
-  close.focus();
+  const dialog = openDialog(box, { from, keys });
 }
 
 /** Maps that came out of the game's own archives (the extracted catalogue) are on everyone's computer: nothing to send. */
@@ -3888,26 +3910,18 @@ function renderNotes(text) {
 
 /** Shown once, on the first start after an update. */
 function showWhatsNew(w) {
-  const close = () => overlay.remove();
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": `What's new in ${w.version}` },
-    h("div", { class: "wizard whatsnew" },
-      h("div", { class: "wiz-head" }, h("h2", {}, `Rallypoint ${w.version}`), h("p", { class: "muted small" }, "You're up to date. Here's what changed.")),
-      h("div", { class: "wiz-body" }, renderNotes(w.notes)),
-      h("div", { class: "wiz-foot" }, h("span"), h("button", { class: "btn primary", onclick: close }, "Continue"))));
-  document.getElementById("root").append(overlay);
-  backdropCloses(overlay, close);
+  const dialog = openDialog(dialogBox("whatsnew",
+    [h("h2", {}, `Rallypoint ${w.version}`), h("p", { class: "muted small" }, "You're up to date. Here's what changed.")],
+    renderNotes(w.notes),
+    [h("span"), h("button", { class: "btn primary", onclick: () => dialog.close() }, "Continue")]));
 }
 
 /** The release notes shipped with this version (the last three releases), opened from Settings > Updates. */
 function showChangelog(notes, title = "Changelog") {
-  const close = () => overlay.remove();
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": title },
-    h("div", { class: "wizard whatsnew" },
-      h("div", { class: "wiz-head" }, h("h2", {}, title)),
-      h("div", { class: "wiz-body" }, renderNotes(notes)),
-      h("div", { class: "wiz-foot" }, h("span"), h("button", { class: "btn primary", onclick: close }, "Close"))));
-  document.getElementById("root").append(overlay);
-  backdropCloses(overlay, close);
+  const dialog = openDialog(dialogBox("whatsnew",
+    [h("h2", {}, title)],
+    renderNotes(notes),
+    [h("span"), h("button", { class: "btn primary", onclick: () => dialog.close() }, "Close")]));
 }
 
 // ---------------------------------------------------------------- start
