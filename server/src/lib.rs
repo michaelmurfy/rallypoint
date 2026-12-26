@@ -45,8 +45,8 @@ const MAP_OPEN_IN: usize = 4;
 const MAP_OFFER_WAIT_SECS: u64 = 180;
 const MAP_IDLE_SECS: u64 = 30;
 const MAP_LIFETIME_SECS: u64 = 900;
-/// Map bytes offered per player (serial) and per room in an hour (counted when the offer is made), and relayed by the whole
-/// server per second (a bucket with a burst of two seconds).
+/// Map bytes a player (serial) may offer in an hour, a room may accept in an hour, and the whole server relays per second
+/// (a bucket with a burst of two seconds).
 pub const MAP_BYTES_PER_HOUR_PLAYER: u64 = 64 << 20;
 pub const MAP_BYTES_PER_HOUR_ROOM: u64 = 192 << 20;
 pub const MAP_BYTES_PER_SEC_ALL: u64 = 4 << 20;
@@ -82,12 +82,9 @@ pub fn format_serial(b: [u8; 8]) -> String {
 
 pub type Rng = Box<dyn FnMut() -> Option<[u8; 8]> + Send>;
 
-/// 64 random bits from the OS (Linux/macOS).
+/// 64 random bits from the OS, on every OS: a fresh key is made with the system's generator (Windows has no /dev/urandom).
 pub fn os_random() -> Option<[u8; 8]> {
-    use std::io::Read;
-    let mut b = [0u8; 8];
-    std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut b).ok()?;
-    Some(b)
+    sha256(&[&secure::generate_keypair().0])[..8].try_into().ok()
 }
 
 struct Session {
@@ -109,6 +106,8 @@ struct Session {
     map_ctl: u32,
     map_data: u32,
     map_hi: Option<u64>,
+    /// When a Stronger AI change of theirs was last written to the log.
+    ai_noted: Option<u64>,
 }
 
 /// One map transfer the relay is refereeing. It is keyed by (room, sender, receiver, id) and only lives while both players'
@@ -133,6 +132,12 @@ type Out = Vec<(SocketAddr, Vec<u8>)>;
 /// has diverged stays diverged; one clear report is enough).
 const SYNC_FRAMES_KEPT: usize = 16;
 const SYNC_VERDICTS_PER_ROOM: u8 = 3;
+/// A new game gets new verdicts, but not more often than this: frame numbers are the players' word.
+const SYNC_RENEW_SECS: u64 = 30;
+/// "Set Stronger AI" is written to the log at most this often per player.
+const AI_NOTE_EVERY_SECS: u64 = 5;
+/// Rooms one address (or IPv6 /64) may have players in when it opens another, so a few addresses cannot hold them all.
+const ROOMS_PER_IP: usize = 4;
 
 /// What the players of one room have reported about their simulation.
 #[derive(Default)]
@@ -143,16 +148,21 @@ struct RoomSync {
     /// players' addresses) lives as long as the room, so a report below it means a new game started.
     highest: HashMap<Vip, u32>,
     verdicts: u8,
+    /// When the verdicts were last given back for a new game.
+    renewed: Option<u64>,
     /// Frames every player agreed on, and the last one.
     agreed: u32,
     last_agreed: u32,
 }
 
-/// Handshakes one address (or IPv6 /64) may start per minute; each costs the server a key exchange.
+/// Handshakes one socket, and one address (or IPv6 /64), may start per minute; each costs the server a key exchange.
+/// The address gets more than a socket, so one noisy player cannot stop the others behind the same address from joining.
 const HANDSHAKES_PER_MIN: u32 = 30;
-/// A repeated first message within this long is answered from memory instead of starting another session.
-const HANDSHAKE_CACHE_SECS: u64 = 20;
-const HANDSHAKE_CACHE_MAX: usize = 4096;
+const HANDSHAKES_PER_MIN_ADDRESS: u32 = 240;
+/// A repeated first message is answered from memory instead of starting another session, for as long as its cookie is good:
+/// otherwise a recorded one, sent again in the player's name, would end the session it opened.
+const HANDSHAKE_CACHE_SECS: u64 = 120;
+const HANDSHAKE_CACHE_MAX: usize = 65_536;
 
 /// Rooms are created by the first player to join and live only while someone is in them.
 pub struct Server {
@@ -164,8 +174,9 @@ pub struct Server {
     secret: [u8; 32],
     /// The server's long-term identity (private, public); clients pin the public half.
     identity: (Key, Key),
-    hs_cache: HashMap<SocketAddr, (u64, [u8; 32], Vec<u8>)>,
-    hs_rate: HashMap<IpAddr, (u64, u32)>,
+    hs_cache: HashMap<(SocketAddr, [u8; 32]), (u64, Vec<u8>)>,
+    /// Handshakes by address (`None`) and by address and port.
+    hs_rate: HashMap<(IpAddr, Option<u16>), (u64, u32)>,
     allow: Box<dyn Fn(IpAddr) -> bool + Send>,
     recent: HashMap<SocketAddr, (u64, String)>,
     by_ip: HashMap<IpAddr, Vec<u64>>,
@@ -183,7 +194,7 @@ pub struct Server {
     bad_serials: HashMap<IpAddr, (u64, u32)>,
     version: String,
     map_xfers: HashMap<XferKey, Xfer>,
-    /// Map bytes offered: per serial and per room (hour start, bytes), and the server-wide relay bucket (second, bytes left).
+    /// Map bytes offered per serial and accepted per room (hour start, bytes), and the server-wide relay bucket (second, bytes left).
     map_player_bytes: HashMap<String, (u64, u64)>,
     map_room_bytes: HashMap<String, (u64, u64)>,
     map_bucket: (u64, u64),
@@ -211,6 +222,15 @@ fn rate_key(ip: IpAddr) -> IpAddr {
         },
         v4 => v4,
     }
+}
+
+/// The bytes counted for `who` in the hour in progress; a new hour starts from nothing.
+fn hour<'a>(budgets: &'a mut HashMap<String, (u64, u64)>, who: &str, now: u64) -> &'a mut (u64, u64) {
+    let t = budgets.entry(who.to_string()).or_insert((now, 0));
+    if now.saturating_sub(t.0) >= 3600 {
+        *t = (now, 0);
+    }
+    t
 }
 
 fn fmt_vip(v: Vip) -> String {
@@ -360,7 +380,7 @@ impl Server {
         self.bad_passwords.retain(|_, (t, _)| now.saturating_sub(*t) < PASSWORD_WINDOW_SECS);
         self.bad_serials.retain(|_, (t, _)| now.saturating_sub(*t) < PASSWORD_WINDOW_SECS);
         self.all_signups.retain(|t| now.saturating_sub(*t) < 3600);
-        self.hs_cache.retain(|_, (t, _, _)| now.saturating_sub(*t) < HANDSHAKE_CACHE_SECS);
+        self.hs_cache.retain(|_, (t, _)| now.saturating_sub(*t) < HANDSHAKE_CACHE_SECS);
         self.hs_rate.retain(|_, (t, _)| now.saturating_sub(*t) < 60);
         self.roll(now);
     }
@@ -422,8 +442,8 @@ impl Server {
         }
     }
 
-    fn cookie(&self, ip: IpAddr, bucket: u64) -> Cookie {
-        let h = sha256(&[&self.secret, &ip_bytes(ip), &bucket.to_be_bytes()]);
+    fn cookie(&self, from: SocketAddr, bucket: u64) -> Cookie {
+        let h = sha256(&[&self.secret, &ip_bytes(from.ip()), &from.port().to_be_bytes(), &bucket.to_be_bytes()]);
         h[..16].try_into().unwrap()
     }
 
@@ -446,25 +466,29 @@ impl Server {
             return vec![]; // no entropy: refuse rather than hand out guessable cookies or serials
         }
         let bucket = now / 60;
-        let fresh = self.cookie(from.ip(), bucket);
-        if !(cookie == fresh || (bucket > 0 && cookie == self.cookie(from.ip(), bucket - 1))) {
+        let fresh = self.cookie(from, bucket);
+        if !(cookie == fresh || (bucket > 0 && cookie == self.cookie(from, bucket - 1))) {
             return vec![(from, Wire::Challenge { cookie: fresh }.encode())];
         }
         // A retransmission (our reply was lost) gets the same reply, not a second session.
         let digest = sha256(&[&msg]);
-        if let Some((t, d, reply)) = self.hs_cache.get(&from) {
-            if *d == digest && now.saturating_sub(*t) < HANDSHAKE_CACHE_SECS {
-                return vec![(from, reply.clone())];
-            }
+        if let Some((_, reply)) = self.hs_cache.get(&(from, digest)) {
+            return vec![(from, reply.clone())];
         }
-        let e = self.hs_rate.entry(rate_key(from.ip())).or_insert((now, 0));
-        if now.saturating_sub(e.0) >= 60 {
-            *e = (now, 0);
-        }
-        if e.1 >= HANDSHAKES_PER_MIN {
+        if self.hs_cache.len() >= HANDSHAKE_CACHE_MAX {
             return vec![];
         }
-        e.1 += 1;
+        // The socket first, so what one socket has too many of does not count against its address.
+        for (port, cap) in [(Some(from.port()), HANDSHAKES_PER_MIN), (None, HANDSHAKES_PER_MIN_ADDRESS)] {
+            let e = self.hs_rate.entry((rate_key(from.ip()), port)).or_insert((now, 0));
+            if now.saturating_sub(e.0) >= 60 {
+                *e = (now, 0);
+            }
+            if e.1 >= cap {
+                return vec![];
+            }
+            e.1 += 1;
+        }
         let Ok((first, pending)) = secure::server_accept(&self.identity.0, &msg, &cookie) else {
             return vec![]; // not encrypted to our key
         };
@@ -492,23 +516,24 @@ impl Server {
             let mut joined = self.join_seq;
             if let Some(old) = j.replaces {
                 if let Some(o) = self.sessions.remove(&old) {
-                    joined = o.joined; // a player who rejoins keeps their place, so being master survives a network change
-                    self.hs_cache.remove(&old);
+                    if o.room == j.room {
+                        joined = o.joined; // a player who rejoins keeps their place, so being master survives a network change
+                    }
                     self.note(format!("takeover: {} rejoined room '{}' from {} (was {})", fmt_vip(o.vip), o.room, from, old));
                 }
             }
+            self.sessions.remove(&from); // the socket had a session with another serial
             self.room_vips.entry(j.room.clone()).or_default().insert(j.serial.clone(), j.vip[3]);
             let new_room = self.rooms.insert(j.room.clone(), j.verifier).is_none();
             let n = self.sessions.values().filter(|s| s.room == j.room).count() + 1;
-            let tail = &j.serial[j.serial.len().saturating_sub(4)..];
+            let tail = j.serial.get(j.serial.len().saturating_sub(4)..).unwrap_or("?");
             self.note(format!("join: {} (serial ...{tail}, {}) {} room '{}', {n} in it", fmt_vip(j.vip), from, if new_room { "opened" } else { "entered" }, j.room));
             self.join_seq += 1;
-            self.sessions.insert(from, Session { serial: j.serial, room: j.room, vip: j.vip, crypto, last_seen: now, window: now, pkts: 0, bytes: 0, lobby: 0, joined, map_ctl: 0, map_data: 0, map_hi: None });
+            self.sessions.insert(from, Session { serial: j.serial, room: j.room, vip: j.vip, crypto, last_seen: now, window: now, pkts: 0, bytes: 0, lobby: 0, joined, map_ctl: 0, map_data: 0, map_hi: None, ai_noted: None });
+            self.gc_rooms();
         }
         let reply = Wire::Hs2 { msg: reply }.encode();
-        if self.hs_cache.len() < HANDSHAKE_CACHE_MAX {
-            self.hs_cache.insert(from, (now, digest, reply.clone()));
-        }
+        self.hs_cache.insert((from, digest), (now, reply.clone()));
         vec![(from, reply)]
     }
 
@@ -517,7 +542,11 @@ impl Server {
         let Some(me) = self.sessions.get_mut(&from) else {
             return vec![]; // unknown sender: no reply (the agent re-joins when its pings go unanswered)
         };
-        // Flood limit per session, before any decryption is spent on it; dropped packets do not keep it alive.
+        let Some(pkt) = me.crypto.open(data) else {
+            return vec![]; // forged, damaged, replayed: could be a spoofer, so do not answer
+        };
+        // Flood limit per session, counted after decryption so forged datagrams cannot use up a player's allowance; dropped
+        // packets do not keep it alive.
         if me.window != now {
             (me.window, me.pkts, me.bytes, me.lobby, me.map_ctl, me.map_data) = (now, 0, 0, 0, 0, 0);
         }
@@ -527,9 +556,6 @@ impl Server {
         }
         me.pkts += 1;
         me.bytes += size;
-        let Some(pkt) = me.crypto.open(data) else {
-            return vec![]; // forged, damaged, replayed: could be a spoofer, so do not answer
-        };
         me.last_seen = now;
         let lobby_ok = matches!(pkt, Packet::Lobby { .. }) && me.lobby < LOBBY_PER_SEC;
         if lobby_ok {
@@ -543,6 +569,10 @@ impl Server {
             _ => false,
         };
         let (my_vip, room) = (me.vip, me.room.clone());
+        let ai_note = matches!(pkt, Packet::SetAi { .. } | Packet::SetAiLock { .. }) && me.ai_noted.is_none_or(|t| now.saturating_sub(t) >= AI_NOTE_EVERY_SECS);
+        if ai_note {
+            me.ai_noted = Some(now);
+        }
         let same_room = |s: &Session| s.room == room;
         // The tunnel is for the game only: its two UDP ports, and datagrams the engine itself made.
         let game_ok = |src: u16, dst: u16, payload: &[u8], ports: &[u16]| GAME_PORTS.contains(&src) && ports.contains(&dst) && is_game_packet(payload);
@@ -559,24 +589,27 @@ impl Server {
                 // While the room is unlocked any player may set the level; once locked, only the master is heard.
                 let locked = self.room_ai_locked.get(&room).copied().unwrap_or(false);
                 if level <= generals_proto::MAX_AI_LEVEL && self.room_ai.get(&room).copied().unwrap_or(0) != level && (self.is_master(&room, from) || !locked) {
-                    self.note(format!("room '{room}': {} set Stronger AI to {level}", fmt_vip(my_vip)));
+                    if ai_note {
+                        self.note(format!("room '{room}': {} set Stronger AI to {level}", fmt_vip(my_vip)));
+                    }
                     self.room_ai.insert(room.clone(), level);
                 }
                 vec![]
             }
             Packet::SetAiLock { locked } => {
                 if self.is_master(&room, from) && self.room_ai_locked.get(&room).copied().unwrap_or(false) != locked {
-                    self.note(format!("room '{room}': master {} {} Stronger AI changes", fmt_vip(my_vip), if locked { "locked" } else { "unlocked" }));
+                    if ai_note {
+                        self.note(format!("room '{room}': master {} {} Stronger AI changes", fmt_vip(my_vip), if locked { "locked" } else { "unlocked" }));
+                    }
                     self.room_ai_locked.insert(room.clone(), locked);
                 }
                 vec![]
             }
             Packet::StatsRequest => vec![(from, Packet::Stats(self.stats(now, &room)))],
-            Packet::Crc { frame, crc, host } => self.record_crc(&room, my_vip, frame, crc, host),
+            Packet::Crc { frame, crc, host } => self.record_crc(&room, my_vip, frame, crc, host, now),
             Packet::Leave => {
                 self.note(format!("leave: {} left room '{}'", fmt_vip(my_vip), room));
                 self.sessions.remove(&from);
-                self.hs_cache.remove(&from);
                 self.gc_rooms();
                 vec![]
             }
@@ -661,21 +694,13 @@ impl Server {
                 if open(&|k| k.1 == my_vip, self) >= MAP_OPEN_OUT || open(&|k| k.2 == to, self) >= MAP_OPEN_IN || open(&|k| k.1 == my_vip && k.2 == to, self) >= 1 {
                     return refuse(id, map_end::REFUSED);
                 }
-                // The offer counts against the hourly budgets of the sender and of the room, whatever the answer.
-                let hour = |t: &mut (u64, u64), cap: u64| {
-                    if now.saturating_sub(t.0) >= 3600 {
-                        *t = (now, 0);
-                    }
-                    let fits = t.1 + size as u64 <= cap;
-                    if fits {
-                        t.1 += size as u64;
-                    }
-                    fits
-                };
-                if !hour(self.map_player_bytes.entry(my_serial.clone()).or_insert((now, 0)), MAP_BYTES_PER_HOUR_PLAYER) || !hour(self.map_room_bytes.entry(room.to_string()).or_insert((now, 0)), MAP_BYTES_PER_HOUR_ROOM) {
+                // The sender's hourly budget is spent by offering, so a player cannot pester the others; the room's only by a map
+                // somebody accepted (below), or one player's offers that go nowhere would use up everyone's.
+                if hour(&mut self.map_player_bytes, &my_serial, now).1 + size as u64 > MAP_BYTES_PER_HOUR_PLAYER || hour(&mut self.map_room_bytes, room, now).1 + size as u64 > MAP_BYTES_PER_HOUR_ROOM {
                     self.note(format!("map offer refused in room '{room}': {} is over the hourly map budget", fmt_vip(my_vip)));
                     return refuse(id, map_end::REFUSED);
                 }
+                hour(&mut self.map_player_bytes, &my_serial, now).1 += size as u64;
                 self.note(format!("map offer in room '{room}': {} -> {}, {} bytes", fmt_vip(my_vip), fmt_vip(to), size));
                 self.map_xfers.insert(key, Xfer { from_serial: my_serial, to_serial: peer_serial, size, hash, accepted: false, relayed: 0, created: now, last: now });
                 vec![(peer_addr, offer)]
@@ -694,7 +719,10 @@ impl Server {
                 }
                 x.last = now;
                 match msg {
-                    MapMsg::Accept { .. } if !x.accepted => x.accepted = true,
+                    MapMsg::Accept { .. } if !x.accepted => {
+                        x.accepted = true;
+                        hour(&mut self.map_room_bytes, room, now).1 += x.size as u64;
+                    }
                     MapMsg::Ack { next, .. } if x.accepted && next <= map_chunks(x.size) => {}
                     MapMsg::End { .. } => {
                         self.map_xfers.remove(&key);
@@ -767,9 +795,16 @@ impl Server {
     /// One player's checksum for a frame. When every player in the room has reported that frame the checksums are
     /// compared: all equal is the normal case and says nothing. Otherwise everyone in the room is told which frame
     /// diverged and, if a strict majority agreed, which players are the odd ones out.
-    fn record_crc(&mut self, room: &str, vip: Vip, frame: u32, crc: u32, host: bool) -> Vec<(SocketAddr, Packet)> {
+    fn record_crc(&mut self, room: &str, vip: Vip, frame: u32, crc: u32, host: bool, now: u64) -> Vec<(SocketAddr, Packet)> {
         let members: Vec<(SocketAddr, Vip)> = self.sessions.iter().filter(|(_, s)| s.room == room).map(|(a, s)| (*a, s.vip)).collect();
         let sync = self.sync.entry(room.to_string()).or_default();
+        // Reports of players who left are of no use, and must not take up the room's memory.
+        let present = |v: &Vip| members.iter().any(|(_, m)| m == v);
+        sync.highest.retain(|v, _| present(v));
+        sync.frames.retain(|_, reports| {
+            reports.retain(|v, _| present(v));
+            !reports.is_empty()
+        });
         // A new game looks like an old frame: frames restart at 0 while this map lives as long as the room, so a
         // report below this player's highest frame, or one repeating a frame with a different checksum (a repeated
         // report of the same game always carries the same one), starts a new game. Its older entries belong to the
@@ -785,7 +820,10 @@ impl Server {
                 !reports.is_empty()
             });
             sync.highest.insert(vip, frame);
-            sync.verdicts = 0;
+            if sync.renewed.is_none_or(|t| now.saturating_sub(t) >= SYNC_RENEW_SECS) {
+                sync.renewed = Some(now);
+                sync.verdicts = 0;
+            }
             sync.agreed = 0;
             sync.last_agreed = 0;
         } else {
@@ -795,10 +833,15 @@ impl Server {
             return vec![]; // enough reports for this room; the log has them
         }
         sync.frames.entry(frame).or_default().insert(vip, (crc, host));
-        while sync.frames.len() > SYNC_FRAMES_KEPT {
-            sync.frames.pop_first();
+        // Each player has their own newest frames kept, so nobody can push the others' reports out.
+        let mine: Vec<u32> = sync.frames.iter().filter(|(_, r)| r.contains_key(&vip)).map(|(f, _)| *f).collect();
+        for f in &mine[..mine.len().saturating_sub(SYNC_FRAMES_KEPT)] {
+            if let Some(r) = sync.frames.get_mut(f) {
+                r.remove(&vip);
+            }
         }
-        // A report older than the 16 newest frames was just dropped by the loop above: nothing to compare.
+        sync.frames.retain(|_, r| !r.is_empty());
+        // The report itself may be the one just dropped: nothing to compare.
         let Some(reports) = sync.frames.get(&frame) else { return vec![] };
         if reports.len() < members.len().max(2) || !members.iter().all(|(_, v)| reports.contains_key(v)) {
             return vec![]; // still waiting for someone
@@ -893,17 +936,13 @@ impl Server {
         if !valid_room(&room) {
             return Err(Reason::BadRoom);
         }
-        // A new handshake from an address that already has a session replaces it (the client restarted).
-        if self.sessions.remove(&from).is_some() {
-            self.gc_rooms();
-        }
         // The same serial joining again (from a new address after a network change, or because the old session is stale
         // and the server has not noticed yet) takes over its old session instead of being refused: being locked out of
         // a room for the 30 s the server needs to forget a dead session was how a lobby went "stale" until a manual
         // disconnect and reconnect. Whoever holds the serial and the room password could join anyway.
         let replaces = self.sessions.iter().find(|(_, s)| s.serial == serial).map(|(a, _)| *a);
         let ip = rate_key(from.ip());
-        if self.sessions.keys().filter(|a| Some(**a) != replaces && rate_key(a.ip()) == ip).count() >= SESSIONS_PER_IP {
+        if self.sessions.keys().filter(|a| **a != from && Some(**a) != replaces && rate_key(a.ip()) == ip).count() >= SESSIONS_PER_IP {
             return Err(Reason::RateLimited);
         }
         if self.bad_passwords.get(&ip).is_some_and(|&(t, n)| now.saturating_sub(t) < PASSWORD_WINDOW_SECS && n >= PASSWORD_TRIES) {
@@ -920,9 +959,10 @@ impl Server {
             }
             Some(_) => {}
             None if self.rooms.len() >= MAX_ROOMS => return Err(Reason::Full),
+            None if self.sessions.iter().filter(|(a, _)| **a != from && Some(**a) != replaces && rate_key(a.ip()) == ip).map(|(_, s)| &s.room).collect::<HashSet<_>>().len() >= ROOMS_PER_IP => return Err(Reason::RateLimited),
             None => {}
         }
-        let used: HashSet<u8> = self.sessions.iter().filter(|(a, s)| Some(**a) != replaces && s.room == room).map(|(_, s)| s.vip[3]).collect();
+        let used: HashSet<u8> = self.sessions.iter().filter(|(a, s)| **a != from && Some(**a) != replaces && s.room == room).map(|(_, s)| s.vip[3]).collect();
         if used.len() >= ROOM_SIZE {
             return Err(Reason::RoomFull);
         }
@@ -1271,7 +1311,7 @@ mod tests {
     fn handshakes_cost_a_rate_limit_per_address() {
         let mut w = World::new("");
         let mut answered = 0;
-        for p in 0..HANDSHAKES_PER_MIN + 10 {
+        for p in 0..HANDSHAKES_PER_MIN_ADDRESS + 10 {
             let from = addr(1000 + p as u16);
             let (cookie, _) = w.challenge(from, 0);
             let (msg1, _) = secure::client_start(&w.s.public_key(), &Packet::Register, &cookie).unwrap();
@@ -1279,7 +1319,7 @@ mod tests {
                 answered += 1;
             }
         }
-        assert_eq!(answered, HANDSHAKES_PER_MIN, "the rest is dropped without any answer");
+        assert_eq!(answered, HANDSHAKES_PER_MIN_ADDRESS, "the rest is dropped without any answer");
     }
 
     #[test]
@@ -1420,9 +1460,9 @@ mod tests {
         }
         let mut w = World::new(&serials);
         for i in 0..SESSIONS_PER_IP {
-            w.quick(addr_from("203.0.113.5", 1000 + i as u16), &format!("S{i}"), &format!("room{i}"), 0);
+            w.quick(addr_from("203.0.113.5", 1000 + i as u16), &format!("S{i}"), &format!("room{}", i / ROOM_SIZE), 0);
         }
-        let over = hello(&format!("S{SESSIONS_PER_IP}"), "x", "");
+        let over = hello(&format!("S{SESSIONS_PER_IP}"), "room2", "");
         assert_eq!(w.join(addr_from("203.0.113.5", 2000), over.clone(), 0), Packet::Reject(Reason::RateLimited));
         assert!(matches!(w.join(addr_from("203.0.113.6", 2000), over, 0), Packet::Welcome { .. }), "a different address is fine");
     }
@@ -1728,6 +1768,196 @@ mod tests {
         assert_eq!(w.send(b, Packet::Crc { frame: 50, crc: 2, host: false }, 3).len(), 2);
     }
 
+    // ---- what a hostile player or a spoofed sender can do -------------------------------------------------------
+
+    /// A first message as an eavesdropper records it, sent by `from`, and the server's answer to the real client.
+    fn recorded_join(w: &mut World, from: SocketAddr, first: &Packet, now: u64) -> Vec<u8> {
+        let (cookie, _) = w.challenge(from, now);
+        let (msg, pending) = secure::client_start(&w.s.public_key(), first, &cookie).unwrap();
+        let wire = Wire::Hs1 { cookie, msg }.encode();
+        let out = w.s.handle(from, &wire, now);
+        let Some(Wire::Hs2 { msg }) = Wire::decode(&out[0].1) else { panic!() };
+        let (reply, crypto) = pending.finish(&msg).unwrap();
+        if matches!(reply, Packet::Welcome { .. }) {
+            w.clients.insert(from, crypto);
+        }
+        wire
+    }
+    /// Does the relay still understand this client?
+    fn alive(w: &mut World, a: SocketAddr, now: u64) -> bool {
+        let wire = Wire::Transport { data: w.clients[&a].seal(&Packet::Ping) }.encode();
+        !w.s.handle(a, &wire, now).is_empty()
+    }
+
+    #[test]
+    fn replayed_hello_from_the_victims_own_address_does_not_end_the_session() {
+        let mut w = World::standard();
+        let hello1 = recorded_join(&mut w, addr(1), &hello("AAA", "r", ""), 0);
+        assert!(alive(&mut w, addr(1), 20));
+        w.s.expire(21);
+        w.s.handle(addr(1), &hello1, 21); // spoofed source, cookie still valid, reply cache expired
+        assert!(alive(&mut w, addr(1), 22), "one replayed datagram ended a live session");
+    }
+
+    #[test]
+    fn replayed_register_then_hello_does_not_end_the_session_at_once() {
+        let mut w = World::standard();
+        let reg = recorded_join(&mut w, addr(1), &Packet::Register, 0);
+        let hello1 = recorded_join(&mut w, addr(1), &hello("AAA", "r", ""), 0);
+        w.s.handle(addr(1), &reg, 1); // overwrites the only cache slot of this address
+        w.s.handle(addr(1), &hello1, 1);
+        assert!(alive(&mut w, addr(1), 2));
+    }
+
+    #[test]
+    fn replayed_hello_from_the_old_address_does_not_steal_the_session_back() {
+        let mut w = World::standard();
+        let old = recorded_join(&mut w, addr(1), &hello("AAA", "r", ""), 0);
+        w.quick(addr(2), "AAA", "r", 5); // the player's network changed
+        w.s.handle(addr(1), &old, 6);
+        assert!(alive(&mut w, addr(2), 7));
+    }
+
+    #[test]
+    fn a_cookie_is_only_good_for_the_port_it_was_sent_to() {
+        let mut w = World::standard();
+        w.quick(addr(1), "AAA", "r", 0);
+        // The attacker shares the victim's IP (NAT, VPN, same host), gets a cookie on its own port, and spoofs the victim's.
+        let (cookie, _) = w.challenge(addr(666), 1);
+        let (msg, _) = secure::client_start(&w.s.public_key(), &hello("BBB", "r", "wrong"), &cookie).unwrap();
+        w.s.handle(addr(1), &Wire::Hs1 { cookie, msg }.encode(), 1);
+        assert!(alive(&mut w, addr(1), 2), "a failed join by someone else removed the victim's session");
+    }
+
+    #[test]
+    fn a_refused_join_leaves_the_existing_session_alone() {
+        let mut w = World::standard();
+        w.welcome(addr(9), hello("BBB", "locked", "pw"), 0);
+        w.quick(addr(1), "AAA", "r", 0);
+        assert_eq!(w.join(addr(1), hello("AAA", "locked", "nope"), 1), Packet::Reject(Reason::WrongPassword));
+        assert!(alive(&mut w, addr(1), 2));
+    }
+
+    #[test]
+    fn forged_datagrams_do_not_use_up_a_sessions_allowance() {
+        let mut w = World::standard();
+        w.quick(addr(1), "AAA", "r", 0);
+        for t in 1..=SESSION_TIMEOUT_SECS {
+            for _ in 0..SESSION_PACKETS_PER_SEC {
+                w.s.handle(addr(1), &[25, 0], t); // two bytes, spoofed source
+            }
+            let wire = Wire::Transport { data: w.clients[&addr(1)].seal(&Packet::Ping) }.encode();
+            w.s.handle(addr(1), &wire, t);
+        }
+        w.s.expire(SESSION_TIMEOUT_SECS);
+        assert_eq!(w.s.sessions.len(), 1, "a talking player was timed out by 1.2 kB/s of forged datagrams");
+    }
+
+    #[test]
+    fn seniority_does_not_follow_a_player_into_another_room() {
+        let mut w = World::standard();
+        w.quick(addr(1), "AAA", "parking", 0);
+        w.quick(addr(2), "BBB", "victims", 100_000);
+        w.quick(addr(3), "AAA", "victims", 100_001); // same serial, other port, other room
+        let master = |w: &mut World, a| w.send(a, Packet::Ping, 100_002).iter().any(|(_, p)| matches!(p, Packet::Room { master: true, .. }));
+        assert!(!master(&mut w, addr(3)), "the newcomer is master");
+        assert!(master(&mut w, addr(2)));
+    }
+
+    #[test]
+    fn a_master_who_rejoins_from_the_same_address_stays_master() {
+        let mut w = World::standard();
+        w.quick(addr(1), "AAA", "r", 0);
+        w.quick(addr(2), "BBB", "r", 1);
+        w.quick(addr(1), "AAA", "r", 10); // what the agent does after 8 s of silence: same socket
+        let master = |w: &mut World, a| w.send(a, Packet::Ping, 11).iter().any(|(_, p)| matches!(p, Packet::Room { master: true, .. }));
+        assert!(master(&mut w, addr(1)));
+    }
+
+    #[test]
+    fn one_player_cannot_flood_the_operator_log() {
+        let mut w = World::standard();
+        w.quick(addr(1), "AAA", "r", 0);
+        w.s.take_events();
+        let mut lines = 0;
+        for i in 0..SESSION_PACKETS_PER_SEC {
+            w.send(addr(1), Packet::SetAi { level: 1 + (i % 2) as u8 }, 1);
+            lines += w.s.take_events().len(); // main drains after every datagram
+        }
+        assert!(lines <= 20, "{lines} log lines in one second from one session");
+    }
+
+    #[test]
+    fn the_verdict_budget_cannot_be_renewed_at_will() {
+        let mut w = World::standard();
+        w.quick(addr(1), "AAA", "r", 0);
+        w.quick(addr(2), "BBB", "r", 0);
+        w.s.take_events();
+        let mut verdicts = 0;
+        for i in 0..100u32 {
+            let f = 1000 - i; // every report is "a new game"
+            w.send(addr(1), Packet::Crc { frame: f, crc: 1, host: false }, 1);
+            verdicts += w.send(addr(2), Packet::Crc { frame: f, crc: 2, host: true }, 1).len() / 2;
+            w.s.take_events();
+        }
+        assert!(verdicts <= 2 * SYNC_VERDICTS_PER_ROOM as usize, "{verdicts} verdicts in one second");
+    }
+
+    #[test]
+    fn one_player_cannot_blind_the_desync_referee() {
+        let mut w = World::standard();
+        w.quick(addr(1), "AAA", "r", 0);
+        w.quick(addr(2), "BBB", "r", 0);
+        w.quick(addr(3), "DDD", "r", 0);
+        for i in 0..SYNC_FRAMES_KEPT as u32 {
+            w.send(addr(3), Packet::Crc { frame: u32::MAX - SYNC_FRAMES_KEPT as u32 + i, crc: 0, host: false }, 1);
+        }
+        w.send(addr(3), Packet::Leave, 2); // gone, but its reports stay
+        w.send(addr(1), Packet::Crc { frame: 100, crc: 1, host: true }, 3);
+        assert_eq!(w.send(addr(2), Packet::Crc { frame: 100, crc: 2, host: false }, 3).len(), 2, "a real desync goes unreported");
+    }
+
+    #[test]
+    fn a_hand_written_serial_cannot_crash_the_server() {
+        let mut w = World::new("a\u{fc}11x friend\n");
+        w.quick(addr(1), "a\u{fc}11x", "r", 0);
+    }
+
+    #[test]
+    fn sixteen_addresses_cannot_fill_every_room() {
+        let list: String = (0..=MAX_ROOMS).map(|i| format!("S{i}\n")).collect();
+        let mut w = World::new(&list);
+        for i in 0..MAX_ROOMS {
+            w.join(addr_from(&format!("198.51.100.{}", i / SESSIONS_PER_IP), 1000 + i as u16), hello(&format!("S{i}"), &format!("junk{i}"), ""), (i as u64 % 2) * 60);
+        }
+        let r = w.join(addr_from("203.0.113.1", 1), hello(&format!("S{MAX_ROOMS}"), "friends", ""), 61);
+        assert!(matches!(r, Packet::Welcome { .. }), "{r:?} with {} rooms", w.s.room_count());
+    }
+
+    #[test]
+    fn garbage_from_a_shared_address_does_not_stop_others_joining() {
+        let mut w = World::standard();
+        let (cookie, _) = w.challenge(addr(666), 0);
+        for _ in 0..HANDSHAKES_PER_MIN {
+            w.s.handle(addr(666), &Wire::Hs1 { cookie, msg: vec![1; 80] }.encode(), 0);
+        }
+        assert!(w.handshake(addr(1), &hello("AAA", "r", ""), 1).is_some());
+    }
+
+    #[test]
+    fn unanswered_offers_do_not_use_up_the_rooms_hourly_map_budget() {
+        let mut w = map_world("AAA\nBBB\nDDD\nEEE\n");
+        let v: Vec<Vip> = ["AAA", "BBB", "DDD", "EEE"].iter().enumerate().map(|(i, s)| w.quick(addr(i as u16 + 1), s, "r", 0)).collect();
+        for p in 1..=3u16 {
+            for i in 0..8 {
+                assert_eq!(w.send(addr(p), map(v[3], offer(i, MAX_MAP_BYTES)), 1).len(), 1);
+                w.send(addr(p), map(v[3], MapMsg::Cancel { id: i }), 1); // no byte of map was sent
+            }
+        }
+        let got = w.send(addr(4), map(v[0], offer(99, 1000)), 2);
+        assert_eq!(got[0].0, addr(1), "{got:?}");
+    }
+
     // ---- map sharing -----------------------------------------------------------------------------------------
 
     fn map(vip: Vip, msg: MapMsg) -> Packet {
@@ -1880,35 +2110,35 @@ mod tests {
         let v = room_of(&mut w, "r", 5);
         let per = (MAP_BYTES_PER_HOUR_PLAYER / MAX_MAP_BYTES as u64) as usize;
         let mut now = 1;
-        let offer_and_decline = |w: &mut World, from: u16, id: u32, now: &mut u64| {
+        let offer_and_accept = |w: &mut World, from: u16, id: u32, now: &mut u64| {
             *now += 1;
             let got = w.send(addr(from), map(v[4], offer(id, MAX_MAP_BYTES)), *now);
             let passed = got.iter().any(|(a, _)| *a == addr(5));
             if passed {
-                w.send(addr(5), map(v[from as usize - 1], MapMsg::End { id, code: map_end::DECLINED }), *now);
+                w.send(addr(5), map(v[from as usize - 1], MapMsg::Accept { id }), *now);
+                w.send(addr(5), map(v[from as usize - 1], MapMsg::End { id, code: map_end::DELIVERED }), *now);
             }
             passed
         };
         for i in 0..per {
-            assert!(offer_and_decline(&mut w, 1, i as u32, &mut now), "offer {i}");
+            assert!(offer_and_accept(&mut w, 1, i as u32, &mut now), "offer {i}");
         }
-        assert!(!offer_and_decline(&mut w, 1, 99, &mut now), "this player used their hour");
-        // others still have theirs, until the room's budget is gone
+        assert!(!offer_and_accept(&mut w, 1, 99, &mut now), "this player used their hour");
         // others still have theirs, until the room's budget is gone
         let players_in_room_budget = (MAP_BYTES_PER_HOUR_ROOM / MAP_BYTES_PER_HOUR_PLAYER) as u16; // 3, the first of them used up already
         for p in 2..=players_in_room_budget {
             for i in 0..per {
-                assert!(offer_and_decline(&mut w, p, i as u32, &mut now), "player {p} offer {i}");
+                assert!(offer_and_accept(&mut w, p, i as u32, &mut now), "player {p} offer {i}");
             }
         }
-        assert!(!offer_and_decline(&mut w, players_in_room_budget + 1, 1, &mut now), "the room's budget is used up");
+        assert!(!offer_and_accept(&mut w, players_in_room_budget + 1, 1, &mut now), "the room's budget is used up");
         // an hour later the budgets are fresh
         now += 3700;
         for p in 1..=5 {
             w.send(addr(p), Packet::Ping, now); // keep the sessions alive in the test's clock
         }
         w.s.expire(now);
-        assert!(offer_and_decline(&mut w, 1, 200, &mut now));
+        assert!(offer_and_accept(&mut w, 1, 200, &mut now));
     }
 
     #[test]
