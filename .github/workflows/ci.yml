@@ -1,4 +1,4 @@
-# Fast checks only. Engine builds run in release.yml (on pull requests too, for the engines whose sources changed).
+# Fast checks only. Engine builds run in engines.yml (on pull requests too, for the engines whose sources changed).
 name: CI
 on:
   push:
@@ -29,6 +29,8 @@ jobs:
     outputs:
       rust: ${{ steps.plan.outputs.rust }}
       rust_hash: ${{ steps.plan.outputs.rust_hash }}
+      app: ${{ steps.plan.outputs.app }}
+      app_hash: ${{ steps.plan.outputs.app_hash }}
       math: ${{ steps.plan.outputs.math }}
       math_hash: ${{ steps.plan.outputs.math_hash }}
       msvc: ${{ steps.plan.outputs.msvc }}
@@ -47,11 +49,13 @@ jobs:
           ci=".github/workflows/ci.yml .github/actions/mark-passed"
           # Assigned first so that a failure stops the step (an empty hash would name a marker for anything).
           rust=$(tree_hash launcher/core shared server mods Cargo.lock Cargo.toml $ci)
+          app=$(tree_hash launcher shared mods Cargo.lock Cargo.toml $ci)
           math=$(tree_hash engine patches tests $ci)
           ra2=$(tree_hash ra2/native ra2/native-patches $ci)
           {
-            pending rust "$rust" ubuntu-latest macos-26 windows-latest
-            pending math "$math" ubuntu-latest macos-26
+            pending rust "$rust" ubuntu-latest macos-26-intel windows-latest
+            pending math "$math" ubuntu-latest ubuntu-24.04-arm macos-26-intel
+            pending app "$app" ubuntu-latest
             pending msvc "$math" x86 x64
             pending gitbash "$ra2" windows-latest
           } | tee -a "$GITHUB_OUTPUT"
@@ -82,7 +86,28 @@ jobs:
         with:
           key: passed-rust-${{ matrix.os }}-${{ needs.plan.outputs.rust_hash }}
 
-  # macOS as well: it is the compiler the macOS engine is built with, and findfile_test only exists there.
+  # The app itself (launcher/src-tauri). Nothing else compiles it before a release, where a mistake stops the release.
+  app:
+    needs: plan
+    if: needs.plan.outputs.app != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: for f in launcher/ui/*.js; do node --check "$f"; done
+      - run: sh scripts/ci-apt.sh libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo check --locked -p generals-launcher
+      - uses: ./.github/actions/mark-passed
+        with:
+          key: passed-app-ubuntu-latest-${{ needs.plan.outputs.app_hash }}
+
+  # macOS as well: it is the compiler the macOS engine is built with, and findfile_test only exists there. That runner is
+  # an Intel one (GitHub has too few arm64 Macs, see engines.yml), so Linux on arm64 checks the arm64 bits of the maths.
   engine-math:
     needs: plan
     if: needs.plan.outputs.math != '[]'

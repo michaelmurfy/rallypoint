@@ -1,0 +1,86 @@
+The generator of the original-layout tables parsed 400 MB of compiler dumps, most of it the same headers once per unit,
+on one thread: 62 seconds here and up to 5 minutes of a macOS build. It now remembers a block it has parsed and the
+answers of its small type helpers: 12 seconds, and the tables it writes are the same byte for byte.
+
+diff --git a/tools/original_layouts.py b/tools/original_layouts.py
+--- a/tools/original_layouts.py
++++ b/tools/original_layouts.py
+@@ -33,6 +33,7 @@
+ """
+ import argparse
+ import difflib
++import functools
+ import hashlib
+ import json
+ import re
+@@ -89,10 +90,17 @@
+ LINE = re.compile(r'^\s*(\d+)(?::(\d+)-(\d+))?\s*\|(\s*)(.*?)\s*$')
+ 
+ 
++PARSED = {}     # a dump's block -> its Record: every unit repeats the blocks of the headers it shares with the others
++
++
+ def parse(text):
+     """{canonical name: Record} from -fdump-record-layouts output."""
+     out = {}
+     for block in text.split('*** Dumping AST Record Layout')[1:]:
++        rec = PARSED.get(block)
++        if rec is not None:
++            out[rec.name] = rec
++            continue
+         lines = [l for l in block.split('\n') if '|' in l]
+         if not lines:
+             continue
+@@ -134,7 +142,7 @@
+             stack[-1][1].children.append(node)
+             stack.append((depth, node))
+         if rec.size is not None:
+-            out[rec.name] = rec
++            out[rec.name] = PARSED[block] = rec
+     return out
+ 
+ 
+@@ -146,6 +154,7 @@
+         self.bits, self.unit, self.signed, self.type = bits, unit, signed, type_
+ 
+ 
++@functools.lru_cache(maxsize=None)     # the same few types, millions of times
+ def split_array(t):
+     dims = [int(d) for d in re.findall(r'\[(\d+)\]', t)]
+     base = re.sub(r'\[\d+\]', '', t).strip() if dims else t
+@@ -155,6 +164,7 @@
+     return base, n, bool(dims)
+ 
+ 
++@functools.lru_cache(maxsize=None)
+ def is_pointer(t):
+     t = t.strip()
+     if '::*' in t:
+@@ -162,13 +172,17 @@
+     return t.endswith('*') or '(*)' in t or '(**)' in t or t.endswith('&')
+ 
+ 
++@functools.lru_cache(maxsize=None)
++def plain_type(t):
++    return ' '.join(re.sub(r'\b(const|volatile)\b', '', t).split())
++
++
+ class Flattener:
+     def __init__(self, recs, triple, problems):
+         self.recs, self.triple, self.problems = recs, triple, problems
+ 
+     def scalar_size(self, t):
+-        t = re.sub(r'\b(const|volatile)\b', '', t).strip()
+-        t = ' '.join(t.split())
++        t = plain_type(t)
+         if t in ('long', 'unsigned long'):
+             return LONG[self.triple]
+         return SCALAR.get(t)
+@@ -270,6 +284,7 @@
+                         raw_name(rec.root.type), off + k * rec.size)
+ 
+ 
++@functools.lru_cache(maxsize=None)
+ def raw_name(t):
+     """A record's name as the dump spells it, without its keyword, outer cv or '(empty)': the
+     vtable owner's name (spaces kept, for MSVC mangling: 'DynamicVectorClass<const char *>')."""

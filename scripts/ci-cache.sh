@@ -1,9 +1,16 @@
-# Sourced by the plan jobs of ci.yml and release.yml (`. scripts/ci-cache.sh`). Needs gh, GH_TOKEN with actions:read.
+# Sourced by the plan jobs of ci.yml and engines.yml (`. scripts/ci-cache.sh`). Needs gh, GH_TOKEN with actions:read.
 
 # tree_hash PATH...: one hash of the git objects at HEAD (no file is read, so it is instant even for engine/).
 tree_hash() {
   h=$(for p; do git rev-parse "HEAD:$p" || exit 1; done) || return 1
   printf '%s\n' "$h" | git hash-object --stdin
+}
+
+# job_hash JOB FILE: one hash of a job's text in a workflow, without its comments.
+job_hash() {
+  t=$(awk -v job="$1:" '/^  [a-z0-9_-]+:/ { on = $1 == job } on && !/^ *#/' "$2")
+  [ -n "$t" ] || { echo "no job $1 in $2" >&2; return 1; }
+  printf '%s\n' "$t" | git hash-object --stdin
 }
 
 # cached KEY: a cache with exactly this key exists where this run could restore it: main or this run's own ref.

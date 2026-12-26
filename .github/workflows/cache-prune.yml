@@ -1,17 +1,19 @@
-# Keeps the Actions cache under its 10 GB limit by deleting main's superseded entries (see scripts/ci-cache-prune.sh),
-# after every CI or Release run on main, since those are the runs that save caches.
+# Keeps the Actions cache under its 10 GB limit by deleting main's superseded entries and those of closed pull requests
+# (see scripts/ci-cache-prune.sh): once a week, and after main has built engines, which adds a few hundred MB each time.
 name: Cache prune
 on:
+  schedule:
+    - cron: '17 6 * * 1' # after the weekly Release run
   workflow_run:
-    workflows: [CI, Release]
+    workflows: [Engines]
     types: [completed]
     branches: [main]
   workflow_dispatch:
 
-# Nothing from the run that triggered this is read, so a run of a fork's branch named main changes nothing.
 permissions:
   contents: read
   actions: write # list and delete caches
+  pull-requests: read # which are still open
 
 concurrency:
   group: cache-prune
