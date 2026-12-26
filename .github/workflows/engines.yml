@@ -1,9 +1,9 @@
 # Builds the game engines: Generals / Zero Hour (macOS, Windows x86 and x64, Linux) and Red Alert 2 (the same three systems).
 #   push to main that changes an engine  -> builds what changed and saves it, for every later run to reuse
-#   pull request that changes an engine  -> the same, artifacts to try, nothing saved
+#   pull request that changes an engine  -> the same, artifacts to try; what it saves only its own next pushes can read
 #   called by release.yml                -> hands the launcher job every engine as an artifact
-# A built engine is saved under a key made of the git trees it is built from plus this file, so nothing here belongs to
-# the launcher or to publishing: an edit to this file rebuilds all seven.
+# A built engine is saved under a key made of the git trees it is built from plus the text of its own job, so an edit to
+# one job rebuilds that engine only. When an engine does have to be built, ccache recompiles just the files that changed.
 # Macs: the runners are Intel (macos-26-intel) and the engines are cross-built for arm64. GitHub has too few arm64
 # Macs: jobs waited 15 minutes and were cancelled ("not acquired by Runner"), which stopped the 1.3.2 release.
 name: Engines
@@ -35,8 +35,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' }}
 
 env:
-  # Nothing else could read what a tag or a pull request saves: it would only push main's caches out of the 10 GB.
-  SAVE_CACHES: ${{ github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/') }}
+  # Built engines (small). Nothing could read what a tag saves; the next push of a pull request reads what the last one
+  # saved, instead of building the same engines again. cache-prune.yml deletes them when the pull request closes.
+  SAVE_CACHES: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  # ccache folders are bigger: main saves one per engine, holding only what that build used, and everything reads them.
+  CCACHE_COMPILERCHECK: "%compiler% --version" # not its file time, which every new runner image changes
+  MAC_CCACHE: ccache-4.14.4-darwin
+  MAC_CCACHE_SHA256: de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72
 
 jobs:
   # The cache key of every engine, worked out once, and which engine jobs start: one whose key is already saved was built
@@ -70,11 +75,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           . scripts/ci-cache.sh
-          wf=.github/workflows/engines.yml
-          gen=$(tree_hash engine patches third-party $wf)
-          linux=$(tree_hash engine patches third-party $wf scripts/package-linux.sh)
-          ra2=$(tree_hash ra2/native ra2/native-patches ra2/third-party $wf)
+          gen=$(tree_hash engine patches third-party)
+          linux=$(tree_hash engine patches third-party scripts/package-linux.sh)
+          ra2=$(tree_hash ra2/native ra2/native-patches ra2/third-party)
           reuse=
+          printf '| Engine | This run |\n|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
+          # step output, cache key (the job's own text is added), and the name of both the job and its artifact
           for job in "engine_macos engine-out-macos-$gen engine-macos" \
             "engine_windows_x86 engine-out-windows-x86-$gen engine-windows" \
             "engine_windows_x64 engine-out-windows-x64-$gen engine-windows-x64" \
@@ -83,13 +89,17 @@ jobs:
             "ra2_macos ra2-native-out-macos-$ra2 ra2-native-macos" \
             "ra2_linux ra2-native-out-linux-$ra2 ra2-native-linux"; do
             set -- $job
+            text=$(job_hash "$3" .github/workflows/engines.yml)
+            set -- "$1" "$2-$text" "$3"
             echo "$1=$2"
-            # The weekly run always builds, so a runner image that breaks the build is noticed.
+            # The scheduled run always builds, so a runner image that breaks the build is noticed.
             if [ "$GITHUB_EVENT_NAME" != schedule ] && cached "$2"; then
               echo "${1}_run=false"
+              echo "| $3 | reused |" >> "$GITHUB_STEP_SUMMARY"
               reuse="$reuse,{\"key\":\"$2\",\"artifact\":\"$3\"}"
             else
               echo "${1}_run=true"
+              echo "| $3 | built |" >> "$GITHUB_STEP_SUMMARY"
             fi
           done > plan.txt
           echo "reuse=[${reuse#,}]" >> plan.txt
@@ -139,14 +149,25 @@ jobs:
   # ---- game engine (our patches applied on top of engine/) -----------------------------
   # One build per commit: each engine job (Generals and RA2) shares a concurrency group with the same job of every other
   # run of that commit. A tag pushed straight after its merge waits for main's job and then finds what it saved, which
-  # is why each job still looks in the cache first. Tags and pull requests never save (SAVE_CACHES).
+  # is why each job still looks in the cache first. Tags never save (SAVE_CACHES).
   engine-macos:
     name: Engine (macOS arm64)
     concurrency: engine-macos-${{ github.sha }}
     needs: plan
     if: needs.plan.outputs.engine_macos_run == 'true'
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      # The precompiled header has to go through ccache too, or nearly every file is left out of it: its time stamp is
+      # left out of it, and ccache may look past the macros it defines. -w: 26,000 known warnings made a 34 MB log.
+      CCACHE_SLOPPINESS: pch_defines,time_macros
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CFLAGS: -w
+      CXXFLAGS: -w -Xclang -fno-pch-timestamp
+      OBJCXXFLAGS: -w -Xclang -fno-pch-timestamp
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CMAKE_OBJCXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,15 +180,42 @@ jobs:
           key: ${{ needs.plan.outputs.engine_macos }}
       - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
         shell: bash
-        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV" && echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
       - if: env.BUILD == '1'
         run: sh patches/apply.sh
-      - name: Configure and build
+      # Not from Homebrew: it has no packages for macOS 26 on Intel and compiles ccache and OpenSSL for over 20 minutes.
+      - &mac-ccache
         if: env.BUILD == '1'
-        working-directory: engine
         run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ccache.tar.gz" "https://github.com/ccache/ccache/releases/download/v4.14.4/$MAC_CCACHE.tar.gz"
+          echo "$MAC_CCACHE_SHA256  $RUNNER_TEMP/ccache.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/ccache.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$MAC_CCACHE" >> "$GITHUB_PATH"
+      # The compiler cache of main's last build of this engine: a patch that touches a few files recompiles only those.
+      # The scheduled run does without, so that a compiler or runner image that breaks the build is noticed.
+      - if: env.BUILD == '1' && github.event_name != 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: engine-ccache-macos-${{ github.run_id }}
+          restore-keys: engine-ccache-macos-
+      # A macOS runner has frozen halfway through a build and sat there until the job's limit, which would have stopped a
+      # release. So a build has a short limit and a second try, and Ninja continues where the first one stopped.
+      - name: Configure and build
+        id: build
+        if: env.BUILD == '1'
+        timeout-minutes: 18 # about 10 from nothing
+        continue-on-error: true
+        working-directory: engine
+        run: &build-macos |
+          ccache -z
           cmake --preset apple-arm64-release
           cmake --build build/apple-arm64-release --config Release --target z_generals
+      - name: Build, second try
+        if: env.BUILD == '1' && steps.build.outcome != 'success'
+        timeout-minutes: 18
+        working-directory: engine
+        run: *build-macos
       - name: Package (relocatable, ad-hoc signed)
         if: env.BUILD == '1'
         working-directory: engine
@@ -187,6 +235,15 @@ jobs:
         with:
           path: out
           key: ${{ needs.plan.outputs.engine_macos }}
+      - if: env.BUILD == '1'
+        run: ccache -s
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        run: ccache --evict-older-than "$(( $(date +%s) - BUILD_START ))s"
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: engine-ccache-macos-${{ github.run_id }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-macos
@@ -411,6 +468,15 @@ jobs:
     if: needs.plan.outputs.engine_linux_run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # The precompiled header has to go through ccache too, or nearly every file is left out of it: its time stamp is
+      # left out of it, and ccache may look past the macros it defines. -w: 26,000 known warnings made a 34 MB log.
+      CCACHE_SLOPPINESS: pch_defines,time_macros
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CFLAGS: -w
+      CXXFLAGS: -w -Xclang -fno-pch-timestamp
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -422,15 +488,24 @@ jobs:
           path: out
           key: ${{ needs.plan.outputs.engine_linux }}
       - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
-        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV" && echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
       - if: env.BUILD == '1'
         run: |
-          sh scripts/ci-apt.sh clang cmake ninja-build pkg-config libx11-dev libvulkan-dev libasound2-dev libfreetype6-dev fonts-dejavu-core
+          sh scripts/ci-apt.sh clang cmake ninja-build ccache pkg-config libx11-dev libvulkan-dev libasound2-dev libfreetype6-dev fonts-dejavu-core
           sh patches/apply.sh
+      # The compiler cache of main's last build of this engine: a patch that touches a few files recompiles only those.
+      # The scheduled run does without, so that a compiler or runner image that breaks the build is noticed.
+      - if: env.BUILD == '1' && github.event_name != 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: engine-ccache-linux-${{ github.run_id }}
+          restore-keys: engine-ccache-linux-
       - name: Configure and build
         if: env.BUILD == '1'
         working-directory: engine
         run: |
+          ccache -z
           cmake --preset linux-x64
           cmake --build build/linux-x64 --target z_generals
       - name: Collect (stripped, symbols kept apart, with its font and assets)
@@ -441,6 +516,15 @@ jobs:
         with:
           path: out
           key: ${{ needs.plan.outputs.engine_linux }}
+      - if: env.BUILD == '1'
+        run: ccache -s
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        run: ccache --evict-older-than "$(( $(date +%s) - BUILD_START ))s"
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: engine-ccache-linux-${{ github.run_id }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-linux
@@ -497,7 +581,8 @@ jobs:
           tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
           mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
       # The compiler cache of main's last build of this engine: a patch that touches a few files recompiles only those.
-      - if: env.BUILD == '1'
+      # The scheduled run does without, so that a compiler or runner image that breaks the build is noticed.
+      - if: env.BUILD == '1' && github.event_name != 'schedule'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
@@ -551,10 +636,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.ra2_macos_run == 'true'
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
-      MAC_CCACHE: ccache-4.14.4-darwin
-      MAC_CCACHE_SHA256: de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       # Depend mode hashes the compiler's .d file: the generated game units' #line paths are relative to ra2/native,
       # and the preprocessor mode gave up on every one of them (bad_input_file, 0 hits on Linux and Windows).
@@ -571,19 +654,16 @@ jobs:
       - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
         shell: bash
         run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV" && echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
+      - *mac-ccache
       - if: env.BUILD == '1'
         shell: bash
         run: |
-          # Not from Homebrew: it has no packages for macOS 26 on Intel and compiles ccache and OpenSSL for over 20 minutes.
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ccache.tar.gz" "https://github.com/ccache/ccache/releases/download/v4.14.4/$MAC_CCACHE.tar.gz"
-          echo "$MAC_CCACHE_SHA256  $RUNNER_TEMP/ccache.tar.gz" | shasum -a 256 -c -
-          tar -xzf "$RUNNER_TEMP/ccache.tar.gz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/$MAC_CCACHE" >> "$GITHUB_PATH"
           sh ra2/native-patches/apply.sh
           mkdir -p "$RUNNER_TEMP/mingw-headers" && tar -xJf ra2/third-party/mingw-w64-headers-llvm-mingw-20261020.tar.xz -C "$RUNNER_TEMP/mingw-headers"
           mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
       # The compiler cache of main's last build of this engine: a patch that touches a few files recompiles only those.
-      - if: env.BUILD == '1'
+      # The scheduled run does without, so that a compiler or runner image that breaks the build is noticed.
+      - if: env.BUILD == '1' && github.event_name != 'schedule'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
@@ -593,13 +673,16 @@ jobs:
       # with its command line. build.sh's own mac/mac-one targets build Red Alert 2 or the two-game host, so this
       # runs the same steps for yr-native.
       - name: Build RA2.app (yr-native)
+        id: build
         if: env.BUILD == '1'
+        timeout-minutes: 20 # see engine-macos
+        continue-on-error: true
         shell: bash
         working-directory: ra2/native
-        env:
+        env: &ra2-macos-env
           RA2_LLVM_MINGW: ${{ runner.temp }}/mingw-headers   # the vendored headers only, no toolchain
           RA2_SDL_SOURCE: ${{ runner.temp }}/sdl/SDL3-3.4.2
-        run: |
+        run: &build-ra2-macos |
           ccache -z
           b="${{ github.workspace }}/ra2/native/build/mac"
           cmake -S . -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DRA2_NATIVE_YR=ON -DRA2_SDL_SOURCE="$RA2_SDL_SOURCE" \
@@ -609,6 +692,13 @@ jobs:
           # SDL must be an import of the bundled dylib: a trap named SDL_Init ("unrecovered SDL_Init reached") ships a game that dies at start.
           nm -u "$b/yr-native" | grep -q '_SDL_Init$'
           RA2_APP_ID=io.github.ra2native.RA2YR sh packaging/make_app.sh "$b/yr-native" "$b"
+      - name: Build, second try
+        if: env.BUILD == '1' && steps.build.outcome != 'success'
+        timeout-minutes: 20
+        shell: bash
+        working-directory: ra2/native
+        env: *ra2-macos-env
+        run: *build-ra2-macos
       - name: Collect (ad-hoc signed by make_app.sh)
         if: env.BUILD == '1'
         run: |
@@ -674,7 +764,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/mingw-headers" && tar -xJf ra2/third-party/mingw-w64-headers-llvm-mingw-20261020.tar.xz -C "$RUNNER_TEMP/mingw-headers"
           mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
       # The compiler cache of main's last build of this engine: a patch that touches a few files recompiles only those.
-      - if: env.BUILD == '1'
+      # The scheduled run does without, so that a compiler or runner image that breaks the build is noticed.
+      - if: env.BUILD == '1' && github.event_name != 'schedule'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache

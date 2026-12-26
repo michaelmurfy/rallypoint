@@ -1,7 +1,7 @@
 # Builds the launcher bundles, relay server and Docker image around the engines of engines.yml.
 #   push a tag vX.Y.Z or vX.Y.Z-alpha.N  -> build everything and publish a GitHub Release
 #   manual run (Actions > Release > Run)  -> build everything, publish nothing (artifacts only)
-#   once a week                           -> the same as a manual run, with every engine built from nothing. It also keeps
+#   twice a week                          -> the same as a manual run, with every engine built from nothing. It also keeps
 #     main's Rust caches alive: a tag or a branch can only read a cache saved on main (or by itself).
 # A merge to main never runs this: ci.yml tests it and engines.yml builds the engines it changed.
 name: Release
@@ -9,7 +9,8 @@ on:
   push:
     tags: ['v*', 'ra2-alpha.*'] # ra2-alpha.N: Red Alert 2 alphas; published as pre-releases
   schedule:
-    - cron: '17 3 * * 1' # caches unused for a week are deleted; this also notices a runner image that breaks the build
+    # Caches unused for 7 days are deleted, so once a week was a race. Also notices a runner image that breaks the build.
+    - cron: '17 3 * * 1,4'
   workflow_dispatch:
 
 # Least privilege: jobs that need more ask for it themselves.
@@ -41,7 +42,7 @@ jobs:
           - { os: windows-latest, engine: engine-windows, engine64: engine-windows-x64, ra2: ra2-native-windows, server: windows-x86_64, bundles: "--bundles nsis" } # MSI rejects 'alpha' style versions
           - { os: ubuntu-24.04, engine: engine-linux, engine64: '', ra2: ra2-native-linux, bundles: "--bundles deb,rpm" }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       TARGET: ${{ matrix.target && format('--target {0}', matrix.target) }}
       OUT: target/${{ matrix.target }}/release
@@ -120,14 +121,20 @@ jobs:
           printf '{"version":"%s","bundle":{"linux":{"rpm":{"release":"%s"}}}}' "$BUNDLE_VERSION" "$RPM_RELEASE" > launcher/src-tauri/tauri.version.json
           echo "building $VERSION"
       # RALLYPOINT_VERSION (set above) is also compiled into the app, so the updater can tell 0.1.0-beta.1 from 0.1.0-beta.2
-      # macOS runners now and then fail to make the disk image ("hdiutil: create failed - Resource busy"). The second
-      # try only repeats the bundling: the app is already compiled.
-      - shell: bash
-        run: |
-          cargo tauri build $TARGET ${{ matrix.bundles }} --config tauri.version.json || {
-            echo "::warning::cargo tauri build failed, trying once more"; sleep 20
-            cargo tauri build $TARGET ${{ matrix.bundles }} --config tauri.version.json
-          }
+      # macOS runners now and then fail to make the disk image ("hdiutil: create failed - Resource busy"), and one froze in
+      # the middle of a build. The second try only does what is left: what was compiled stays compiled.
+      - name: Build the app and its installers
+        id: build
+        timeout-minutes: 25 # about 12 on macOS without a Rust cache
+        continue-on-error: true
+        shell: bash
+        run: &build-app cargo tauri build $TARGET ${{ matrix.bundles }} --config tauri.version.json
+        working-directory: launcher/src-tauri
+      - name: Build, second try
+        if: steps.build.outcome != 'success'
+        timeout-minutes: 25
+        shell: bash
+        run: *build-app
         working-directory: launcher/src-tauri
       # A glob such as "engine/*" skips subfolders, which left the 64-bit engine and the effect assets out of every
       # installer. tauri-build copies the same resource list next to the built app, so look there.
@@ -235,12 +242,10 @@ jobs:
           echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rallypoint-relay"
           VERSION="$RALLYPOINT_VERSION"
-          # An RA2 alpha never moves `latest`: it is pushed as `ra2-alpha` (and its own version) only.
-          case "$GITHUB_REF_NAME" in ra2-alpha.*) MOVING=ra2-alpha ;; *) MOVING=latest ;; esac
           # One multi-architecture image: Docker pulls the right one for the machine (PC, Raspberry Pi, ARM server).
-          # `latest` follows the newest release, prereleases included: every release so far is one, and docker-compose.yml pulls it.
+          # Only its version here: relays pull `latest`, which moves when the release is out (job relay-latest).
           docker buildx build --builder multi -f server/Dockerfile --build-arg RALLYPOINT_VERSION="$RALLYPOINT_VERSION" \
-            --platform linux/amd64,linux/arm64,linux/arm/v7 -t "$IMAGE:$VERSION" -t "$IMAGE:$MOVING" --push .
+            --platform linux/amd64,linux/arm64,linux/arm/v7 -t "$IMAGE:$VERSION" --push .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-server
@@ -288,3 +293,26 @@ jobs:
           awk '/^## Rallypoint /{n++} n<=3' docs/release-notes.md > release-notes-short.md
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag $pre \
             --title "Rallypoint ${GITHUB_REF_NAME#v}" --notes-file release-notes-short.md --generate-notes
+
+  # Last, once players can get the release: 1.3.2 failed after its image had already become `latest`, so every relay that
+  # updated ran a version that never came out. On its own, so a failure here can be run again without the release.
+  relay-latest:
+    name: Point relays at this release
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: write # move a tag in GHCR
+    steps:
+      - env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rallypoint-relay"
+          # `latest` follows the newest release, betas included (docker-compose.yml pulls it). An RA2 alpha never moves it.
+          case "$GITHUB_REF_NAME" in
+            ra2-alpha.*) VERSION="$GITHUB_REF_NAME" MOVING=ra2-alpha ;;
+            *) VERSION="${GITHUB_REF_NAME#v}" MOVING=latest ;;
+          esac
+          docker buildx imagetools create -t "$IMAGE:$MOVING" "$IMAGE:$VERSION"

@@ -6,6 +6,13 @@ tree_hash() {
   printf '%s\n' "$h" | git hash-object --stdin
 }
 
+# job_hash JOB FILE: one hash of a job's text in a workflow, without its comments.
+job_hash() {
+  t=$(awk -v job="$1:" '/^  [a-z0-9_-]+:/ { on = $1 == job } on && !/^ *#/' "$2")
+  [ -n "$t" ] || { echo "no job $1 in $2" >&2; return 1; }
+  printf '%s\n' "$t" | git hash-object --stdin
+}
+
 # cached KEY: a cache with exactly this key exists where this run could restore it: main or this run's own ref.
 # Not any ref: a pull request from a fork can save any key under its own ref, and that must not skip work elsewhere.
 # An API error answers no, so the work runs (never skipped by accident).
