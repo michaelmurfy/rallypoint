@@ -3278,7 +3278,7 @@ async function switchGame(id) {
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const old = document.querySelector(".app");
   const sw = old.querySelector(".gameswitch");
-  if (sw) sw.querySelectorAll(".gseg").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.game === id))); // the other logo lights up now
+  if (sw) { sw.dataset.cur = id; sw.querySelectorAll(".gseg").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.game === id))); } // the marker starts sliding now
   if (!still) { old.classList.add("leaving"); await new Promise((r) => setTimeout(r, 150)); }
   store.cfg.game = id;
   document.documentElement.classList.add("swapping"); // the palette fades only on a switch, never at start
@@ -3290,7 +3290,7 @@ async function switchGame(id) {
   old.remove();
   shell();
   const app = document.querySelector(".app");
-  // keep the old switch, so its logos finish the fade they started
+  // keep the old switch, so its marker finishes the slide it started instead of jumping
   const fresh = app.querySelector(".gameswitch");
   if (sw && fresh) { sw.dataset.key = fresh.dataset.key; fresh.replaceWith(sw); }
   app.classList.add("entering");
@@ -3350,27 +3350,20 @@ const GAME_INFO = {
   generals: { name: "Generals Zero Hour", kicker: "Generals", short: "Zero Hour", label: "Zero Hour", abbr: "ZH", key: "1" },
   ra2: { name: "Red Alert 2", kicker: "Yuri's Revenge", short: "Red Alert 2", label: "Red Alert 2", abbr: "RA2", key: "2" },
 };
-const gameFolder = (id) => (id === "ra2" ? store.cfg.ra2.game_dir : store.cfg.game_dir) || "";
+const gameReady = (id) => !!(id === "ra2" ? store.cfg.ra2.game_dir : store.cfg.game_dir);
 /** The game's emblem: Generals keeps the Rallypoint badge, Red Alert 2 gets a star on its own blue. */
 function gameTile(id) { return h("span", { class: "gtile t-" + id, "aria-hidden": "true" }, id === "ra2" ? "RA2" : h("img", { src: "logo.png", alt: "" })); }
 const shortcutLabel = (id) => `${/Mac|iPhone|iPad/.test(navigator.platform) ? "\u2318" : "Ctrl+"}${GAME_INFO[id].key}`;
-const railKey = () => [store.cfg.game, gameFolder("generals"), gameFolder("ra2")].join("|");
-const logos = new Map(); // game and folder -> its logo, read once
-/** Two games, both always in view: their own logos under the brand, cut from the player's files. The one on screen is lit.
- *  A game without files, or whose logo cannot be read, is its name in type. */
+const railKey = () => `${store.cfg.game}${gameReady("generals")}${gameReady("ra2")}`;
+/** Two games, both always in view: a two-part switch under the brand. The pressed one is the game on screen. */
 function gameSwitch() {
   const cur = store.cfg.game in GAME_INFO ? store.cfg.game : "generals";
-  return h("div", { class: "gameswitch", role: "group", "aria-label": "Game", "data-key": railKey() }, Object.keys(GAME_INFO).map((id) => {
-    const dir = gameFolder(id), i = GAME_INFO[id], at = id + dir;
-    const b = h("button", { class: "gseg" + (dir ? "" : " plain"), type: "button", "data-game": id, "aria-pressed": String(id === cur),
-      "aria-label": `${i.name}${dir ? "" : ", needs game files"}`, title: `${i.name} (${shortcutLabel(id)})${dir ? "" : ". Needs game files"}`,
+  return h("div", { class: "gameswitch", role: "group", "aria-label": "Game", "data-key": railKey(), "data-cur": cur }, Object.keys(GAME_INFO).map((id) => {
+    const ready = gameReady(id), i = GAME_INFO[id];
+    return h("button", { class: "gseg", type: "button", "data-game": id, "aria-pressed": String(id === cur),
+      "aria-label": `${i.name}${ready ? "" : ", needs game files"}`, title: `${i.name} (${shortcutLabel(id)})${ready ? "" : ". Needs game files"}`,
       onclick: () => switchGame(id) },
-      h("span", { class: "long" }, i.label, dir ? null : h("small", {}, "Needs game files")), h("span", { class: "short", "aria-hidden": "true" }, i.abbr));
-    if (dir) {
-      if (!logos.has(at)) logos.set(at, invoke("game_logo", { game: id, gameDir: dir }).catch(() => null));
-      logos.get(at).then((src) => (src ? b.prepend(h("img", { src, alt: "" })) : b.classList.add("plain")));
-    }
-    return b;
+      h("span", { class: "long" }, i.label), h("span", { class: "short", "aria-hidden": "true" }, i.abbr));
   }));
 }
 /** First run: which game is this setup for? Picking the other one swaps to its own setup. */
@@ -3398,7 +3391,7 @@ function shell() {
   const nav = Object.entries(pages()).map(([id, [label, ic]]) => h("button", { class: "nav", "data-page": id, onclick: () => go(id) }, icon(ic), h("span", {}, label)));
   document.getElementById("root").append(h("div", { class: "app" },
     h("aside", { class: "sidebar" },
-      h("div", { class: "brand" }, h("img", { src: "logo.png", alt: "" }), h("b", {}, "Rallypoint")), gameSwitch(),
+      h("div", { class: "brand" }, h("img", { src: "logo.png", alt: "" }), h("div", { class: "brand-text" }, h("b", {}, "Rallypoint"), h("span", {}, "Command & Conquer"))), gameSwitch(),
       // now playing sits above the status box; one element for the launcher's life, so it survives a game switch
       nav, h("div", { class: "spacer" }), music.mini || (music.mini = musicMini()), h("div", { class: "side-foot" }, sideFiles, sideNet, h("button", { class: "side-version", type: "button", title: "Rallypoint on GitHub", onclick: openGithub }, `Rallypoint ${store.cfg.version}`))),
     h("main", { id: "main" }, h("div", { id: "updatehost" }), h("div", { id: "pagehost" }))));

@@ -31,17 +31,6 @@ pub fn title(game_dir: &Path) -> Option<Vec<u8>> {
     screen(game_dir, &[], "loadpageuserinterface.tga").and_then(|i| inside_frame(&i)).map(|i| to_bmp(&i))
 }
 
-/// The game's own logo, cut out of its title picture, for the switch in the sidebar.
-pub fn logo(game_dir: &Path) -> Option<Vec<u8>> {
-    cut_logo(&screen(game_dir, &[], "loadpageuserinterface.tga")?, [136, 184, 666, 380])
-}
-
-/// `at` is the logo's box on an 800x600 screen; both games' boxes have the same shape.
-fn cut_logo(img: &Image, at: [u32; 4]) -> Option<Vec<u8>> {
-    let (x, y) = (|v: u32| v * img.w / 800, |v: u32| v * img.h / 600);
-    crop(img, x(at[0]), y(at[1]), x(at[2]), y(at[3])).map(|i| to_bmp(&i))
-}
-
 /// The battle the game shows after a multiplayer game. Mods bring their own, under the same name; Cold War Crisis has none
 /// and gets the tank at dusk from its credits.
 pub fn online(game_dir: &Path, layers: &[PathBuf]) -> Option<Vec<u8>> {
@@ -59,18 +48,9 @@ fn screen(game_dir: &Path, layers: &[PathBuf], file: &str) -> Option<Image> {
 
 // ---------------------------------------------------------------- Red Alert 2
 
-fn ra2_title_screen(game_dir: &Path) -> Option<Image> {
-    still(&mut nested_archive(game_dir, "ra2md.mix", "ntrlmd.mix").ok()?, "glslmd.shp", "glsmd.pal")
-}
-
-/// Yuri's Revenge's logo, from the same picture as `ra2_title`.
-pub fn ra2_logo(game_dir: &Path) -> Option<Vec<u8>> {
-    cut_logo(&ra2_title_screen(game_dir)?, [12, 4, 393, 145])
-}
-
 /// Yuri's Revenge's title picture, without the logo above and the publishers' names below the scene.
 pub fn ra2_title(game_dir: &Path) -> Option<Vec<u8>> {
-    let img = ra2_title_screen(game_dir)?;
+    let img = still(&mut nested_archive(game_dir, "ra2md.mix", "ntrlmd.mix").ok()?, "glslmd.shp", "glsmd.pal")?;
     crop(&img, 0, img.h * 22 / 100, img.w, img.h * 78 / 100).map(|i| to_bmp(&i))
 }
 
@@ -144,10 +124,10 @@ mod tests {
     #[test]
     fn reads_the_real_games_if_present() {
         if let Some(dir) = std::env::var_os("RALLYPOINT_ZH_DIR") {
-            assert!(title(dir.as_ref()).is_some() && online(dir.as_ref(), &[]).is_some() && logo(dir.as_ref()).is_some());
+            assert!(title(dir.as_ref()).is_some() && online(dir.as_ref(), &[]).is_some());
         }
         if let Some(dir) = std::env::var_os("RA2_INSTALL_DIR") {
-            assert!(ra2_title(dir.as_ref()).is_some() && ra2_online(dir.as_ref()).is_some() && ra2_logo(dir.as_ref()).is_some());
+            assert!(ra2_title(dir.as_ref()).is_some() && ra2_online(dir.as_ref()).is_some());
         }
     }
 }
