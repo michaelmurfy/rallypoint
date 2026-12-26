@@ -3669,42 +3669,19 @@ function shell() {
 }
 
 // ---------------------------------------------------------------- first-run wizard
-let wizardEl = null;
-function closeWizard() { wizardEl && wizardEl.remove(); wizardEl = null; }
+let wizardEl = null; // the open wizard's dialog
+function closeWizard() { if (wizardEl) wizardEl.close(); wizardEl = null; }
 
-function openWizard() {
-  closeWizard();
-  if (isRa2()) return openRa2Wizard();
-  const steps = ["Welcome", "Game files", "Display", "Mods", "Maps", "Ready"];
-  const w = { i: 0, filesOk: !!store.cfg.game_dir, dispose: null };
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Set up Rallypoint" });
-  wizardEl = overlay;
-  document.getElementById("root").append(overlay);
-
-  const finish = async (then) => {
-    await invoke("set_setup_done", { done: true }).catch(() => {});
-    store.cfg.setup_done = true;
-    w.dispose && w.dispose();
-    closeWizard();
-    go("play");
-    updateSidebar();
-    then && then();
-  };
-
-  function body(step) {
-    w.dispose = null;
-    if (step === 0) {
-      return h("div", { class: "stack" }, h("div", { class: "intro" }, h("img", { src: "logo.png", alt: "" }),
-        h("div", { class: "stack" }, h("h1", {}, "Set up Rallypoint"),
-          h("p", { class: "muted" }, "Rallypoint runs Command & Conquer: Generals – Zero Hour on your Mac or PC, at any screen size. It needs your own copy of the game. This takes about two minutes and everything can be changed later."),
-          h("ol", { class: "checklist" }, h("li", {}, "Find or download your game files"), h("li", {}, "Choose your screen size"), h("li", {}, "Add mods and maps, if you want them")))), wizardGamePick("generals"));
-    }
-    if (step === 1) {
-      const panel = gameFilesPanel((ok) => { w.filesOk = ok; nav(); });
-      w.dispose = panel.dispose;
-      return h("div", { class: "stack" }, h("h2", {}, "Your game files"), h("p", { class: "muted" }, "Rallypoint needs your own copy of Zero Hour (the folder with INIZH.big). If you have it on Steam it's found automatically; otherwise point to it or download it below."), panel.el);
-    }
-    if (step === 2) {
+/** What each game's setup says and asks. `steps` sit between Game files and Ready, as [name, build(w)]; `w` lasts while the
+ *  wizard is open, and a step that has something to stop sets `w.dispose`. */
+const WIZARDS = {
+  generals: {
+    done: () => { store.cfg.setup_done = true; return invoke("set_setup_done", { done: true }); },
+    art: () => h("img", { src: "logo.png", alt: "" }), title: "Set up Rallypoint",
+    intro: "Rallypoint runs Command & Conquer: Generals – Zero Hour on your Mac or PC, at any screen size. It needs your own copy of the game. This takes about two minutes and everything can be changed later.",
+    todo: ["Find or download your game files", "Choose your screen size", "Add mods and maps, if you want them"],
+    files: "Rallypoint needs your own copy of Zero Hour (the folder with INIZH.big). If you have it on Steam it's found automatically; otherwise point to it or download it below.",
+    steps: [["Display", () => {
       const nat = nativeRes(), p = prefs.get();
       const resSel = h("select", { "aria-label": "Resolution", onchange: () => prefs.set({ res: resSel.value }) },
         new Option(`Native (${nat.w} × ${nat.h})`, "native"), ...[[3840, 2160], [2560, 1440], [1920, 1080], [1600, 900], [1280, 720]].filter(([x]) => x < nat.w).map(([x, y]) => new Option(`${x} × ${y}`, `${x}x${y}`)));
@@ -3720,92 +3697,35 @@ function openWizard() {
         h("label", { class: "switch" }, fs, "Fullscreen"),
         h("label", { class: "switch" }, cam, "Higher camera"),
         note);
-    }
-    if (step === 3) {
+    }], ["Mods", (w) => {
       const box = h("div", { class: "stack" });
       const render = () => fill(box, store.mods.catalog.map((m) => modCard(m, true)));
       refreshers.add(render); render();
       w.dispose = () => refreshers.delete(render);
       return h("div", { class: "stack" }, h("h2", {}, "Mods (optional)"), h("p", { class: "muted" }, "Mods change the game. Get one now, or add any later from the Mods tab, where you can also drop in your own."), box);
-    }
-    if (step === 4) {
+    }], ["Maps", (w) => {
       const panel = mapsCard();
       w.dispose = panel.dispose;
       return h("div", { class: "stack" }, h("h2", {}, "Maps (optional)"),
-        h("p", { class: "muted" }, "Zero Hour comes with a few maps. These packs from GenTool's download page add the ranked 1v1, 2v2 and 3v3 maps that most online players use. You can add more any time from the Mods tab."), panel.el);
-    }
-    const pr = prefs.get(), nat = nativeRes();
-    return h("div", { class: "stack" }, h("h1", {}, "Ready to play"),
-      h("dl", { class: "summary" },
-        h("dt", {}, "Game files"), h("dd", {}, store.cfg.game_dir || "not set yet"),
-        h("dt", {}, "Display"), h("dd", {}, (pr.res === "native" ? `Native ${nat.w} × ${nat.h}` : pr.res.replace("x", " × ")) + (pr.fs ? ", fullscreen" : ", windowed") + (store.mods.other.some((o) => o.folder === ICON_FOLDER) ? ", sharp icons" : "") + (pr.camera ? ", higher camera" : "")),
-        h("dt", {}, "Game"), h("dd", {}, [selectedGame().name, ...selectedExtras()].join(", ")),
-        h("dt", {}, "Maps"), h("dd", {}, store.maps && store.maps.count ? `${store.maps.count} installed` : "none added")),
-      h("p", { class: "muted small" }, "To play with friends, open the Online tab and enter a server and room."), otherGameOffer(finish),
-      h("div", { class: "row" }, h("button", { class: "btn primary big", onclick: () => finish() }, icon("play"), "Open Rallypoint"), h("button", { class: "btn big", onclick: () => finish(() => go("mods")) }, "Browse mods")));
-  }
-
-  let nextBtn, backBtn;
-  function nav() {
-    if (!nextBtn) return;
-    nextBtn.disabled = w.i === 1 && !w.filesOk;
-    nextBtn.textContent = ["Start setup", "Use these game files", "Continue to mods", "Continue to maps", "Review"][w.i] || "Continue";
-    backBtn.hidden = w.i === 0;
-  }
-  function render() {
-    w.dispose && w.dispose();
-    nextBtn = h("button", { class: "btn primary", onclick: () => { w.i++; render(); } }, "Continue");
-    backBtn = h("button", { class: "btn", onclick: () => { w.i--; render(); } }, "Back");
-    const last = w.i === steps.length - 1;
-    overlay.replaceChildren(h("div", { class: "wizard" },
-      h("div", { class: "wiz-head" }, h("div", { class: "row between" }, h("span", { class: "muted small" }, `Step ${w.i + 1} of ${steps.length}: ${steps[w.i]}`), last ? null : h("button", { class: "btn small ghost", onclick: () => finish() }, "Skip setup")),
-        h("div", { class: "chevs", role: "img", "aria-label": `Step ${w.i + 1} of ${steps.length}` }, steps.map((_, k) => h("i", { class: k < w.i ? "done" : k === w.i ? "now" : "" })))),
-      h("div", { class: "wiz-body" }, body(w.i)),
-      h("div", { class: "wiz-foot" }, backBtn, last ? h("span") : nextBtn)));
-    nav();
-  }
-  render();
-}
-
-/** First run for Red Alert 2: same shape as the Generals wizard (welcome, files, display, maps, ready). */
-function openRa2Wizard() {
-  const steps = ["Welcome", "Game files", "Display", "Maps", "Ready"];
-  const w = { i: 0, filesOk: !!store.cfg.ra2.game_dir, dispose: null, mapsNote: "" };
-  const overlay = h("div", { class: "overlay", role: "dialog", "aria-modal": "true", "aria-label": "Set up Red Alert 2" });
-  wizardEl = overlay;
-  document.getElementById("root").append(overlay);
-
-  const finish = async (then) => {
-    await invoke("set_ra2_setup_done", { done: true }).catch(() => {});
-    store.cfg.ra2.setup_done = true;
-    w.dispose && w.dispose();
-    closeWizard();
-    go("play");
-    updateSidebar();
-    then && then();
-  };
-
-  function body(step) {
-    w.dispose = null;
-    if (step === 0) {
-      return h("div", { class: "stack" }, h("div", { class: "intro" }, gameTile("ra2"),
-        h("div", { class: "stack" }, h("h1", {}, `Set up ${RA2_NAME}`),
-          h("p", { class: "muted" }, "Needs your own copy of the game. About a minute; change anything later in Settings."),
-          h("ol", { class: "checklist" },
-            h("li", {}, "Find or download your game files"),
-            h("li", {}, "Choose your screen size"),
-            h("li", {}, "Add community maps (optional)")))), wizardGamePick("ra2"));
-    }
-    if (step === 1) {
-      const panel = gameFilesPanel((ok) => { w.filesOk = ok; nav(); }, "ra2");
-      w.dispose = panel.dispose;
-      return h("div", { class: "stack" }, h("h2", {}, "Your game files"),
-        h("p", { class: "muted" }, "Choose the folder with your game, or download it from Steam below. Steam and EA installs are found for you."), panel.el);
-    }
-    if (step === 2) {
-      return h("div", { class: "stack" }, h("h2", {}, "Display"), ra2DisplayFields(null));
-    }
-    if (step === 3) {
+        h("p", { class: "muted" }, "Zero Hour comes with a few maps. These packs from GenTool's download page add the ranked 1v1, 2v2 and 3v3 maps that most online players use. You can add more any time on the Maps page."), panel.el);
+    }]],
+    summary: () => {
+      const pr = prefs.get(), nat = nativeRes();
+      return [
+        ["Display", (pr.res === "native" ? `Native ${nat.w} × ${nat.h}` : pr.res.replace("x", " × ")) + (pr.fs ? ", fullscreen" : ", windowed") + (store.mods.other.some((o) => o.folder === ICON_FOLDER) ? ", sharp icons" : "") + (pr.camera ? ", higher camera" : "")],
+        ["Game", [selectedGame().name, ...selectedExtras()].join(", ")],
+        ["Maps", store.maps && store.maps.count ? `${store.maps.count} installed` : "none added"]];
+    },
+    tip: "To play with friends, open the Online tab and enter a server and room.",
+    browse: "mods",
+  },
+  ra2: {
+    done: () => { store.cfg.ra2.setup_done = true; return invoke("set_ra2_setup_done", { done: true }); },
+    art: () => gameTile("ra2"), title: `Set up ${RA2_NAME}`,
+    intro: "Needs your own copy of the game. About a minute; change anything later in Settings.",
+    todo: ["Find or download your game files", "Choose your screen size", "Add community maps (optional)"],
+    files: "Choose the folder with your game, or download it from Steam below. Steam and EA installs are found for you.",
+    steps: [["Display", () => h("div", { class: "stack" }, h("h2", {}, "Display"), ra2DisplayFields(null))], ["Maps", (w) => {
       const note = h("p", { class: "muted small", role: "status" }, w.mapsNote);
       const install = h("button", { class: "btn primary", onclick: async () => {
         install.disabled = true;
@@ -3833,39 +3753,53 @@ function openRa2Wizard() {
       return h("div", { class: "stack" }, h("h2", {}, "Maps (optional)"),
         h("p", { class: "muted" }, "Extra classic multiplayer maps. Skip if you only want the ones that came with the game."),
         h("div", { class: "row" }, install), note);
-    }
-    const r = store.cfg.ra2;
-    return h("div", { class: "stack" }, h("h1", {}, "Ready to play"),
-      h("dl", { class: "summary" },
-        h("dt", {}, "Game files"), h("dd", {}, r.game_dir || "not set yet"),
-        h("dt", {}, "Display"), h("dd", {}, ra2DisplayLabel(r, nativeRes())),
-        h("dt", {}, "Maps"), h("dd", {}, w.mapsNote || "add packs later from Maps")), otherGameOffer(finish),
-      h("div", { class: "row" },
-        h("button", { class: "btn primary big", onclick: () => finish() }, icon("play"), "Open Rallypoint"),
-        h("button", { class: "btn big", onclick: () => finish(() => go("maps")) }, "Browse maps")));
-  }
+    }]],
+    summary: (w) => [["Display", ra2DisplayLabel(store.cfg.ra2, nativeRes())], ["Maps", w.mapsNote || "add packs later from Maps"]],
+    browse: "maps",
+  },
+};
 
-  let nextBtn, backBtn;
-  function nav() {
-    if (!nextBtn) return;
-    nextBtn.disabled = w.i === 1 && !w.filesOk;
-    nextBtn.textContent = ["Start setup", "Use these game files", "Continue to maps", "Review"][w.i] || "Continue";
-    backBtn.hidden = w.i === 0;
-  }
+/** First run: welcome, game files, the game's own steps, ready. */
+function openWizard() {
+  closeWizard();
+  const game = isRa2() ? "ra2" : "generals", g = WIZARDS[game], dir = () => (game === "ra2" ? store.cfg.ra2 : store.cfg).game_dir;
+  const w = { i: 0, filesOk: !!dir(), dispose: null, mapsNote: "" };
+  const finish = async (then) => {
+    await g.done().catch(() => {});
+    closeWizard();
+    go("play");
+    updateSidebar();
+    then && then();
+  };
+  const steps = [["Welcome", () => h("div", { class: "stack" }, h("div", { class: "intro" }, g.art(),
+    h("div", { class: "stack" }, h("h1", {}, g.title), h("p", { class: "muted" }, g.intro),
+      h("ol", { class: "checklist" }, g.todo.map((t) => h("li", {}, t))))), wizardGamePick(game))],
+  ["Game files", () => {
+    const panel = gameFilesPanel((ok) => { w.filesOk = ok; nextBtn.disabled = w.i === 1 && !ok; }, game);
+    w.dispose = panel.dispose;
+    return h("div", { class: "stack" }, h("h2", {}, "Your game files"), h("p", { class: "muted" }, g.files), panel.el);
+  }],
+  ...g.steps,
+  ["Ready", () => h("div", { class: "stack" }, h("h1", {}, "Ready to play"),
+    h("dl", { class: "summary" }, [["Game files", dir() || "not set yet"], ...g.summary(w)].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+    g.tip ? h("p", { class: "muted small" }, g.tip) : null, otherGameOffer(finish),
+    h("div", { class: "row" }, h("button", { class: "btn primary big", onclick: () => finish() }, icon("play"), "Open Rallypoint"), h("button", { class: "btn big", onclick: () => finish(() => go(g.browse)) }, `Browse ${g.browse}`)))]];
+
+  let nextBtn;
+  const stop = () => { if (w.dispose) w.dispose(); w.dispose = null; };
+  const move = (d) => () => { w.i += d; render(); };
   function render() {
-    w.dispose && w.dispose();
-    nextBtn = h("button", { class: "btn primary", onclick: () => { w.i++; render(); } }, "Continue");
-    backBtn = h("button", { class: "btn", onclick: () => { w.i--; render(); } }, "Back");
-    const last = w.i === steps.length - 1;
-    overlay.replaceChildren(h("div", { class: "wizard" },
-      h("div", { class: "wiz-head" }, h("div", { class: "row between" },
-        h("span", { class: "muted small" }, `Step ${w.i + 1} of ${steps.length}: ${steps[w.i]}`),
-        last ? null : h("button", { class: "btn small ghost", onclick: () => finish() }, "Skip setup")),
-        h("div", { class: "chevs", role: "img", "aria-label": `Step ${w.i + 1} of ${steps.length}` },
-          steps.map((_, k) => h("i", { class: k < w.i ? "done" : k === w.i ? "now" : "" })))),
-      h("div", { class: "wiz-body" }, body(w.i)),
-      h("div", { class: "wiz-foot" }, backBtn, last ? h("span") : nextBtn)));
-    nav();
+    stop();
+    const { i } = w, last = i === steps.length - 1, at = `Step ${i + 1} of ${steps.length}`;
+    nextBtn = h("button", { class: "btn primary", onclick: move(1) },
+      i === 0 ? "Start setup" : i === 1 ? "Use these game files" : i < steps.length - 2 ? `Continue to ${steps[i + 1][0].toLowerCase()}` : "Review");
+    const body = steps[i][1](w);
+    nextBtn.disabled = i === 1 && !w.filesOk;
+    const box = dialogBox("", [
+      h("div", { class: "row between" }, h("span", { class: "muted small" }, `${at}: ${steps[i][0]}`), last ? null : h("button", { class: "btn small ghost", onclick: () => finish() }, "Skip setup")),
+      h("div", { class: "chevs", role: "img", "aria-label": at }, steps.map((_, k) => h("i", { class: k < i ? "done" : k === i ? "now" : "" })))],
+    body, [h("button", { class: "btn", hidden: i === 0, onclick: move(-1) }, "Back"), last ? h("span") : nextBtn]);
+    if (wizardEl) wizardEl.show(box); else wizardEl = openDialog(box, { dismiss: "none", onClose: stop });
   }
   render();
 }
