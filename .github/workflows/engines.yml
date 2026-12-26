@@ -1,0 +1,706 @@
+# Builds the game engines: Generals / Zero Hour (macOS, Windows x86 and x64, Linux) and Red Alert 2 (the same three systems).
+#   push to main that changes an engine  -> builds what changed and saves it, for every later run to reuse
+#   pull request that changes an engine  -> the same, artifacts to try, nothing saved
+#   called by release.yml                -> hands the launcher job every engine as an artifact
+# A built engine is saved under a key made of the git trees it is built from plus this file, so nothing here belongs to
+# the launcher or to publishing: an edit to this file rebuilds all seven.
+# Macs: the runners are Intel (macos-26-intel) and the engines are cross-built for arm64. GitHub has too few arm64
+# Macs: jobs waited 15 minutes and were cancelled ("not acquired by Runner"), which stopped the 1.3.2 release.
+name: Engines
+on:
+  push:
+    branches: [main]
+    paths: &engine-paths # what goes into an engine (the cache keys in the plan job)
+      - 'engine/**'
+      - 'patches/**'
+      - 'third-party/**'
+      - 'scripts/package-linux.sh'
+      - 'scripts/ci-cache.sh'
+      - 'ra2/native/**'
+      - 'ra2/native-patches/**'
+      - 'ra2/third-party/**'
+      - '.github/workflows/engines.yml'
+      - '!**.md'
+  pull_request:
+    paths: *engine-paths
+  workflow_call:
+
+permissions:
+  contents: read
+  actions: read # list caches
+
+# A newer pull request push or dry run replaces the older one. Main's runs queue: they are what fills the caches.
+concurrency:
+  group: engines-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' }}
+
+env:
+  # Nothing else could read what a tag or a pull request saves: it would only push main's caches out of the 10 GB.
+  SAVE_CACHES: ${{ github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/') }}
+  HOMEBREW_NO_AUTO_UPDATE: 1 # brew install takes the runner image's formulae instead of updating them first
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+
+jobs:
+  # The cache key of every engine, worked out once, and which engine jobs start: one whose key is already saved was built
+  # from the same sources, so no macOS or Windows runner is started for it and the reuse job hands it on.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      reuse: ${{ steps.plan.outputs.reuse }}
+      engine_macos: ${{ steps.plan.outputs.engine_macos }}
+      engine_macos_run: ${{ steps.plan.outputs.engine_macos_run }}
+      engine_windows_x86: ${{ steps.plan.outputs.engine_windows_x86 }}
+      engine_windows_x86_run: ${{ steps.plan.outputs.engine_windows_x86_run }}
+      engine_windows_x64: ${{ steps.plan.outputs.engine_windows_x64 }}
+      engine_windows_x64_run: ${{ steps.plan.outputs.engine_windows_x64_run }}
+      engine_linux: ${{ steps.plan.outputs.engine_linux }}
+      engine_linux_run: ${{ steps.plan.outputs.engine_linux_run }}
+      ra2_windows: ${{ steps.plan.outputs.ra2_windows }}
+      ra2_windows_run: ${{ steps.plan.outputs.ra2_windows_run }}
+      ra2_macos: ${{ steps.plan.outputs.ra2_macos }}
+      ra2_macos_run: ${{ steps.plan.outputs.ra2_macos_run }}
+      ra2_linux: ${{ steps.plan.outputs.ra2_linux }}
+      ra2_linux_run: ${{ steps.plan.outputs.ra2_linux_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . scripts/ci-cache.sh
+          wf=.github/workflows/engines.yml
+          gen=$(tree_hash engine patches third-party $wf)
+          linux=$(tree_hash engine patches third-party $wf scripts/package-linux.sh)
+          ra2=$(tree_hash ra2/native ra2/native-patches ra2/third-party $wf)
+          reuse=
+          for job in "engine_macos engine-out-macos-$gen engine-macos" \
+            "engine_windows_x86 engine-out-windows-x86-$gen engine-windows" \
+            "engine_windows_x64 engine-out-windows-x64-$gen engine-windows-x64" \
+            "engine_linux engine-out-linux-$linux engine-linux" \
+            "ra2_windows ra2-native-out-windows-$ra2 ra2-native-windows" \
+            "ra2_macos ra2-native-out-macos-$ra2 ra2-native-macos" \
+            "ra2_linux ra2-native-out-linux-$ra2 ra2-native-linux"; do
+            set -- $job
+            echo "$1=$2"
+            # The weekly run always builds, so a runner image that breaks the build is noticed.
+            if [ "$GITHUB_EVENT_NAME" != schedule ] && cached "$2"; then
+              echo "${1}_run=false"
+              reuse="$reuse,{\"key\":\"$2\",\"artifact\":\"$3\"}"
+            else
+              echo "${1}_run=true"
+            fi
+          done > plan.txt
+          echo "reuse=[${reuse#,}]" >> plan.txt
+          tee -a "$GITHUB_OUTPUT" < plan.txt
+
+  # An engine that is already built goes from the cache to an artifact on a Linux runner, whatever system it is for.
+  reuse:
+    name: Reuse ${{ matrix.artifact }}
+    needs: plan
+    if: github.event_name != 'pull_request' && needs.plan.outputs.reuse != '[]'
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.reuse) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ matrix.key }}
+          enableCrossOsArchive: true # the Windows engines are saved on Windows
+          fail-on-cache-miss: true
+      - run: if [ -d out/ra2native ]; then mv out/ra2native out/engine; fi; ls -l out/engine
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/engine
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}-symbols
+          path: out/symbols
+          if-no-files-found: ignore
+          retention-days: 90
+
+  # ---- game engine (our patches applied on top of engine/) -----------------------------
+  # One build per commit: each engine job (Generals and RA2) shares a concurrency group with the same job of every other
+  # run of that commit. A tag pushed straight after its merge waits for main's job and then finds what it saved, which
+  # is why each job still looks in the cache first. Tags and pull requests never save (SAVE_CACHES).
+  engine-macos:
+    name: Engine (macOS arm64)
+    concurrency: engine-macos-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.engine_macos_run == 'true'
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Saved since the plan job looked, by another run of this commit?
+      - id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.engine_macos }}
+      - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
+        shell: bash
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
+      - if: env.BUILD == '1'
+        run: sh patches/apply.sh
+      - name: Configure and build
+        if: env.BUILD == '1'
+        working-directory: engine
+        run: |
+          cmake --preset apple-arm64-release
+          cmake --build build/apple-arm64-release --config Release --target z_generals
+      - name: Package (relocatable, ad-hoc signed)
+        if: env.BUILD == '1'
+        working-directory: engine
+        run: bash scripts/package-macos-release.sh Release build/apple-arm64-release
+      - name: Flatten payload
+        if: env.BUILD == '1'
+        run: |
+          mkdir -p out/engine
+          cp -RL engine/dist/GeneralsZH-macOS-arm64/. out/engine/
+          # Textures of the Enhanced renderer (generated scorch atlas and height map, no game data), read through GEN_ASSETS.
+          cp -R patches/upstream/moderngeneralszh/assets out/engine/assets
+          ls -la out/engine
+          lipo out/engine/generalszh -verify_arch arm64 # cross-built on an Intel Mac
+          strings -a out/engine/generalszh | grep -q 'DebugFrame_' || { echo "sync log writer missing from the engine"; exit 1; }
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.engine_macos }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-macos
+          path: out/engine
+          if-no-files-found: error
+
+  engine-windows:
+    name: Engine (Windows x86)
+    concurrency: engine-windows-x86-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.engine_windows_x86_run == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Saved since the plan job looked, by another run of this commit?
+      - id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.engine_windows_x86 }}
+          enableCrossOsArchive: true
+      - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
+        shell: bash
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
+      - if: env.BUILD == '1'
+        run: sh patches/apply.sh
+        shell: bash
+      # The 32-bit Visual Studio build environment, set up directly: the third-party action that did this still runs on
+      # Node.js 20, which GitHub is retiring, and it is no longer updated.
+      - name: Visual Studio x86 environment
+        if: env.BUILD == '1'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio with the C++ tools was not found" }
+          $bat = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          # Run vcvarsall for x86, then hand every variable it set (PATH, INCLUDE, LIB, VCToolsRedistDir, ...) to the later steps.
+          cmd /c "`"$bat`" x86 > nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { Add-Content -Path $env:GITHUB_ENV -Value "$($Matches[1])=$($Matches[2])" -Encoding utf8 }
+          }
+      - name: Configure and build
+        if: env.BUILD == '1'
+        working-directory: engine
+        run: |
+          cmake --preset win32 -DRTS_BUILD_ZEROHOUR=ON -DRTS_BUILD_GENERALS=OFF -DRTS_BUILD_CORE_TOOLS=OFF -DRTS_BUILD_ZEROHOUR_TOOLS=OFF -DRTS_BUILD_WORLDBUILDER=ON -DRTS_BUILD_CORE_EXTRAS=OFF -DRTS_BUILD_ZEROHOUR_EXTRAS=OFF -DRTS_DEBUG_LOGGING=ON -DRTS_DEBUG_CRASHING=OFF -DRTS_DEBUG_STACKTRACE=OFF -DRTS_DEBUG_PROFILE=OFF
+          cmake --build --preset win32
+      - name: Collect
+        if: env.BUILD == '1'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out/engine | Out-Null
+          Get-ChildItem engine/build/win32/Core/Release, engine/build/win32/GeneralsMD/Release -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in '.exe', '.dll' } | Copy-Item -Destination out/engine -Verbose
+          # The engine must run on the VC++ runtime it was built with: an older system msvcp140.dll (14.29 is common)
+          # crashes in std::mutex::lock. Microsoft allows these files to be shipped beside the executable.
+          $crt = Get-ChildItem "$env:VCToolsRedistDir\x86" -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
+          if (-not (Get-ChildItem out/engine -Filter *.exe | Select-String -Pattern 'DebugFrame_' -Quiet)) { throw "sync log writer missing from the engine" }
+          if (-not $crt) { throw "no x86 CRT under $env:VCToolsRedistDir" }
+          'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll' | ForEach-Object { Copy-Item (Join-Path $crt.FullName $_) out/engine -Verbose }
+          # The map editor (patch 0116, WorldBuilder) is an MFC program: it runs on the MFC DLLs of the same toolset.
+          $wb = Get-ChildItem engine/build/win32 -Recurse -Filter WorldBuilderZH.exe | Select-Object -First 1
+          if (-not $wb) { throw "WorldBuilderZH.exe was not built" }
+          Copy-Item $wb.FullName out/engine -Verbose
+          $mfc = Get-ChildItem "$env:VCToolsRedistDir\x86" -Directory -Filter 'Microsoft.VC*.MFC' | Select-Object -First 1
+          if (-not $mfc) { throw "no x86 MFC redistributable under $env:VCToolsRedistDir" }
+          Get-ChildItem $mfc.FullName -Filter *.dll | Copy-Item -Destination out/engine -Verbose
+          # The symbols are kept with the engine, so a reused engine still has the ones that match it.
+          New-Item -ItemType Directory -Force -Path out/symbols | Out-Null
+          Get-ChildItem engine/build/win32/GeneralsMD/Release -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.pdb', '.map' } | Copy-Item -Destination out/symbols -Verbose
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.engine_windows_x86 }}
+          enableCrossOsArchive: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-windows
+          path: out/engine
+          if-no-files-found: error
+      # Symbols for reading a crash dump (EIP to function). Kept as a workflow artifact only, never shipped to players.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-windows-symbols
+          path: out/symbols
+          if-no-files-found: ignore
+          retention-days: 90
+
+  # The 64-bit Windows engine (patches/0079). Direct3D 8 has no 64-bit Windows driver, so the engine ships DXVK's d3d8.dll
+  # (Direct3D 8 on Vulkan); audio is the miniaudio based MiniMiles, movies are FFmpeg from vcpkg. Kept next to the
+  # x86 job until it is proven in real games; the launcher prefers this one.
+  engine-windows-x64:
+    name: Engine (Windows x64)
+    concurrency: engine-windows-x64-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.engine_windows_x64_run == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Saved since the plan job looked, by another run of this commit?
+      - id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.engine_windows_x64 }}
+          enableCrossOsArchive: true
+      - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
+        shell: bash
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
+      - if: env.BUILD == '1'
+        run: sh patches/apply.sh
+        shell: bash
+      - name: Visual Studio x64 environment
+        if: env.BUILD == '1'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio with the C++ tools was not found" }
+          $bat = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          cmd /c "`"$bat`" x64 > nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { Add-Content -Path $env:GITHUB_ENV -Value "$($Matches[1])=$($Matches[2])" -Encoding utf8 }
+          }
+          # vcpkg is preinstalled on the runner; the preset reads VCPKG_ROOT. Its binary cache keeps FFmpeg from being rebuilt every run.
+          # The cache folder is inside the workspace so that hashFiles() can name the cache by its content (see below).
+          Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_DEFAULT_BINARY_CACHE=$env:GITHUB_WORKSPACE\.vcpkg-cache" -Encoding utf8
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\.vcpkg-cache" | Out-Null
+      # The simulation maths (DetMath) must give the same bits as on macOS: the golden hashes in the test are the ones
+      # every other platform checks. Compiled the way the engine is (MSVC, /fp:precise), cheap, so it runs first.
+      - name: Maths test (MSVC x64)
+        if: env.BUILD == '1'
+        shell: pwsh
+        run: |
+          cl /nologo /std:c++17 /EHsc /O2 /fp:precise /Iengine/Core/GameEngine/Include /Iengine/Core/Libraries/Source/WWVegas/WWLib tests/detmath_test.cpp /Fe:detmath_x64.exe
+          if ($LASTEXITCODE -ne 0) { throw "detmath_test did not compile" }
+          ./detmath_x64.exe
+          if ($LASTEXITCODE -ne 0) { throw "the simulation maths differs on x64" }
+      # vcpkg names each package archive by everything that went into it (port, triplet, compiler, its own scripts), and
+      # the runner image changes some of those now and then. So the cache is named by the archives in it: the newest one
+      # for this manifest is restored, and a new one is saved only when vcpkg had to build something. (A key of the
+      # manifest alone can never be saved again, so after an image update FFmpeg would be rebuilt on every run.)
+      - id: vcpkg-restore
+        if: env.BUILD == '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-x64-${{ hashFiles('engine/vcpkg.json', 'engine/vcpkg-lock.json') }}-none
+          restore-keys: vcpkg-x64-${{ hashFiles('engine/vcpkg.json', 'engine/vcpkg-lock.json') }}-
+      - name: Configure and build
+        if: env.BUILD == '1'
+        working-directory: engine
+        shell: pwsh
+        run: |
+          # RTS.RC includes MFC's afxres.h; a forwarding header keeps the build independent of the MFC component.
+          New-Item -ItemType Directory -Force -Path build/shim | Out-Null
+          Set-Content build/shim/afxres.h "#include <winres.h>`n"
+          # x64-windows-release: the same libraries as x64-windows without the debug copies nobody uses (half of FFmpeg's build time).
+          cmake --preset win64-vcpkg -DRTS_BUILD_ZEROHOUR=ON -DRTS_BUILD_GENERALS=OFF -DRTS_BUILD_CORE_TOOLS=OFF -DRTS_BUILD_ZEROHOUR_TOOLS=OFF -DRTS_BUILD_CORE_EXTRAS=OFF -DRTS_BUILD_ZEROHOUR_EXTRAS=OFF -DRTS_DEBUG_LOGGING=ON -DRTS_DEBUG_CRASHING=OFF -DRTS_DEBUG_STACKTRACE=OFF -DRTS_DEBUG_PROFILE=OFF -DRTS_BUILD_OPTION_FFMPEG=ON -DVCPKG_TARGET_TRIPLET=x64-windows-release "-DCMAKE_RC_FLAGS=-DWIN32 /I$PWD/build/shim"
+          cmake --build --preset win64-vcpkg
+      # Straight after the build, so a later step that fails does not throw 9 minutes of FFmpeg away.
+      - if: env.BUILD == '1' && steps.vcpkg-restore.outputs.cache-matched-key != format('vcpkg-x64-{0}-{1}', hashFiles('engine/vcpkg.json', 'engine/vcpkg-lock.json'), hashFiles('.vcpkg-cache/**'))
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-x64-${{ hashFiles('engine/vcpkg.json', 'engine/vcpkg-lock.json') }}-${{ hashFiles('.vcpkg-cache/**') }}
+      - name: Collect
+        if: env.BUILD == '1'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out/engine | Out-Null
+          Get-ChildItem engine/build/win64-vcpkg/Core/Release, engine/build/win64-vcpkg/GeneralsMD/Release -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in '.exe', '.dll' } | Copy-Item -Destination out/engine -Verbose
+          if (-not (Get-ChildItem out/engine -Filter *.exe | Select-String -Pattern 'DebugFrame_' -Quiet)) { throw "sync log writer missing from the engine" }
+          # The engine must run on the VC++ runtime it was built with (see the x86 job). The 64-bit runtime also has vcruntime140_1.dll.
+          $crt = Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
+          if (-not $crt) { throw "no x64 CRT under $env:VCToolsRedistDir" }
+          'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll' | ForEach-Object { Copy-Item (Join-Path $crt.FullName $_) out/engine -Verbose }
+          # DXVK 3.1.1's Direct3D 8 (the d3d8.dll that 64-bit Windows does not have), kept in third-party/dxvk and checked against its listed hashes.
+          Push-Location third-party/dxvk/x64
+          foreach ($line in Get-Content ../SHA256SUMS) {
+            $hash, $name = $line -split '\s+', 2
+            if ((Get-FileHash $name -Algorithm SHA256).Hash.ToLower() -ne $hash) { throw "$name does not match third-party/dxvk/SHA256SUMS" }
+          }
+          Pop-Location
+          Copy-Item third-party/dxvk/x64/d3d8.dll out/engine -Verbose
+          Copy-Item third-party/dxvk/x64/d3d9.dll out/engine -Verbose
+          # Textures the Enhanced renderer uses (generated scorch atlas and height map, no game data), read through GEN_ASSETS.
+          Copy-Item -Recurse patches/upstream/moderngeneralszh/assets out/engine/assets -Verbose
+          New-Item -ItemType Directory -Force -Path out/symbols | Out-Null
+          Get-ChildItem engine/build/win64-vcpkg/GeneralsMD/Release -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.pdb', '.map' } | Copy-Item -Destination out/symbols -Verbose
+          Get-ChildItem out/engine | Format-Table Name, Length
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.engine_windows_x64 }}
+          enableCrossOsArchive: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-windows-x64
+          path: out/engine
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-windows-x64-symbols
+          path: out/symbols
+          if-no-files-found: ignore
+          retention-days: 90
+
+  # The Linux engine (patches 0106 to 0109): its own Vulkan backend, X11 window, FreeType menu text. Built on
+  # Ubuntu 24.04, so the packages need glibc 2.39 or newer (Debian 13, Ubuntu 24.04, Fedora 40, CachyOS).
+  engine-linux:
+    name: Engine (Linux x86_64)
+    concurrency: engine-linux-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.engine_linux_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Saved since the plan job looked, by another run of this commit?
+      - id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.engine_linux }}
+      - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV"
+      - if: env.BUILD == '1'
+        run: |
+          sh scripts/ci-apt.sh clang cmake ninja-build pkg-config libx11-dev libvulkan-dev libasound2-dev libfreetype6-dev fonts-dejavu-core
+          sh patches/apply.sh
+      - name: Configure and build
+        if: env.BUILD == '1'
+        working-directory: engine
+        run: |
+          cmake --preset linux-x64
+          cmake --build build/linux-x64 --target z_generals
+      - name: Collect (stripped, symbols kept apart, with its font and assets)
+        if: env.BUILD == '1'
+        run: sh scripts/package-linux.sh engine out
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.engine_linux }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-linux
+          path: out/engine
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-linux-symbols
+          path: out/symbols
+          if-no-files-found: ignore
+          retention-days: 90
+
+  # ---- Red Alert 2 / Yuri's Revenge, native port (ra2/native + ra2/native-patches, see ra2/native/README.md) -----------
+  # Yuri's Revenge only (the launcher's RA2 pages are Yuri's Revenge's). They feed the bundle resource `ra2engine/`:
+  # Linux `yr-native`, Windows `YRNative.exe` (GUI subsystem, SDL linked in), macOS `RA2.app`. llvm-mingw is the cross
+  # compiler for Windows and, on Linux and a Mac, only supplies the Win32 headers the generated sources are built
+  # against; its release is pinned by SHA-256.
+  # Cache key: what the build reads (ra2/native, ra2/native-patches, ra2/third-party) plus this file. ccache: main saves
+  # one per platform after each build it makes, holding only what that build used; pull requests and tags only read it.
+  # SDL is built without its precompiled header, which ccache cannot cache.
+  ra2-native-windows:
+    name: RA2 native (Windows x64, cross-built)
+    concurrency: ra2-native-windows-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.ra2_windows_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Depend mode hashes the compiler's .d file: the generated game units' #line paths are relative to ra2/native,
+      # and the preprocessor mode gave up on every one of them (bad_input_file, 0 hits on Linux and Windows).
+      CCACHE_DEPEND: true
+      LLVM_MINGW: llvm-mingw-20261020-ucrt-ubuntu-22.04-x86_64
+      LLVM_MINGW_SHA256: 55064b60b991a1e1e8090b8c2f84e82b22cfe5903d12c159d65064cf5e8ae335
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.ra2_windows }}
+      - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
+        shell: bash
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV" && echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
+      - if: env.BUILD == '1'
+        shell: bash
+        run: |
+          sh scripts/ci-apt.sh cmake ninja-build python3 ccache
+          sh ra2/native-patches/apply.sh
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/llvm-mingw.tar.xz" "https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/$LLVM_MINGW.tar.xz"
+          echo "$LLVM_MINGW_SHA256  $RUNNER_TEMP/llvm-mingw.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
+      # The compiler cache of main's last build of this engine: a patch that touches a few files recompiles only those.
+      - if: env.BUILD == '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-windows-${{ github.run_id }}
+          restore-keys: ra2-native-ccache-windows-
+      - name: Build YRNative.exe (yr-windows)
+        if: env.BUILD == '1'
+        shell: bash
+        working-directory: ra2/native
+        env:
+          RA2_LLVM_MINGW: ${{ runner.temp }}/${{ env.LLVM_MINGW }}
+          RA2_SDL_SOURCE: ${{ runner.temp }}/sdl/SDL3-3.4.2
+          RA2_BUILD_DIR: ${{ github.workspace }}/ra2/native/build/windows
+          CMAKE_BUILD_PARALLEL_LEVEL: 4
+        run: |
+          ccache -z
+          bash build.sh yr-windows -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+      - name: Collect
+        if: env.BUILD == '1'
+        run: |
+          mkdir -p out/ra2native
+          "$RUNNER_TEMP/$LLVM_MINGW/bin/x86_64-w64-mingw32-strip" -o out/ra2native/YRNative.exe ra2/native/build/windows/YRNative.exe
+          cp ra2/native/LICENSE out/ra2native/
+          ls -la out/ra2native
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.ra2_windows }}
+      - if: env.BUILD == '1'
+        run: ccache -s
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        run: ccache --evict-older-than "$(( $(date +%s) - BUILD_START ))s"
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-windows-${{ github.run_id }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ra2-native-windows
+          path: out/ra2native
+          if-no-files-found: error
+
+  # UNVERIFIED: written from ra2/native/build.sh and packaging/make_app.sh without a Mac to run it on (yr-native as the
+  # app's executable is not what build.sh's mac target does). Apple silicon only:
+  # the port is arm64 (CMakeLists.txt forces it, the record layouts and inline assembly are arm64), so there is no x86_64 app.
+  ra2-native-macos:
+    name: RA2 native (macOS arm64, Yuri's Revenge)
+    concurrency: ra2-native-macos-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.ra2_macos_run == 'true'
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Depend mode hashes the compiler's .d file: the generated game units' #line paths are relative to ra2/native,
+      # and the preprocessor mode gave up on every one of them (bad_input_file, 0 hits on Linux and Windows).
+      CCACHE_DEPEND: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.ra2_macos }}
+      - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
+        shell: bash
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV" && echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
+      - if: env.BUILD == '1'
+        shell: bash
+        run: |
+          brew install ccache
+          sh ra2/native-patches/apply.sh
+          mkdir -p "$RUNNER_TEMP/mingw-headers" && tar -xJf ra2/third-party/mingw-w64-headers-llvm-mingw-20261020.tar.xz -C "$RUNNER_TEMP/mingw-headers"
+          mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
+      # The compiler cache of main's last build of this engine: a patch that touches a few files recompiles only those.
+      - if: env.BUILD == '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-macos-${{ github.run_id }}
+          restore-keys: ra2-native-ccache-macos-
+      # The plain Yuri's Revenge executable (yr-native) packaged as RA2.app: the launcher starts RA2.app/Contents/MacOS/RA2
+      # with its command line. build.sh's own mac/mac-one targets build Red Alert 2 or the two-game host, so this
+      # runs the same steps for yr-native.
+      - name: Build RA2.app (yr-native)
+        if: env.BUILD == '1'
+        shell: bash
+        working-directory: ra2/native
+        env:
+          RA2_LLVM_MINGW: ${{ runner.temp }}/mingw-headers   # the vendored headers only, no toolchain
+          RA2_SDL_SOURCE: ${{ runner.temp }}/sdl/SDL3-3.4.2
+        run: |
+          ccache -z
+          b="${{ github.workspace }}/ra2/native/build/mac"
+          cmake -S . -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DRA2_NATIVE_YR=ON -DRA2_SDL_SOURCE="$RA2_SDL_SOURCE" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+          cmake --build "$b" --target yr-native
+          # SDL must be an import of the bundled dylib: a trap named SDL_Init ("unrecovered SDL_Init reached") ships a game that dies at start.
+          nm -u "$b/yr-native" | grep -q '_SDL_Init$'
+          RA2_APP_ID=io.github.ra2native.RA2YR sh packaging/make_app.sh "$b/yr-native" "$b"
+      - name: Collect (ad-hoc signed by make_app.sh)
+        if: env.BUILD == '1'
+        run: |
+          mkdir -p out/ra2native
+          ditto ra2/native/build/mac/RA2.app out/ra2native/RA2.app
+          cp ra2/native/LICENSE out/ra2native/
+          codesign --verify --deep --strict out/ra2native/RA2.app
+          lipo out/ra2native/RA2.app/Contents/MacOS/RA2 -verify_arch arm64 # cross-built on an Intel Mac
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.ra2_macos }}
+      - if: env.BUILD == '1'
+        run: ccache -s
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        run: ccache --evict-older-than "$(( $(date +%s) - BUILD_START ))s"
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-macos-${{ github.run_id }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ra2-native-macos
+          path: out/ra2native
+          if-no-files-found: error
+
+  # Linux x86_64: clang, libc++ linked statically (the sources are a VC6 dialect libstdc++ does not accept), SDL3 built
+  # from the vendored tarball. Commands as in ra2/native-patches/README.md. Ubuntu 24.04's libc++ is 18; the port's
+  # libcxx_overlay.py patches the one header older ones need at configure time.
+  ra2-native-linux:
+    name: RA2 native (Linux x86_64, Yuri's Revenge)
+    concurrency: ra2-native-linux-${{ github.sha }}
+    needs: plan
+    if: needs.plan.outputs.ra2_linux_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # Depend mode hashes the compiler's .d file: the generated game units' #line paths are relative to ra2/native,
+      # and the preprocessor mode gave up on every one of them (bad_input_file, 0 hits on Linux and Windows).
+      CCACHE_DEPEND: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.ra2_linux }}
+      - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
+        shell: bash
+        run: rm -rf out && echo "BUILD=1" >> "$GITHUB_ENV" && echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
+      - if: env.BUILD == '1'
+        shell: bash
+        run: |
+          sh scripts/ci-apt.sh clang llvm cmake ninja-build python3 ccache zlib1g-dev libc++-dev libc++abi-dev \
+            libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxrandr-dev libxkbcommon-dev libwayland-dev \
+            libasound2-dev libpulse-dev libudev-dev libdrm-dev libgbm-dev libgl1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev libdbus-1-dev
+          sh ra2/native-patches/apply.sh
+          mkdir -p "$RUNNER_TEMP/mingw-headers" && tar -xJf ra2/third-party/mingw-w64-headers-llvm-mingw-20261020.tar.xz -C "$RUNNER_TEMP/mingw-headers"
+          mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
+      # The compiler cache of main's last build of this engine: a patch that touches a few files recompiles only those.
+      - if: env.BUILD == '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-linux-${{ github.run_id }}
+          restore-keys: ra2-native-ccache-linux-
+      - name: Build yr-native
+        if: env.BUILD == '1'
+        shell: bash
+        env:
+          RA2_LLVM_MINGW: ${{ runner.temp }}/mingw-headers   # the vendored headers only, no toolchain
+        run: |
+          ccache -z
+          cmake -S ra2/native -B ra2/native/build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_ASM_COMPILER=clang \
+            -DRA2_SDL_SOURCE="$RUNNER_TEMP/sdl/SDL3-3.4.2" -DRA2_NATIVE_YR=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+          ninja -C ra2/native/build/linux -j4 yr-native
+      - name: Collect
+        if: env.BUILD == '1'
+        run: |
+          mkdir -p out/ra2native
+          strip -o out/ra2native/yr-native ra2/native/build/linux/yr-native
+          cp ra2/native/LICENSE out/ra2native/
+          ls -la out/ra2native
+          ldd out/ra2native/yr-native
+      - if: env.BUILD == '1' && steps.built.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.ra2_linux }}
+      - if: env.BUILD == '1'
+        run: ccache -s
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        run: ccache --evict-older-than "$(( $(date +%s) - BUILD_START ))s"
+      - if: env.BUILD == '1' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ra2-native-ccache-linux-${{ github.run_id }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ra2-native-linux
+          path: out/ra2native
+          if-no-files-found: error

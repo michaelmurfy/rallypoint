@@ -7,7 +7,7 @@
 #
 # What it saves (read from the repo, so it follows version bumps):
 #   downloads/   DepotDownloader (all 5 platforms), Control Bar HD, Control Bar Pro (all 5 sizes),
-#                DXVK, the GenTool map packs. Pinned files are checked against the SHA-256 in the
+#                the GenTool map packs. Pinned files are checked against the SHA-256 in the
 #                source, and a mismatch is thrown away. Unpinned ones get their hash recorded.
 #   git/         bare mirrors of this repo, the engine forks, the upstream engines, the graphics fix,
 #                Control Bar Pro's source and DepotDownloader. `git clone <dir>` restores any of them.
@@ -81,13 +81,6 @@ fetch "$url_hd" "$(basename "$url_hd")" "$sha_hd"
 while read -r url want; do
   fetch "$url" "$(basename "$url")" "$want"
 done < <(sed -n 's/.*url: "\(https[^"]*\)", sha256: "\([0-9a-f]\{64\}\)".*/\1 \2/p' launcher/core/src/icons.rs)
-
-# --- DXVK (the Windows engine's d3d8.dll): version and hash from release.yml
-dxvk=$(sed -n "s/^ *DXVK_VERSION: '\(.*\)'/\1/p" .github/workflows/release.yml | head -1)
-dxvk_sha=$(sed -n "s/^ *DXVK_SHA256: '\([0-9a-f]\{64\}\)'.*/\1/p" .github/workflows/release.yml | head -1)
-if [ -n "$dxvk" ]; then
-  fetch "https://github.com/doitsujin/dxvk/releases/download/v$dxvk/dxvk-$dxvk.tar.gz" "dxvk-$dxvk.tar.gz" "$dxvk_sha"
-fi
 
 # --- GenTool map packs (no hash is pinned: it is recorded). Packs without a zip_url are manual.
 python3 -I - "$REPO/mods/mappacks.json" <<'PY' > "$DEST/.mappacks.txt"

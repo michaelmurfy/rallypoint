@@ -5,9 +5,6 @@ name: Dependency audit
 on:
   pull_request:
     paths: ["Cargo.lock", "**/Cargo.toml"]
-  push:
-    branches: [main]
-    paths: ["Cargo.lock", "**/Cargo.toml"]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:

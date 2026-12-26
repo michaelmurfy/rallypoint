@@ -5,9 +5,13 @@ updates:
     directory: /
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    groups: # one pull request, and one CI run, for the routine ones; a major version still comes alone
+      cargo: { update-types: [minor, patch] }
   - package-ecosystem: github-actions
     directories: ["/", "/.github/actions/*"] # the composite actions pin actions too
     schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ['*'] }
   - package-ecosystem: docker
     directory: /server
     schedule: { interval: weekly }

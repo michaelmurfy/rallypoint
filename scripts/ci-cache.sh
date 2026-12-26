@@ -1,4 +1,4 @@
-# Sourced by the plan jobs of ci.yml and release.yml (`. scripts/ci-cache.sh`). Needs gh, GH_TOKEN with actions:read.
+# Sourced by the plan jobs of ci.yml and engines.yml (`. scripts/ci-cache.sh`). Needs gh, GH_TOKEN with actions:read.
 
 # tree_hash PATH...: one hash of the git objects at HEAD (no file is read, so it is instant even for engine/).
 tree_hash() {
