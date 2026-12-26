@@ -184,6 +184,19 @@ function busyOverlay(text) {
   };
 }
 
+/** Make a button act on its second click: the first only shows `text()` for four seconds. Returns what takes that back early. */
+function armed(button, text, action) {
+  let timer = 0, label = "";
+  const disarm = () => { if (timer) { clearTimeout(timer); timer = 0; button.textContent = label; } };
+  button.addEventListener("click", () => {
+    if (timer) { disarm(); action(); return; }
+    label = button.textContent;
+    button.textContent = text();
+    timer = setTimeout(disarm, 4000);
+  });
+  return disarm;
+}
+
 /** Page-wide feedback goes in the line under the page title; the setup wizard (no page line) falls back to a toast. */
 let pageStatus = null;
 function say(text, kind) {
@@ -1042,7 +1055,7 @@ const viewOfMap = (m) => (m.official ? invoke("official_map_view", { gameDir: st
 
 /** Zero Hour's maps: yours, on or off (switching a map off moves it aside; nothing is deleted), and the games' official ones. */
 function mapOrganiser(onLoad, room = null) {
-  let own = [], official = [], all = [], packs = new Set(), view = "all", confirmDelete = false;
+  let own = [], official = [], all = [], packs = new Set(), view = "all";
   let counts = null; // map name -> players, once read (null while counting)
   const summary = h("span", { class: "pill" });
   // The pack filter is a menu of tick boxes: show the maps of the ticked packs (none ticked is every pack). It only filters the list.
@@ -1062,7 +1075,7 @@ function mapOrganiser(onLoad, room = null) {
   const segs = h("div", { class: "segs", role: "group", "aria-label": "Show" }, seg("all", "All"), seg("on", "On"), seg("off", "Off"));
   const on = h("button", { class: "btn small", onclick: () => bulk(true) }, "Switch on shown");
   const off = h("button", { class: "btn small", onclick: () => bulk(false) }, "Switch off shown");
-  const del = h("button", { class: "btn small ghost danger", onclick: () => remove() }, "Delete shown…");
+  const del = h("button", { class: "btn small ghost danger" }, "Delete shown…");
   function drawPacks() {
     const names = [...new Set(all.map((m) => m.pack))].sort();
     fill(packName, packs.size === 0 ? "All packs" : packs.size === 1 ? [...packs][0] : `${packs.size} packs`);
@@ -1090,12 +1103,10 @@ function mapOrganiser(onLoad, room = null) {
     } catch (e) { say(errText(e), "bad"); }
     maps.draw();
   }
-  async function remove() {
-    if (!confirmDelete) { confirmDelete = true; maps.draw(); setTimeout(() => { confirmDelete = false; maps.draw(); }, 4000); return; }
-    confirmDelete = false;
+  const disarmDelete = armed(del, () => `Click again to delete ${plural(shownOwn().length, "map", "maps")}`, async () => {
     try { say(`${plural(await invoke("maps_delete", { names: shownOwn().map((m) => m.name) }), "map", "maps")} deleted`, "ok"); } catch (e) { say(errText(e), "bad"); }
     await maps.reload();
-  }
+  });
   function merge() {
     all = mergeMaps(own, official);
     for (const p of [...packs]) if (!all.some((m) => m.pack === p)) packs.delete(p);
@@ -1131,9 +1142,8 @@ function mapOrganiser(onLoad, room = null) {
     drawn: (v) => {
       drawPacks(); drawSummary();
       segs.querySelectorAll(".seg").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
-      const n = v.filter((m) => !m.official).length;
-      [on, off, del].forEach((b) => { b.disabled = !n; });
-      del.textContent = confirmDelete ? `Click again to delete ${plural(n, "map", "maps")}` : "Delete shown…";
+      [on, off, del].forEach((b) => { b.disabled = v.every((m) => m.official); });
+      disarmDelete(); // other maps may be shown now than the ones it counted
     },
     head: h("div", { class: "row between" }, h("h2", {}, "Your maps"), summary), bar: [packPick, room ? null : segs],
     foot: h("div", { class: "listfoot" }, h("div", { class: "row" }, on, off), del), note: h("p", { class: "muted small" }, "Switched-off maps are moved aside, not deleted."),
@@ -1347,12 +1357,11 @@ const modHue = (name) => "hue" + ([...name].reduce((a, c) => (a * 31 + c.charCod
 const modTile = (name, kind) => h("span", { class: `modtile ${modHue(name)} ${kind || ""}`, "aria-hidden": "true" }, modInitials(name));
 /** A Remove button that asks for a second click. */
 function removeButton(folder, name) {
-  let armed = false;
-  const rm = h("button", { class: "btn small danger", onclick: async () => {
-    if (!armed) { armed = true; rm.textContent = "Click again to remove"; setTimeout(() => { armed = false; rm.textContent = "Remove"; }, 3000); return; }
+  const rm = h("button", { class: "btn small danger" }, "Remove");
+  armed(rm, () => "Click again to remove", async () => {
     try { await invoke("mods_remove", { folder }); say(name + " removed"); } catch (e) { say(errText(e), "bad"); }
     loadMods();
-  } }, "Remove");
+  });
   return rm;
 }
 
@@ -2694,23 +2703,17 @@ function settingsPage() {
 /** Back to a first run. Two clicks (the first arms it); the downloaded game files stay unless the box is ticked. */
 function resetRow() {
   const fb = liveStatus();
-  let armed = null;
   const games = h("input", { type: "checkbox", "aria-label": "Also delete the game files Rallypoint downloaded" });
-  const btn = h("button", { class: "btn danger", onclick: async () => {
-    if (!armed) {
-      btn.textContent = "Click again to reset";
-      armed = setTimeout(() => { armed = null; btn.textContent = "Reset…"; }, 4000);
-      return;
-    }
-    clearTimeout(armed);
+  const btn = h("button", { class: "btn danger" }, "Reset…");
+  armed(btn, () => "Click again to reset", async () => {
     btn.disabled = true;
     fb.busy("Resetting…");
     try {
       const left = await invoke("reset_rallypoint", { deleteGameFiles: games.checked }); // restarts the app when all went
       fb.bad(`Could not remove: ${left.join("; ")}`);
     } catch (e) { fb.bad(errText(e)); }
-    armed = null; btn.disabled = false; btn.textContent = "Reset…";
-  } }, "Reset…");
+    btn.disabled = false;
+  });
   return setting("Reset Rallypoint",
     h("span", {}, "Removes your settings, saved sign-ins and passwords, mods, logs and downloaded tools, puts the game's Options.ini back if Rallypoint changed it, then restarts at the setup. Your game install, your maps and maps you switched off stay. ",
       h("label", {}, games, " Also delete game files Rallypoint downloaded"), " ", fb.el),
