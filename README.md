@@ -16,7 +16,7 @@ You need your own copy of each game (for example *C&C The Ultimate Collection* o
 
 1. Download the installer from [Releases](../../releases).
 2. Open Rallypoint. The setup wizard finds or downloads your game files.
-3. Press **Play**, or **Start skirmish** under Quick Skirmish if you just want to blow something up in the next ten seconds.
+3. Press **Play**, or **Start skirmish** if you just want to blow something up in the next ten seconds.
 
 - **macOS (Apple Silicon only):** open the `.dmg`, drag Rallypoint to Applications. The first launch is blocked by Gatekeeper: right-click → **Open**, or run `xattr -dr com.apple.quarantine /Applications/Rallypoint.app`.
 - **Windows:** run the `-setup.exe`. If SmartScreen warns, choose **More info → Run anyway**.
@@ -92,11 +92,11 @@ Rallypoint needs the folder with `INIZH.big` (that's Zero Hour's main data file)
 
 ## Play
 
-On the **Play** tab:
+On the **Play** page:
 
-- pick the game (Zero Hour or an installed mod) and any extra mods
-- pick a resolution (default: your screen's native size) and fullscreen
-- **Play** opens the full game; **Start skirmish** (in the Quick Skirmish block) starts a match straight away with the opponents (1–3) and difficulty you choose
+- **Play** opens the full game. With mods installed, pick which one beside it, and tick any extra mods below.
+- **Start skirmish** starts a match straight away. Pick your general, the number of opponents (1 to 3) and how hard they are.
+- The line under Play says which screen size it starts at (your screen's own by default). **Change** takes you to it.
 
 **Widescreen and HiDPI** are on by default: wide screens see more of the map instead of a zoomed-in one, and the menus, command bar and text scale together. Set `GEN_STRETCH=1` to get the original stretched look back. *Settings → Graphics* has camera distance and the community's high-quality graphics settings (your `Options.ini` is backed up first).
 
@@ -106,7 +106,7 @@ Rallypoint plays Red Alert 2 and Yuri's Revenge on a native port of the original
 
 1. Switch to Red Alert 2 with the game switcher in the sidebar. The whole launcher follows: Play, Maps, Online and Settings.
 2. Point Rallypoint at your game folder, or let it find the Steam install. It needs Yuri's Revenge: `ra2.mix`, `ra2md.mix`, `language.mix`, `multimd.mix` and a supported `gamemd.exe` (Steam, the EA app, or a CD patched to 1.001).
-3. Press **Play** for the game's own menu, or **Skirmish** on a map in **Maps**: choose Allied, Soviet, Yuri or a country, your opponents and their difficulty, then start.
+3. Press **Play** for the game's own menu, or pick your country right there and press **Start skirmish**. **Skirmish** on a map in **Maps** has every seat, team and start position.
 
 - **Skirmish:** every start position, team and computer level, played by the original game's own AI. **Stronger AI** (three levels) makes the computer build faster and cheaper and play at least at Normal or Brutal, using the game's own settings.
 - **Campaign:** **Play** opens the game's own main menu: the Allied and Soviet campaigns, saved games and the game's own options.
@@ -117,9 +117,9 @@ Rallypoint plays Red Alert 2 and Yuri's Revenge on a native port of the original
 
 ## Mods
 
-1. On the **Mods** tab press **Download page** under a mod and download it from its official page.
+1. On the **Mods** page press **Download page** under a mod and download it from its official page.
 2. Press **Choose file…** (`.zip`, `.7z`, `.rar`, `.tar.gz`, or an installer `.exe`) or **Choose folder…**. You can also drop it on the window.
-3. Pick it on the Play tab.
+3. Pick it on the Play page.
 
 Listed mods: **Shockwave**, its add-on **Shockwave Chaos** (played on top of Shockwave), **Rise of the Reds** with its official 1.86 patch (applied automatically once installed), and **Cold War Crisis**. Rise of the Reds and Cold War Crisis are total conversions: each plays on its own, not with Shockwave, Chaos or each other. Anything else you add shows up as a tick box on top of the game.
 
@@ -132,7 +132,7 @@ Mods live in the `Mods` folder of Rallypoint's data directory (macOS `~/Library/
 
 ## Maps
 
-The **Maps** tab has two parts.
+The **Maps** page has two parts.
 
 - **Get more maps:** one-click packs from [GenTool](https://www.gentool.net/download/) (all ranked maps, or the 1v1, 2v2 or 3v3 set) and the [Epic Showdown 707 pack](https://www.moddb.com/mods/cc-epic-showdown-707-mappack) (download it, then choose the file). Any other archive or folder works too.
 - **Maps:** the skirmish maps that come with the game are listed too, tagged **Official**. They differ by game: Zero Hour shows its own (and the original Generals' maps), and a mod shows the ones it ships. They can't be switched off or deleted. Search, filter by pack (tick one or several) and player count, sort, and switch maps on or off. Big packs arrive switched off so they don't bury your list. Switched-off maps move to `<app data>/GeneralsZH/MapLibrary`; nothing is deleted until you delete it. Changes apply the next time the game starts.
@@ -143,18 +143,18 @@ The **Maps** tab has two parts.
 
 You need a Rallypoint server for this. If a friend runs one, ask them for its address. If nobody does, [set one up](#run-a-server); it's quicker than it sounds.
 
-1. Open the **Online** tab and enter the server, a room name and a room password.
-2. Press **Connect** (or Enter), then **Set up the game**. Everyone in the room sees the same setup: the map, the game or mod, starting cash, the superweapon limit and any computer players. Each player picks their own general, team, start and colour (or clicks a free start on the map).
+1. Open the **Online** page and enter a room name, a room password and the server.
+2. Press **Join** (or Enter). Everyone in the room sees the same setup: the map, the game or mod, starting cash, the superweapon limit and any computer players. Each player picks their own general, team, start and colour (or clicks a free start on the map).
 3. Press **Host the game** or **Join the game**. The game opens its LAN lobby with all of that filled in: everyone accepts, then the host presses Start.
 
-- **Saved rooms:** a room you get into is kept on the Online tab, so next time it's one click. Tick *Remember the password* to keep the password too (stored in Rallypoint's settings file, readable only by you, never shown again).
+- **Saved rooms:** a room you get into is kept on the Online page, so next time it's one click. Tick *Remember the password* to keep the password too (stored in Rallypoint's settings file, readable only by you, never shown again).
 - **Lock the setup** (bottom of the setup) stops the others changing it until you switch it off or leave.
 - **While a game is running,** the setup is locked for everyone. It opens again when the game ends.
-- **Your name** in the lobby is set on the same tab (default: your computer's name).
+- **Your name** in the lobby is set on the same page or in *Settings → Game* (default: your computer's name).
 - **If it can't connect,** the page says what it tried and what to check: address, port, firewall (UDP), room password, full room.
-- **While connected,** the bottom-left corner shows ping, players in your room and packet loss, and the Online tab graphs them with the server's load.
+- **While connected,** the bottom-left corner shows ping, players in your room and packet loss, and the Online page graphs them with the server's load.
 
-**Security:** everything between the launcher and the server is encrypted and authenticated (Noise over X25519 and ChaCha20-Poly1305). The first time you connect, the launcher remembers the server's identity; a different server answering later is refused until you say so. Compare the fingerprint from `rallypoint key` (run on the server) with the one on the Online tab to be sure the first time.
+**Security:** everything between the launcher and the server is encrypted and authenticated (Noise over X25519 and ChaCha20-Poly1305). The first time you connect, the launcher remembers the server's identity; a different server answering later is refused until you say so. Compare the fingerprint from `rallypoint key` (run on the server) with the one on the Online page to be sure the first time.
 
 **Staying in sync:** a lockstep game only works if every machine does exactly the same sums, so Rallypoint makes a Mac and a PC do the same sums. The lobby refuses a player whose game data or maths differs. The relay also compares every player's simulation checksum and tells everyone, with the frame and who is out of step, if they diverge. Bringing a player back in step mid-game isn't built yet.
 
@@ -162,16 +162,16 @@ You need a Rallypoint server for this. If a friend runs one, ask them for its ad
 
 If a game crashes or goes out of sync:
 
-1. Both players switch on **Settings → Multiplayer → Logs → Record sync logs**.
+1. Both players switch on **Settings → Help → Record sync logs**.
 2. Play again. The first ten seconds are logged frame by frame, then every 100 frames for the whole game.
-3. Each player presses **Download debug logs**. You see what goes in first; passwords, keys, your Steam name and your user name in paths are left out, and the replay is added only if you tick it.
-4. Send the zip. **Compare…** (same card) shows where two games first differed.
+3. Each player presses **Create…** beside **Debug logs** on the same page. You see what goes in first; passwords, keys, your Steam name and your user name in paths are left out, and the replay is added only if you tick it.
+4. Send the zip. **Compare…** there shows where two games first differed.
 
-*Settings → Troubleshooting* checks your game files and shows the game's last crash report.
+*Settings → Help* checks your game files and shows the game's last crash report.
 
 ## Updates
 
-Rallypoint checks GitHub for a newer release when it starts (switch that off in *Settings → Updates*), and *Changelog* there shows what changed. Updates are signed: the app installs one only if its signature matches the key built into the app. Installers are kept in a private folder, checked again right before they run, and cleaned up on the next start.
+Rallypoint checks GitHub for a newer release when it starts (switch that off in *Settings → Rallypoint*), and *Changelog* there shows what changed. Updates are signed: the app installs one only if its signature matches the key built into the app. Installers are kept in a private folder, checked again right before they run, and cleaned up on the next start.
 
 ## Run a server
 

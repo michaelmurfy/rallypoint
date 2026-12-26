@@ -78,14 +78,18 @@ pub(crate) fn archives(dir: &Path) -> Vec<PathBuf> {
 /// A picture for the mod in `dir` from its archives: the best of its menu backdrop, title and logo screens (`.tga`, in
 /// `Art\Textures`), as the bytes of the file. For mods that ship no loose loading picture (Chaos, Cold War Crisis).
 pub fn menu_art(dir: &Path) -> Option<Vec<u8>> {
-    // lower is better
-    let rank = |n: &str| -> Option<u32> {
-        if !n.starts_with("art\\textures\\") || !n.ends_with(".tga") {
-            return None;
-        }
-        let f = n.rsplit('\\').next().unwrap_or(n);
-        [("titlescreen", 0), ("mainmenubackdrop", 1), ("logoscreen", 2)].iter().find(|(k, _)| f.contains(k)).map(|(_, r)| *r)
-    };
+    best_texture(dir, |f| [("titlescreen", 0), ("mainmenubackdrop", 1), ("logoscreen", 2)].iter().find(|(k, _)| f.contains(k)).map(|(_, r)| *r))
+}
+
+/// The title painting a mod shows while it loads (`SWLoadPageUserInterface_002` in Shockwave, `RotrLoadPage...` in Rise of
+/// the Reds). The exact ending matters: Chaos has one called `_0022`, upside down.
+pub fn load_page(dir: &Path) -> Option<Vec<u8>> {
+    best_texture(dir, |f| f.ends_with("loadpageuserinterface_002.tga").then_some(0))
+}
+
+/// The `.tga` in `Art\Textures` whose name `rank` puts lowest, as the bytes of the file.
+fn best_texture(dir: &Path, rank: impl Fn(&str) -> Option<u32>) -> Option<Vec<u8>> {
+    let rank = |n: &str| n.strip_prefix("art\\textures\\").filter(|n| n.ends_with(".tga")).and_then(|n| rank(n.rsplit('\\').next().unwrap_or(n)));
     let mut best: Option<(u32, PathBuf, Entry)> = None;
     for a in archives(dir) {
         let Ok(entries) = list(&a) else { continue };
@@ -102,7 +106,7 @@ pub fn menu_art(dir: &Path) -> Option<Vec<u8>> {
 }
 
 /// The file `name` as the game would find it: the last layer (highest priority) that has it, the base game last.
-fn find(name: &str, base: &Path, layers: &[PathBuf], max: u32) -> Option<Vec<u8>> {
+pub(crate) fn find(name: &str, base: &Path, layers: &[PathBuf], max: u32) -> Option<Vec<u8>> {
     for dir in layers.iter().rev().chain(std::iter::once(&base.to_path_buf())) {
         for a in archives(dir) {
             if let Ok(entries) = list(&a) {
@@ -480,6 +484,9 @@ mod tests {
         assert_eq!(menu_art(&t).unwrap()[0], 1, "the logo screen: the only matching name in Art\\Textures");
         std::fs::write(t.join("b.big"), big(&[("Art\\Textures\\XMainMenuBackdropuserinterface.tga", &tga(2)), ("Art\\Textures\\XTitleScreen.tga", &tga(3))])).unwrap();
         assert_eq!(menu_art(&t).unwrap()[0], 3, "title screen beats backdrop beats logo");
+        assert_eq!(load_page(&t), None);
+        std::fs::write(t.join("c.big"), big(&[("Art\\Textures\\SWLoadPageUserInterface_0022.tga", &tga(4)), ("Art\\Textures\\SWLoadPageUserInterface_002.tga", &tga(5))])).unwrap();
+        assert_eq!(load_page(&t).unwrap()[0], 5, "not the upside-down one");
         let _ = std::fs::remove_dir_all(t);
     }
 }

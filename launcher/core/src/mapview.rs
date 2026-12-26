@@ -299,12 +299,17 @@ pub fn decode_tga(d: &[u8]) -> Result<Image, String> {
 }
 
 /// The picture inside a menu backdrop texture. The game keeps an 800 x 600 picture in the top-left corner of a 1024 x 1024
-/// texture (the rest is other art or empty), so take that corner, then trim black bars around a wide picture.
+/// texture (the rest is other art or empty), so take that corner, then trim black bars around a wide picture. Rise of the
+/// Reds has a larger one, 1024 x 768: nothing below that, and more than one colour right of the corner.
 pub fn crop_backdrop(img: &Image) -> Image {
     let (mut x0, mut y0, mut x1, mut y1) = (0usize, 0usize, img.w as usize, img.h as usize);
     if x1 >= 1024 && y1 >= 1024 {
-        x1 = 800;
-        y1 = 600;
+        let px = |x: usize, y: usize| &img.rgba[(y * img.w as usize + x) * 4..][..3];
+        let flat = |xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| {
+            let first = px(xs.start, ys.start);
+            ys.into_iter().all(|y| xs.clone().all(|x| px(x, y).iter().zip(first).all(|(a, b)| a.abs_diff(*b) < 16)))
+        };
+        (x1, y1) = if flat(0..1024, 772..1024) && !flat(804..1024, 0..600) { (1024, 768) } else { (800, 600) };
     }
     let lit = |x: usize, y: usize| {
         let p = (y * img.w as usize + x) * 4;
@@ -333,11 +338,11 @@ pub fn crop_backdrop(img: &Image) -> Image {
     Image { w: w as u32, h: h as u32, rgba }
 }
 
-/// A 24-bit BMP of `img`, shrunk by two (box filter) while it is wider than 640 pixels: a picture for an `<img>`, which
+/// A 24-bit BMP of `img`, shrunk by two (box filter) while it is wider than 1024 pixels: a picture for an `<img>`, which
 /// cannot show a TGA.
 pub fn to_bmp(img: &Image) -> Vec<u8> {
     let (mut w, mut h, mut px) = (img.w as usize, img.h as usize, img.rgba.clone());
-    while w > 640 && w % 2 == 0 && h % 2 == 0 {
+    while w > 1024 && w % 2 == 0 && h % 2 == 0 {
         let mut out = Vec::with_capacity(w / 2 * h / 2 * 4);
         for y in 0..h / 2 {
             for x in 0..w / 2 {
@@ -622,5 +627,11 @@ pub(crate) mod tests {
         }
         let c = crop_backdrop(&Image { w: w as u32, h: h as u32, rgba });
         assert_eq!((c.w, c.h), (800, 400));
+        let mut rgba = vec![0u8; w * h * 4];
+        for (i, p) in rgba.chunks_exact_mut(4).take(w * 768).enumerate() {
+            p.copy_from_slice(&[200, (i % w / 4) as u8, 50, 255]);
+        }
+        let c = crop_backdrop(&Image { w: w as u32, h: h as u32, rgba });
+        assert_eq!((c.w, c.h), (1024, 768), "a picture that fills more than the corner, with nothing below");
     }
 }

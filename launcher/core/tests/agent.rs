@@ -3,7 +3,7 @@ use generals_core::agent::{Agent, Status};
 use generals_core::mapshare::{self, DirLibrary, MapShare, Reply};
 use generals_core::ra2lobby::{Lobby, RoomSettings, Seat};
 use generals_proto::secure::{self, Key};
-use generals_proto::{game_packet, Packet, Reason};
+use generals_proto::{game_packet, Packet, Reason, Wire};
 use generals_server::{Serials, Server};
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -713,4 +713,25 @@ fn a_map_goes_through_the_real_relay_between_two_players_and_never_to_another_ro
     assert!(sc.view(now).incoming.is_empty() && sc.view(now).peers.is_empty());
     assert!(!lc.ra2_dir.join("dune.map").exists());
     stop.store(true, Ordering::Relaxed);
+}
+
+/// One forged, unsigned `KeyReply` while the agent is joining must not end the connection for good.
+#[test]
+fn a_forged_key_reply_does_not_stop_the_agent() {
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let mut server = Server::new(Serials::parse("AAA\n"));
+    let agent = Agent::start(&sock.local_addr().unwrap().to_string(), "AAA", "r", "", Some(server.public_key())).unwrap();
+    let (mut buf, start, mut forged) = ([0u8; 2048], Instant::now(), false);
+    while start.elapsed() < Duration::from_secs(15) && !matches!(agent.status(), Status::Connected(_)) {
+        let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
+        if !forged {
+            forged = true; // what someone who knows the agent's address and port sends in the server's name
+            sock.send_to(&Wire::KeyReply { key: secure::generate_keypair().1 }.encode(), from).unwrap();
+        }
+        for (to, out) in server.handle(from, &buf[..n], start.elapsed().as_secs()) {
+            sock.send_to(&out, to).unwrap();
+        }
+    }
+    assert!(matches!(agent.status(), Status::Connected(_)), "{:?}: the real server answered every message", agent.status());
 }

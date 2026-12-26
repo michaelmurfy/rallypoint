@@ -27,6 +27,8 @@ const WINDOW: usize = 30;
 /// How long the relay may stay silent before the agent joins again. The server forgets a quiet client after 30 s,
 /// and a returning serial takes over its old session, so rejoining early is safe and shortens a dead lobby.
 const SILENCE_LIMIT: Duration = Duration::from_secs(8);
+/// How long to wait before asking again when the server says there were too many attempts.
+const RATE_LIMIT_WAIT: Duration = Duration::from_secs(30);
 /// How long the engine may go without sending on the game port before its match counts as over. A match sends many
 /// times a second; loading can pause it for a few seconds.
 const GAME_QUIET: Duration = Duration::from_secs(15);
@@ -480,6 +482,7 @@ impl Agent {
                 let mut buf = [0u8; 2048];
                 let (mut last_rx, mut last_ping, mut last_rate) = (Instant::now(), Instant::now(), (Instant::now(), 0u64, 0u64));
                 let mut attempts = 0u32;
+                let mut retry_at = Instant::now();
                 let rejected = |r: u8| *status.lock().unwrap() = Status::Rejected(r);
                 loop {
                     if stop.load(Ordering::Relaxed) {
@@ -497,8 +500,9 @@ impl Agent {
                                 match *known {
                                     // a different identity than the one we trust (saved earlier, or learned a moment ago)
                                     Some(k) if k != key => {
+                                        // Say so, but keep trying the server we know: this reply is unsigned, so anyone can
+                                        // forge one, and the real server's answer clears it again.
                                         rejected(Reason::ServerKeyChanged as u8);
-                                        return;
                                     }
                                     None => {
                                         *known = Some(key);
@@ -538,7 +542,10 @@ impl Agent {
                                         }
                                         Ok((Packet::Reject(r), _)) => {
                                             rejected(r as u8);
-                                            return;
+                                            if r != Reason::RateLimited {
+                                                return;
+                                            }
+                                            retry_at = Instant::now() + RATE_LIMIT_WAIT; // it passes by itself
                                         }
                                         _ => {} // unreadable or unexpected: start over
                                     }
@@ -632,7 +639,9 @@ impl Agent {
                     }
                     // periodic work (also runs after a read timeout)
                     let connected = matches!(*status.lock().unwrap(), Status::Connected(_));
-                    if !connected {
+                    if !connected && Instant::now() < retry_at {
+                        // the server asked for a pause
+                    } else if !connected {
                         attempts += 1;
                         let key = *server_key.lock().unwrap();
                         {
