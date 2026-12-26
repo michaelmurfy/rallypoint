@@ -5,6 +5,7 @@ use generals_proto::secure::{self, Key};
 use generals_proto::Wire;
 use generals_server::{format_serial, geo, os_random, Serials, Server};
 use std::io::Write;
+use std::path::Path;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -15,6 +16,29 @@ fn version() -> &'static str {
 
 fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// A line for the log. `eprintln!` panics when stderr is gone (a closed pipe, a full disk), which would end the relay.
+macro_rules! log {
+    ($($a:tt)*) => {{ let _ = writeln!(std::io::stderr(), $($a)*); }};
+}
+
+/// Options for a file only this user can read: serials and the server's key are secrets.
+fn private_file() -> std::fs::OpenOptions {
+    let mut o = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o
+}
+
+/// Write-then-rename, so a crash cannot leave a half-written file.
+fn replace_file(path: &str, text: &str) -> std::io::Result<()> {
+    let tmp = format!("{path}.tmp");
+    let _ = std::fs::remove_file(&tmp); // left by a crash, perhaps readable by others
+    let mut f = private_file().write(true).create_new(true).open(&tmp)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
 }
 
 fn env(k: &str, d: &str) -> String {
@@ -29,22 +53,19 @@ fn clean(label: &str) -> String {
 /// The server's identity: a key pair made on first start and kept (0600) next to the serials. Players pin the
 /// public half on their first connection, so keep this file; losing it makes every player see a changed identity.
 fn identity(path: &str) -> std::io::Result<(Key, Key)> {
-    if let Ok(text) = std::fs::read_to_string(path) {
-        let mut parts = text.split_whitespace();
-        if let (Some(private), Some(public)) = (parts.next().and_then(secure::from_hex), parts.next().and_then(secure::from_hex)) {
-            return Ok((private, public));
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let mut parts = text.split_whitespace();
+            if let (Some(private), Some(public)) = (parts.next().and_then(secure::from_hex), parts.next().and_then(secure::from_hex)) {
+                return Ok((private, public));
+            }
+            return Err(std::io::Error::other(format!("{path} exists but is not a valid key file; fix or remove it")));
         }
-        return Err(std::io::Error::other(format!("{path} exists but is not a valid key file; fix or remove it")));
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(std::io::Error::other(format!("cannot read the key file {path}: {e}"))), // never replace a key we could not read
     }
     let (private, public) = secure::generate_keypair();
-    #[cfg(unix)]
-    let mut f = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?
-    };
-    #[cfg(not(unix))]
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    writeln!(f, "{} {}", secure::to_hex(&private), secure::to_hex(&public))?;
+    replace_file(path, &format!("{} {}\n", secure::to_hex(&private), secure::to_hex(&public)))?;
     Ok((private, public))
 }
 
@@ -69,7 +90,7 @@ fn main() -> std::io::Result<()> {
     match args.first().map(String::as_str) {
         Some("issue") => {
             let serial = format_serial(os_random().ok_or_else(|| std::io::Error::other("no OS randomness"))?);
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&file)?;
+            let mut f = private_file().create(true).append(true).open(&file)?;
             writeln!(f, "{serial} {}", clean(&args[1..].join(" ")))?;
             println!("{serial}");
         }
@@ -84,10 +105,7 @@ fn main() -> std::io::Result<()> {
                 .lines()
                 .map(|l| if l.split_whitespace().next() == Some(s) { format!("!{l}") } else { l.to_string() })
                 .collect();
-            // write-then-rename so a crash can't leave a half-written serial file
-            let tmp = format!("{file}.tmp");
-            std::fs::write(&tmp, out.join("\n") + "\n")?;
-            std::fs::rename(&tmp, &file)?;
+            replace_file(&file, &(out.join("\n") + "\n"))?;
         }
         Some("list") => print!("{}", read(&file)),
         Some("key") => {
@@ -121,24 +139,24 @@ fn run(file: &str, bind: &str, open: bool, key_file: &str) -> std::io::Result<()
     server.set_version(version());
     let (private, public) = identity(key_file)?;
     server.set_identity(private, public);
-    eprintln!("identity {} (players pin this the first time they connect; `rallypoint-server key` shows it)", secure::fingerprint(&public));
+    log!("identity {} (players pin this the first time they connect; `rallypoint-server key` shows it)", secure::fingerprint(&public));
 
     // Optional country limit, e.g. ALLOWED_COUNTRIES=NZ,AU
     let countries: Vec<String> = env("ALLOWED_COUNTRIES", "").split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
     if countries.is_empty() {
-        eprintln!("country limit: none");
+        log!("country limit: none");
     } else {
         // Off unless asked for. Behind Docker's userland proxy (IPv6 clients, some setups) every client appears to come from
         // the bridge gateway, 172.x, a "private" address: letting those through would let everyone past the country limit.
         let allow_private = env("ALLOW_PRIVATE", "false") == "true";
-        if allow_private && std::path::Path::new("/.dockerenv").exists() {
-            eprintln!("country limit: ALLOW_PRIVATE=true inside Docker lets through anyone whose address Docker rewrites to its own (IPv6 clients, userland proxy)");
+        if allow_private && Path::new("/.dockerenv").exists() {
+            log!("country limit: ALLOW_PRIVATE=true inside Docker lets through anyone whose address Docker rewrites to its own (IPv6 clients, userland proxy)");
         }
-        let (filter, warnings) = geo::load(std::path::Path::new(&env("GEO_DIR", "/data/geo")), &countries, allow_private);
+        let (filter, warnings) = geo::load(Path::new(&env("GEO_DIR", "/data/geo")), &countries, allow_private);
         for w in warnings {
-            eprintln!("country limit: {w}");
+            log!("country limit: {w}");
         }
-        eprintln!("country limit: {}", countries.join(","));
+        log!("country limit: {}", countries.join(","));
         server.set_allow(Box::new(move |ip| filter.allows(ip)));
     }
 
@@ -146,13 +164,16 @@ fn run(file: &str, bind: &str, open: bool, key_file: &str) -> std::io::Result<()
     let mut seen: Option<SystemTime> = mtime();
     let start = Instant::now();
     let mut buf = [0u8; 2048];
-    eprintln!("rallypoint-server {} listening on {bind}, serials from {file}, sign-up {}", version(), if open { "open" } else { "closed" });
+    log!("rallypoint-server {} listening on {bind}, serials from {file}, sign-up {}", version(), if open { "open" } else { "closed" });
     // Reload when the serial file changed. Also done on every Hello, so a serial issued a moment ago works at once.
     let mut reload = |server: &mut Server| {
         let m = mtime();
         if m != seen {
-            seen = m;
-            server.set_serials(Serials::parse(&read(file)));
+            // Missing or unreadable for a moment: keep the serials we have. An empty list would disconnect everyone.
+            if let Ok(text) = std::fs::read_to_string(file) {
+                seen = m;
+                server.set_serials(Serials::parse(&text));
+            }
         }
     };
     // Housekeeping (expiry, reading the serial file) runs once a second, not once per datagram: a flood of
@@ -173,20 +194,20 @@ fn run(file: &str, bind: &str, open: bool, key_file: &str) -> std::io::Result<()
                 let began = Instant::now();
                 let outs = server.handle(from, &buf[..n], now);
                 if let Some(slow) = load.record(began.elapsed(), now) {
-                    eprintln!("[{}] slow: handling one datagram took {slow:.1} ms", uptime(now));
+                    log!("[{}] slow: handling one datagram took {slow:.1} ms", uptime(now));
                 }
                 for (to, out) in outs {
                     // A failed send (unreachable peer, full buffer) must never take the server down.
                     let _ = sock.send_to(&out, to);
                 }
                 for line in server.take_events() {
-                    eprintln!("[{}] {line}", uptime(now));
+                    log!("[{}] {line}", uptime(now));
                 }
                 // Persist auto-issued serials right away so a restart keeps them (and the reload below sees them).
                 for s in server.take_new_serials() {
-                    let saved = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| writeln!(f, "{s} auto"));
+                    let saved = private_file().create(true).append(true).open(file).and_then(|mut f| writeln!(f, "{s} auto"));
                     if let Err(e) = saved {
-                        eprintln!("could not save a new serial to {file}: {e}"); // still valid until restart
+                        log!("could not save a new serial to {file}: {e}"); // still valid until restart
                     }
                 }
             }
@@ -196,11 +217,11 @@ fn run(file: &str, bind: &str, open: bool, key_file: &str) -> std::io::Result<()
             let _ = std::fs::write(heartbeat_file(), now.to_string());
             server.expire(now);
             for line in server.take_events() {
-                eprintln!("[{}] {line}", uptime(now));
+                log!("[{}] {line}", uptime(now));
             }
             reload(&mut server);
             if let Some(line) = load.minute(now) {
-                eprintln!("[{}] {line}", uptime(now));
+                log!("[{}] {line}", uptime(now));
             }
         }
     }

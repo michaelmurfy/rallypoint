@@ -25,6 +25,8 @@
     rallypoint_dir: /opt/rallypoint
     rallypoint_repo: https://github.com/michaelmurfy/rallypoint.git
     ssh_port: 22
+    # That one and every port sshd is really set to use (read further down).
+    ssh_ports: "{{ (sshd_settings.stdout | regex_findall('(?m)^port (\\d+)$') + [ssh_port | string]) | unique }}"
     # Which version of the server files to run: main, or a release tag like v0.5.7. A tag only changes when you change it.
     rallypoint_version: main
     # Restart the machine by itself (at 04:00) when a security update needs it, which is how kernel fixes take effect.
@@ -190,8 +192,15 @@
 
     # ---- firewall --------------------------------------------------------------------------------------------------
     # The server runs on the host's network, so this firewall covers it (Docker's published ports would skip it).
+    # Asked rather than assumed: blocking the port SSH really uses would lock you out.
+    - name: Find the ports SSH listens on
+      ansible.builtin.command: /usr/sbin/sshd -T
+      register: sshd_settings
+      changed_when: false
+
     - name: Allow SSH, and slow down anyone hammering it
-      community.general.ufw: { rule: limit, port: "{{ ssh_port }}", proto: tcp }
+      community.general.ufw: { rule: limit, port: "{{ item }}", proto: tcp }
+      loop: "{{ ssh_ports }}"
 
     - name: Allow players in on the Rallypoint port
       community.general.ufw: { rule: allow, port: "{{ rallypoint_port }}", proto: udp }

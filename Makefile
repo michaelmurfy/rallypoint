@@ -24,7 +24,7 @@ geo: ## Download the IP lists for ALLOWED_COUNTRIES (done automatically by up/up
 	@for cc in $$(echo "$(ALLOWED_COUNTRIES)" | tr ',A-Z' ' a-z'); do \
 	  echo "$$cc" | grep -Eq '^[a-z]{2}$$' || { echo "bad country code: $$cc"; exit 1; }; \
 	  curl -fsSL --proto '=https' -o data/geo/$$cc.zone.tmp "https://www.ipdeny.com/ipblocks/data/aggregated/$$cc-aggregated.zone" \
-	    && [ -s data/geo/$$cc.zone.tmp ] && mv data/geo/$$cc.zone.tmp data/geo/$$cc.zone \
+	    && grep -q . data/geo/$$cc.zone.tmp && ! grep -Evq '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}[[:space:]]*$$' data/geo/$$cc.zone.tmp && mv data/geo/$$cc.zone.tmp data/geo/$$cc.zone \
 	    && echo "updated $$cc ($$(wc -l < data/geo/$$cc.zone | tr -d ' ') ranges)" \
 	    || { rm -f data/geo/$$cc.zone.tmp; echo "could not download the list for $$cc"; exit 1; }; \
 	done
