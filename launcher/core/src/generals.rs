@@ -102,7 +102,7 @@ pub fn menu_art(dir: &Path) -> Option<Vec<u8>> {
 }
 
 /// The file `name` as the game would find it: the last layer (highest priority) that has it, the base game last.
-fn find(name: &str, base: &Path, layers: &[PathBuf], max: u32) -> Option<Vec<u8>> {
+pub(crate) fn find(name: &str, base: &Path, layers: &[PathBuf], max: u32) -> Option<Vec<u8>> {
     for dir in layers.iter().rev().chain(std::iter::once(&base.to_path_buf())) {
         for a in archives(dir) {
             if let Ok(entries) = list(&a) {
@@ -239,7 +239,7 @@ pub fn parse_str(text: &str) -> std::collections::HashMap<String, String> {
 }
 
 /// The game's on-screen text with the mod folders laid over it: the string table, then a mod's `Generals.str` on top.
-pub(crate) fn strings(base: &Path, layers: &[PathBuf]) -> std::collections::HashMap<String, String> {
+fn strings(base: &Path, layers: &[PathBuf]) -> std::collections::HashMap<String, String> {
     let mut strings = find("data\\english\\generals.csf", base, layers, MAX_CSF).map(|b| parse_csf(&b)).unwrap_or_default();
     if let Some(b) = find("data\\generals.str", base, layers, MAX_CSF) {
         // the file is in the Windows code page; Latin-1 keeps every byte and is right for the names we show

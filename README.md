@@ -95,7 +95,7 @@ Rallypoint needs the folder with `INIZH.big` (that's Zero Hour's main data file)
 On the **Play** page:
 
 - **Play** opens the full game. With mods installed, pick which one beside it, and tick any extra mods below.
-- **Start skirmish** starts a match straight away. Pick your general by their portrait, the number of opponents (1 to 3) and how hard they are.
+- **Start skirmish** starts a match straight away. Pick your general, the number of opponents (1 to 3) and how hard they are.
 - The line under Play says which screen size it starts at (your screen's own by default). **Change** takes you to it.
 
 **Widescreen and HiDPI** are on by default: wide screens see more of the map instead of a zoomed-in one, and the menus, command bar and text scale together. Set `GEN_STRETCH=1` to get the original stretched look back. *Settings → Graphics* has camera distance and the community's high-quality graphics settings (your `Options.ini` is backed up first).

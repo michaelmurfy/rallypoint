@@ -553,7 +553,7 @@ fn decode_pcx(d: &[u8]) -> Result<Pcx, String> {
     Ok(Pcx { w, h, indices, palette })
 }
 
-pub(crate) fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity((w as usize * 4 + 1) * h as usize);
     for row in rgba.chunks(w as usize * 4) {
         raw.push(0); // filter: none

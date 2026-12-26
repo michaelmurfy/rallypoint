@@ -871,21 +871,6 @@ async fn skirmish_generals(app: tauri::AppHandle, game_dir: PathBuf, mod_folders
     tauri::async_runtime::spawn_blocking(move || generals::generals(&game_dir, &layers)).await.map_err(|e| e.to_string())
 }
 
-/// A portrait or emblem, and the game's own words, for every general in `skirmish_generals`.
-#[tauri::command]
-async fn skirmish_sides(app: tauri::AppHandle, game_dir: PathBuf, mod_folders: Option<Vec<String>>) -> Result<Vec<pictures::Side>, String> {
-    let cat = catalog()?;
-    let ordered = mods::with_bases(&cat, &mod_folders.unwrap_or_default());
-    let layers: Vec<PathBuf> = ordered.iter().map(|f| mods_dir(&app).map(|d| d.join(f))).collect::<Result<_, _>>()?;
-    tauri::async_runtime::spawn_blocking(move || pictures::sides(&game_dir, &layers)).await.map_err(|e| e.to_string())
-}
-
-/// The same for Red Alert 2's countries.
-#[tauri::command]
-async fn ra2_sides(game_dir: PathBuf) -> Result<Vec<pictures::Side>, String> {
-    tauri::async_runtime::spawn_blocking(move || pictures::ra2_sides(&game_dir)).await.map_err(|e| e.to_string())
-}
-
 /// The picture behind the Online page, from the player's files.
 #[tauri::command]
 async fn online_art(game: String, game_dir: PathBuf) -> Result<Option<String>, String> {
@@ -1936,7 +1921,7 @@ fn main() {
             detect_games, check_game_dir, diagnose, open_game_data_folder, assets_start, assets_status, assets_submit, assets_use_code, assets_cancel, steam_forget_login, reset_rallypoint,
             get_config, save_config, set_player_name, set_camera_height, set_engine_arch, set_span_monitors, set_renderer, set_effect, set_effect_preset, graphics_apply_high, set_sync_logs, open_sync_logs_folder, make_debug_bundle, make_ra2_debug_bundle, sync_compare, save_game_dir, set_setup_done, set_ra2_setup_done, set_check_updates, set_beta_updates, update_skip,
             update_check, update_install, update_progress, whats_new_take, changelog, open_release_page,
-            maps_info, maps_install_pack, maps_status, maps_cancel, maps_install_path, maps_organiser, maps_official, official_map_view, maps_players, music_tracks, music_audio, skirmish_generals, skirmish_sides, ra2_sides, online_art, skirmish_ai_names, multiplayer_colors, map_view, maps_set_enabled, maps_delete, maps_open_pack_page,
+            maps_info, maps_install_pack, maps_status, maps_cancel, maps_install_path, maps_organiser, maps_official, official_map_view, maps_players, music_tracks, music_audio, skirmish_generals, online_art, skirmish_ai_names, multiplayer_colors, map_view, maps_set_enabled, maps_delete, maps_open_pack_page,
             map_share_view, map_share_send, map_share_reply, map_share_cancel, map_share_dismiss, map_share_auto_accept,
             relay_connect, relay_disconnect, room_password_save, room_passwords_saved, relay_connection, relay_forget_key, relay_status, relay_diagnostics, relay_set_ai, relay_set_ai_lock,
             mods_list, mods_get, mods_poll, downloads_dir, mods_cancel_watch, mods_install, mods_remove, open_mods_folder, game_art, open_github, open_homepage, open_download_page, icons_install, set_control_bar,

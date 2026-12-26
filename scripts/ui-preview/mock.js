@@ -81,7 +81,6 @@ function synthTrack(seed) {
   }
   return out.buffer;
 }
-const face = (name, i) => "data:image/svg+xml;utf8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="hsl(${i * 47} 38% 34%)"/><circle cx="50" cy="40" r="17" fill="hsl(${i * 47} 30% 72%)"/><path d="M18 100a32 32 0 0 1 64 0z" fill="hsl(${i * 47} 30% 58%)"/></svg>`);
 const handlers = {
   set_game: ({ game }) => { state.cfg.game = game; },
   open_github: () => {},
@@ -176,8 +175,6 @@ const handlers = {
     return (modFolders || []).includes("Shockwave") ? shock.map(([id, name]) => ({ id, name })) : base.map(([id, name]) => ({ id, name }));
   },
   // drawn stand-ins: the real ones come from the player's own files, which are never kept here
-  skirmish_sides: async (a) => (await handlers.skirmish_generals(a)).map(({ id, name }, i) => ({ id, about: `${name} prefers a plan that fits on one line`, features: ["Laser Tank", "Cheaper Avengers", "No artillery"], picture: face(name, i) })),
-  ra2_sides: () => ["America", "Korea", "France", "Germany", "Great Britain", "Libya", "Iraq", "Cuba", "Russia", "Yuri"].map((n, i) => ({ id: String(i), about: n === "Yuri" ? null : "Special unit: Paratroopers", features: [], picture: face(n, i) })),
   online_art: () => handlers.game_art(null),
   maps_players: async () => { await new Promise((r) => setTimeout(r, 500)); const o = {}; state.orgMaps.forEach((m, i) => { o[m.name] = /Mission/.test(m.name) ? 0 : [2, 2, 4, 3, 6, 8][i % 6]; }); return o; },
   maps_set_enabled: ({ names, enabled }) => { let n = 0; state.orgMaps.forEach((m) => { if (names.includes(m.name)) { m.enabled = enabled; n++; } }); return n; },
