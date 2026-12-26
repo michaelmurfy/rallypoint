@@ -76,7 +76,7 @@ function afterShare() {
     if (i.state === "done" && !share.seen.has("done" + key)) { share.seen.add("done" + key); saved.push(i); }
     if (i.state === "prompt" && !share.seen.has(key)) { share.seen.add(key); fresh.push(i); if (i.conflict && !share.asked.has(key)) { share.asked.add(key); openConflictDialog(i); } }
   }
-  if (saved.length) { notifyMaps(); window.dispatchEvent(new Event("maps-changed")); }
+  if (saved.length) window.dispatchEvent(new Event("maps-changed"));
   if (share.live && (fresh.length || saved.length)) {
     share.live.textContent = fresh.length
       ? (fresh.length === 1 ? `${fresh[0].from_name} wants to send you the map ${fresh[0].name}.` : `${plural(fresh.length, "map", "maps")} offered by other players.`) + " Press Alt and M to answer."
