@@ -37,8 +37,6 @@ concurrency:
 env:
   # Nothing else could read what a tag or a pull request saves: it would only push main's caches out of the 10 GB.
   SAVE_CACHES: ${{ github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/') }}
-  HOMEBREW_NO_AUTO_UPDATE: 1 # brew install takes the runner image's formulae instead of updating them first
-  HOMEBREW_NO_INSTALL_CLEANUP: 1
 
 jobs:
   # The cache key of every engine, worked out once, and which engine jobs start: one whose key is already saved was built
@@ -544,6 +542,8 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 30
     env:
+      MAC_CCACHE: ccache-4.14.4-darwin
+      MAC_CCACHE_SHA256: de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       # Depend mode hashes the compiler's .d file: the generated game units' #line paths are relative to ra2/native,
       # and the preprocessor mode gave up on every one of them (bad_input_file, 0 hits on Linux and Windows).
@@ -563,7 +563,11 @@ jobs:
       - if: env.BUILD == '1'
         shell: bash
         run: |
-          brew install ccache
+          # Not from Homebrew: it has no packages for macOS 26 on Intel and compiles ccache and OpenSSL for over 20 minutes.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ccache.tar.gz" "https://github.com/ccache/ccache/releases/download/v4.14.4/$MAC_CCACHE.tar.gz"
+          echo "$MAC_CCACHE_SHA256  $RUNNER_TEMP/ccache.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/ccache.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$MAC_CCACHE" >> "$GITHUB_PATH"
           sh ra2/native-patches/apply.sh
           mkdir -p "$RUNNER_TEMP/mingw-headers" && tar -xJf ra2/third-party/mingw-w64-headers-llvm-mingw-20261020.tar.xz -C "$RUNNER_TEMP/mingw-headers"
           mkdir -p "$RUNNER_TEMP/sdl" && tar -xzf ra2/third-party/SDL3-3.4.2.tar.gz -C "$RUNNER_TEMP/sdl"
