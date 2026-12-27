@@ -4,7 +4,7 @@
 #   docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 -f server/Dockerfile .
 # The server is compiled on the build machine for each target (no emulation), so every platform builds in a minute or two.
 # Base images are pinned by digest (Dependabot proposes updates), so a moved tag cannot change what is built.
-FROM --platform=$BUILDPLATFORM rust:1-slim@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS build
+FROM --platform=$BUILDPLATFORM rust:1-slim@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
 ARG TARGETARCH
 ARG TARGETVARIANT
 # The release version, compiled into the server so it can report it.
