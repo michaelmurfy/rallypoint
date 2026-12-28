@@ -217,7 +217,7 @@ pre.log { white-space: pre-wrap; font: 11px/1.4 ui-monospace, Menlo, Consolas, m
 code { font: 12px ui-monospace, Menlo, Consolas, monospace; background: var(--bg); border-radius: 5px; padding: 1px 6px; }
 
 #updatehost { max-width: 1040px; }
-#updatehost:not(:empty) { margin-bottom: 20px; }
+#updatehost:not(:empty) { margin-bottom: 20px; position: relative; z-index: 5; }
 
 .hostport { display: grid; grid-template-columns: 1fr 7.5em; gap: 12px; }
 
