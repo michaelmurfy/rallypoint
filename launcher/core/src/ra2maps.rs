@@ -349,6 +349,9 @@ pub fn refresh_extract(engine: &Path, game_dir: &Path, out: &Path) -> Result<(),
 }
 
 pub fn refresh_extract_with(engine: &Path, game_dir: &Path, out: &Path, packs_dir: Option<&Path>) -> Result<(), String> {
+    // The Play page, map list and previews can all ask at once: one extraction at a time.
+    static RUNNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = packs_dir {
         let _ = sync_packs_into_game(p, game_dir);
     }
@@ -361,7 +364,9 @@ pub fn refresh_extract_with(engine: &Path, game_dir: &Path, out: &Path, packs_di
         return Ok(());
     }
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    // The engine extracts from inside the game's own start-up, so without the dummy drivers it opens the game.
     let status = Command::new(engine)
+        .env("SDL_VIDEO_DRIVER", "dummy").env("SDL_AUDIO_DRIVER", "dummy")
         .arg("--data").arg(game_dir)
         .arg("--extract-maps").arg(out)
         .status()
