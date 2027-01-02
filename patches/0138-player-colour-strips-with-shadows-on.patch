@@ -1,0 +1,16 @@
+Enhanced renderer (Vulkan): with soft shadows on, some player colours were missing. The engine's stencil shadows are left out because the shadow map replaces them, and the test for them caught two other things. A shadow volume was recognised as a draw with stencil on and neither texture nor vertex colour, which also matches models without a texture (position and normal, coloured by their material): the HOUSECOLOR strips on USA buildings, the mast on the GLA command center, parts of China's bunkers. A volume is a position and nothing else, so that is the test now. The shadow darkening quad was recognised as any four vertex quad in screen space, which also matches the tint that shows units behind buildings in their player colour (renderStenciledPlayerColor). The darkening quad multiplies with the picture and the tint does not, so the blend is checked too. Metal has no such test. Picture only.
+
+--- a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp
++++ b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp
+@@ -1914,9 +1914,9 @@
+ 		static const int dbg = getenv("GENERALS_SHDBG") ? atoi(getenv("GENERALS_SHDBG")) : 0;
+ 		if (!(dbg & 1) && m_renderStates[D3DRS_STENCILENABLE] && ShadowsEnabled() && B.stage == 0)
+ 		{
+-			// shadow volumes (no colour, or position only vertices) and the full screen darkening quad belong to the stencil shadows; models that only have stencil on stay
++			// shadow volumes (no colour, or nothing but a position: a model without a texture, like the player colour strips on buildings, has normals) and the full screen quad that darkens by multiplying belong to the stencil shadows; models that only have stencil on stay, and so does the quad that tints units behind buildings in their player colour
+ 			const DWORD cm = m_renderStates[D3DRS_COLORWRITEENABLE];
+-			if ((cm & 0xF) == 0 || (m_vertexShader & 0xE) == 0x2 && !(m_vertexShader & 0x40) && !(m_vertexShader & 0xF00) || (m_vertexShader & 0xE) == 0x4 && numVertices == 4)
++			if ((cm & 0xF) == 0 || m_vertexShader == 0x2 || (m_vertexShader & 0xE) == 0x4 && numVertices == 4 && m_renderStates[D3DRS_SRCBLEND] == D3DBLEND_DESTCOLOR)
+ 				return D3D_OK;
+ 		}		// the engine's stencil shadows are replaced by the shadow map
+ 		static const bool noWater = getenv("GENERALS_NOWATER") != nullptr;
