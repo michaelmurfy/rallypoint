@@ -1,5 +1,6 @@
 //! Tunnel agent. The engine (patched, `GEN_RELAY`) sends its UDP traffic to a loopback socket here; the agent
-//! signs up with the relay if needed, joins the room, and forwards datagrams both ways. Sign-up is invisible to
+//! signs up with the relay if needed (also when the relay
+//! does not know the stored serial), joins the room, and forwards datagrams both ways. Sign-up is invisible to
 //! the user: with no stored serial the agent registers and hands the issued serial back through `take_issued`.
 //! Engine sockets register with `Bind{port}` (or by sending), keyed by logical port (8086 lobby, 8088 game).
 //! Red Alert 2 uses a second loopback socket that looks like a CnCNet tunnel to the game (see `from_spawner`).
@@ -476,6 +477,7 @@ impl Agent {
             let (tunnel, tunnel_trust, lobby, maps) = (tunnel, tunnel_trust.clone(), lobby.clone(), maps.clone());
             std::thread::spawn(move || {
                 let mut serial = serial;
+                let mut signed_up_again = false;
                 let mut cookie: Cookie = [0; 16];
                 // The first handshake message, kept so a lost reply is answered by resending the same bytes.
                 let mut pending: Option<(Vec<u8>, ClientPending)> = None;
@@ -539,6 +541,12 @@ impl Agent {
                                         Ok((Packet::Issued { serial: s }, _)) if serial.is_empty() => {
                                             serial = s.clone();
                                             *issued.lock().unwrap() = Some(s); // next tick: a new handshake that joins
+                                        }
+                                        // A serial this server never issued (it was set up again, or lost its list): sign up afresh.
+                                        // Once only; the saved serial is replaced only if a new one is issued.
+                                        Ok((Packet::Reject(Reason::UnknownSerial), _)) if !serial.is_empty() && !signed_up_again => {
+                                            serial.clear();
+                                            signed_up_again = true;
                                         }
                                         Ok((Packet::Reject(r), _)) => {
                                             rejected(r as u8);

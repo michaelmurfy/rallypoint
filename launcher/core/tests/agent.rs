@@ -197,8 +197,6 @@ fn stronger_ai_level_and_lock_sync_between_two_players() {
 #[test]
 fn bad_and_duplicate_serials_are_rejected() {
     let (server, stop) = spawn_relay("AAA\n!CCC\n");
-    let bad = start(&server, "nope");
-    assert_eq!(wait(&bad, |s| matches!(s, Status::Rejected(_))), Status::Rejected(Reason::UnknownSerial as u8));
     let revoked = start(&server, "CCC");
     assert_eq!(wait(&revoked, |s| matches!(s, Status::Rejected(_))), Status::Rejected(Reason::Revoked as u8));
     // The same serial again (a restarted launcher, or a new network address) takes over its old session with the same virtual address.
@@ -229,6 +227,21 @@ fn client_without_serial_gets_one_automatically() {
     wait(&b, |s| matches!(s, Status::Connected(_)));
     let second = b.take_issued().expect("second client issued a serial");
     assert_ne!(second, serial);
+    stop.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn a_serial_the_server_does_not_know_is_replaced() {
+    let (server, stop) = spawn_relay_with("", true);
+    let a = start(&server, "from-an-older-server");
+    assert!(matches!(wait(&a, |s| matches!(s, Status::Connected(_))), Status::Connected(_)));
+    assert!(a.take_issued().is_some(), "the new serial is handed back to be saved");
+    stop.store(true, Ordering::Relaxed);
+    // A private server signs nobody up: nothing is issued, so the saved serial stays as it was.
+    let (server, stop) = spawn_relay_with("AAA\n", false);
+    let b = start(&server, "from-an-older-server");
+    assert_eq!(wait(&b, |s| matches!(s, Status::Rejected(_))), Status::Rejected(Reason::RegistrationClosed as u8));
+    assert_eq!(b.take_issued(), None);
     stop.store(true, Ordering::Relaxed);
 }
 
