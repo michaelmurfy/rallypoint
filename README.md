@@ -28,7 +28,7 @@ on a Mac, a Windows PC or Linux, at any resolution, and online with friends.
 
 - **Bring your own games.** You need your own copy of each one, for example *C&C The Ultimate Collection* on Steam. Rallypoint ships no EA game data, and never will.
 - **Playing over the internet needs a server.** One cheap one does for everyone, and [setting it up](#run-a-server) takes about ten minutes. Skirmishes, mods, maps and LAN games work without it.
-- **It isn't perfect.** Some long Zero Hour games still drift out of sync, and we're hunting that down. If you hit one, [your logs](#debug-logs) are how you help.
+- **Something broke?** [Your logs](#debug-logs) are the quickest way to get it fixed.
 
 ## Get started
 
@@ -119,14 +119,14 @@ tar xzf rallypoint-<version>-linux-x86_64.tar.gz --strip-components=1 -C ~/.loca
 
 | | macOS | Windows | Linux |
 |---|:---:|:---:|:---:|
-| Launcher, engine, skirmish | ✅ | ✅ | ✅ (tried on Debian 13) |
+| Launcher, engine, skirmish | ✅ | ✅ | ✅ |
 | Widescreen, 4K, HiDPI | ✅ | ✅ | ✅ |
 | Mods (Shockwave, Chaos, Rise of the Reds, Cold War Crisis) | ✅ | ✅ | ✅ |
 | Online through the relay | ✅ | ✅ | ✅ |
 | Red Alert 2 / Yuri's Revenge (skirmish, online) | ✅ | ✅ | ✅ |
 | Relay server | | | ✅ x86_64, arm64, armv7 |
 
-Zero Hour has been played online Windows against Windows, Mac against Windows, and Linux against the others. What doesn't work yet is under [Known limitations](#known-limitations).
+Mac, Windows and Linux players can all join the same game. What doesn't work yet is under [Known limitations](#known-limitations).
 
 ## Your game files
 
@@ -487,13 +487,12 @@ make linux-client                             # .deb and .rpm in target/release/
 
 ## Known limitations
 
-- Some long online games drift out of sync. We're on it, and sync logs and debug logs are how you can help.
 - No Intel Mac engine. Sorry, Intel Mac folks.
-- Linux is x86_64 only and new: it has had one tester on one machine, including mods and online play. There is no Flatpak yet.
+- Linux is x86_64 only, and there is no Flatpak yet.
 - Mods and the Epic Showdown pack are downloaded in your browser, not inside the launcher.
 - Game speed can be changed in skirmishes only, not in online games.
 - Red Alert 2: Windows and macOS builds are checked by CI and play-tested; report anything odd with the debug logs.
-- Not built yet: save and load in multiplayer, controlling allies' units, co-op, bringing an out-of-step player back mid-game.
+- Not built yet: controlling allies' units, co-op, bringing an out-of-step player back mid-game.
 - The first connection to a relay trusts whoever answers (like SSH); after that its identity is checked.
 
 ## Credits and legal
