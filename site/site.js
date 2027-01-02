@@ -95,6 +95,18 @@ for (const pick of document.querySelectorAll("[data-game]")) {
   pick.addEventListener("click", () => choose(pick.dataset.game, pick));
 }
 
+// Effects off and on: the slider cuts the top picture. It sweeps across once when it comes into view.
+const compare = $("compare");
+compare.querySelector("input").addEventListener("input", (e) => {
+  compare.classList.remove("seen");
+  compare.style.setProperty("--at", `${e.target.value}%`);
+});
+new IntersectionObserver(([e], me) => {
+  if (!e.isIntersecting) return;
+  me.disconnect();
+  compare.classList.add("seen");
+}, { threshold: .6 }).observe(compare);
+
 // Screenshots open in place instead of leaving the page.
 const zoom = $("zoom");
 let thumb = null;
