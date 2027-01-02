@@ -1,0 +1,24 @@
+// The site's download button: which file each browser is offered. Run: node tests/site_download_test.mjs
+import assert from "node:assert/strict";
+import { detect, FILES } from "../site/download.js";
+
+const browsers = [
+  ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36", 0, "windows"],
+  ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", 0, "mac"],
+  ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", 5, null], // iPad
+  ["Mozilla/5.0 (X11; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0", 0, "deb"],
+  ["Mozilla/5.0 (X11; Fedora; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0", 0, "rpm"],
+  ["Mozilla/5.0 (X11; Linux aarch64; rv:145.0) Gecko/20100101 Firefox/145.0", 0, null],
+  ["Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36", 0, null],
+  ["Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36", 5, null],
+  ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", 5, null],
+];
+for (const [ua, touch, want] of browsers) assert.equal(detect(ua, touch), want, ua);
+
+// the names of a real release: each pattern finds its own file and never the relay server's
+const release = ["Rallypoint-1.4.1-1.x86_64.rpm", "rallypoint-1.4.1-linux-x86_64.tar.gz", "rallypoint-server-1.4.1-linux-aarch64.tar.gz",
+  "rallypoint-server-1.4.1-linux-x86_64.tar.gz", "rallypoint-server-1.4.1-windows-x86_64.zip", "Rallypoint_1.4.1_aarch64.dmg",
+  "Rallypoint_1.4.1_amd64.deb", "Rallypoint_1.4.1_x64-setup.exe", "SHA256SUMS", "SHA256SUMS.sig"];
+assert.deepEqual(FILES.map((f) => release.filter((n) => f.file.test(n))), [["Rallypoint_1.4.1_aarch64.dmg"], ["Rallypoint_1.4.1_x64-setup.exe"],
+  ["Rallypoint_1.4.1_amd64.deb"], ["Rallypoint-1.4.1-1.x86_64.rpm"], ["rallypoint-1.4.1-linux-x86_64.tar.gz"]]);
+console.log("site download: ok");
