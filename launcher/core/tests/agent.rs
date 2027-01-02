@@ -586,6 +586,8 @@ fn red_alert_2_lobby_ready_start_then_tunnel_auth() {
         std::thread::sleep(Duration::from_millis(30));
     }
     assert_eq!(host_lobby.view().blocked, "", "{:?}", host_lobby.view());
+    // these loops talk far faster than the launcher (once a second): let the relay's lobby allowance (LOBBY_PER_SEC) start again
+    std::thread::sleep(Duration::from_millis(1100));
     let setup = host_lobby.start(0xC0FFEE).unwrap();
     assert_eq!(setup.map, "xmp01t4.map");
     assert_eq!(setup.players.len(), 2);
