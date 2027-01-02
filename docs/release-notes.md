@@ -1,13 +1,16 @@
+## Rallypoint 1.4.3
+
+Small fixes to the launcher, and a cleaner server setup. Your games play exactly as before.
+
+- **The update banner stays readable.** The big picture on Play and Online now starts below it, where it used to cover it.
+- **Switching games is smooth.** The page no longer fades in twice when you go between Zero Hour and Red Alert 2.
+- **Run a server?** The Ansible playbook no longer prints deprecation warnings, and `-e harden_ssh=false` works on newer Ansible. The server itself hasn't changed.
+- **There's a website now:** [michaelmurfy.github.io/rallypoint](https://michaelmurfy.github.io/rallypoint/). It picks the right download for your computer.
+
 ## Rallypoint 1.4.2
 
-A small fix: you can rejoin a server that was set up again at the same address.
-
-- **No more "This computer can't join right now"** after a server is rebuilt. The launcher signs up again by itself.
+You can rejoin a server that was set up again at the same address. The launcher signs up again by itself.
 
 ## Rallypoint 1.4.1
 
 Switching to Red Alert 2 no longer makes a game window pop up and vanish.
-
-## Rallypoint 1.4.0
-
-The launcher was rebuilt around the games' own art, with one place for each setting and a general picker on Play. Red Alert 2 no longer crashes on tall screens, both games look better on big and wide displays, and the relay is harder to disturb. **If you run a relay, update it.**
