@@ -130,14 +130,15 @@ main > section + section { padding-top: clamp(72px, 10vw, 120px); }
 }
 :root:has(#ra2:checked) [data-page=mods] { display: none; }
 
-/* Effects off and on: the same picture twice, the top one cut at --at, which the (invisible) slider over it moves */
+/* Effects off and on: the same picture twice, the top one cut at --at, which a drag or the (invisible) slider moves */
 @property --at { syntax: "<percentage>"; inherits: true; initial-value: 50%; }
-.compare { position: relative; margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 30px 80px rgba(0, 0, 0, .5); }
+.compare { position: relative; margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 30px 80px rgba(0, 0, 0, .5); cursor: ew-resize; touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; }
+.compare > * { pointer-events: none; }
 .compare .off { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--at)) 0 0); }
 .compare::after { content: ""; position: absolute; inset: 0 auto 0 var(--at); width: 2px; margin-left: -1px; background: #fff; pointer-events: none; }
-.compare input { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
+.compare input { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
 .compare:has(:focus-visible) { outline: 2px solid var(--link); outline-offset: 3px; }
-.compare figcaption { position: absolute; inset: auto 0 0; display: flex; justify-content: space-between; padding: 14px; pointer-events: none; }
+.compare figcaption { position: absolute; inset: auto 0 0; display: flex; justify-content: space-between; padding: 14px; }
 .compare figcaption span { padding: 5px 12px; background: rgba(0, 0, 0, .72); border-radius: 6px; font-size: 15px; }
 .compare.seen { animation: sweep 1.4s var(--ease); }
 @keyframes sweep { from { --at: 100%; } }

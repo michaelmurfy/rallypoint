@@ -96,11 +96,23 @@ for (const pick of document.querySelectorAll("[data-game]")) {
 }
 
 // Effects off and on: the slider cuts the top picture. It sweeps across once when it comes into view.
+// The picture takes the drag itself: on an iPhone a range input only moves from its handle. The input is for the keyboard.
 const compare = $("compare");
-compare.querySelector("input").addEventListener("input", (e) => {
+const range = compare.querySelector("input");
+const cut = () => {
   compare.classList.remove("seen");
-  compare.style.setProperty("--at", `${e.target.value}%`);
-});
+  compare.style.setProperty("--at", `${range.value}%`);
+};
+const drag = (e) => {
+  if (e.type === "pointermove" && !e.buttons) return;
+  const box = compare.getBoundingClientRect();
+  range.value = (e.clientX - box.left) / box.width * 100;
+  cut();
+};
+range.addEventListener("input", cut);
+compare.addEventListener("pointerdown", (e) => compare.setPointerCapture(e.pointerId));
+compare.addEventListener("pointermove", drag);
+compare.addEventListener("click", drag);
 new IntersectionObserver(([e], me) => {
   if (!e.isIntersecting) return;
   me.disconnect();
