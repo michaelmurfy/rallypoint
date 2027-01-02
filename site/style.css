@@ -105,7 +105,7 @@ header.past .button { margin-right: 0; width: auto; padding-inline: 18px; opacit
 main > section + section { padding-top: clamp(72px, 10vw, 120px); }
 .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 64px; align-items: start; }
 .cols > * { min-width: 0; }
-.cols p, .cols ol, #limits li { max-width: 62ch; }
+.cols p, .cols ol { max-width: 62ch; }
 
 /* Launcher tour: the buttons lie over the sidebar in the picture (positions are percentages of the window) */
 .intro { margin: -14px 0 28px; color: var(--muted); font-size: 19px; }
