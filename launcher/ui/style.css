@@ -657,9 +657,10 @@ img.modtile { padding: 0; object-fit: cover; }
   }
 }
 .app.leaving main > *, .app.leaving .nav { opacity: 0; transform: translateY(-4px); transition: opacity .15s ease-in, transform .15s ease-in; }
-.app.entering .page > :not(.backdrop), .app.entering .nav { animation: gameswap .3s var(--ease) both; }
+/* the page keeps its own `rise`, only slower: a different animation here would make `rise` play again when .entering goes */
+.app.entering .page > :not(.backdrop) { animation-duration: .3s; }
+.app.entering .nav { animation: rise .3s var(--ease) both; }
 .app.entering .nav:nth-child(4) { animation-delay: 20ms; } .app.entering .nav:nth-child(5) { animation-delay: 40ms; } .app.entering .nav:nth-child(6) { animation-delay: 60ms; } .app.entering .nav:nth-child(7) { animation-delay: 80ms; }
-@keyframes gameswap { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 /* ---- the game switch: two games, two parts, under the brand; the pressed one is the game on screen ---- */
 .gameswitch { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; margin: 0 0 12px; border-radius: var(--r-btn); background: var(--bg); border: 1px solid var(--line); }
