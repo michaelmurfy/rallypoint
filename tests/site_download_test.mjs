@@ -1,4 +1,5 @@
 // The site's download button: which file each browser is offered. Run: node tests/site_download_test.mjs
+import { existsSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { detect, FILES } from "../site/download.js";
 
@@ -22,3 +23,14 @@ const release = ["Rallypoint-1.4.1-1.x86_64.rpm", "rallypoint-1.4.1-linux-x86_64
 assert.deepEqual(FILES.map((f) => release.filter((n) => f.file.test(n))), [["Rallypoint_1.4.1_aarch64.dmg"], ["Rallypoint_1.4.1_x64-setup.exe"],
   ["Rallypoint_1.4.1_amd64.deb"], ["Rallypoint-1.4.1-1.x86_64.rpm"], ["rallypoint-1.4.1-linux-x86_64.tar.gz"]]);
 console.log("site download: ok");
+
+// Every picture and clip the page asks for is there, the launcher tour's included.
+const site = new URL("../site/", import.meta.url);
+const html = readFileSync(new URL("index.html", site), "utf8");
+const wanted = [...html.matchAll(/(?:src|href|poster)="(img\/[^"]+)"/g)].map((m) => m[1]);
+for (const [, page] of html.matchAll(/data-page="(\w+)"/g)) {
+  wanted.push(`img/launcher-zh-${page}.webp`);
+  if (page !== "mods") wanted.push(`img/launcher-ra2-${page}.webp`);
+}
+assert.ok(wanted.length > 15);
+for (const file of wanted) assert.ok(existsSync(new URL(file, site)), `${file} is missing`);

@@ -101,7 +101,7 @@ progress, .pct { font-variant-numeric: tabular-nums; }
 .status.warn { color: var(--warn-ink); } .status.warn::before { background: var(--warn-ink); }
 .status.bad { color: var(--bad-ink); } .status.bad::before { background: var(--bad-ink); }
 /* each page has its section's hue, for its live tab and its empty state */
-main { --page: var(--c-play); overflow-y: auto; padding: 28px 32px 48px; scrollbar-color: var(--surface-2) transparent; }
+main { --page: var(--c-play); --pad-y: 28px; --pad-x: 32px; overflow-y: auto; padding: var(--pad-y) var(--pad-x) 48px; scrollbar-color: var(--surface-2) transparent; }
 main[data-page="mods"] { --page: var(--c-mods); } main[data-page="maps"] { --page: var(--c-maps); } main[data-page="online"] { --page: var(--c-online); }
 main[data-page="settings"] { --page: var(--c-settings); } main[data-page="music"] { --page: var(--c-music); }
 .page { max-width: 1120px; margin: 0 auto; display: grid; gap: 16px; }
@@ -110,21 +110,22 @@ main[data-page="settings"] { --page: var(--c-settings); } main[data-page="music"
 /* ---- surfaces ---- */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 20px; display: grid; gap: 16px; align-content: start; }
 /* the one rich moment: the game's own picture across the top of the page, melting into the ground under the first card.
-   It hangs on main, not on the page, so it reaches the window's edges whatever the page's width. */
-main { --fade: transparent; --clear: 46%; position: relative; --hero: clamp(312px, 54vh, 560px); }
+   It hangs on the page's host, not on the page, so it reaches the window's edges whatever the page's width, and starts
+   below the update banner. The host is its own layer with the picture at the back of it: nothing on a page can end up under it. */
+#pagehost { position: relative; isolation: isolate; }
+main { --fade: transparent; --clear: 46%; --hero: clamp(312px, 54vh, 560px); }
 main[data-page="online"] { --hero: 250px; }
 /* a scene without a title in the middle can fill the width; the second position leaves out the logos in its corners */
 main[data-page="online"], :root[data-game="ra2"] main { --fade: rgba(0, 0, 0, .18); --clear: 64%; }
 main[data-page="online"] .heroart, :root[data-game="ra2"] .heroart { width: 100%; object-position: center; }
 :root[data-game="ra2"] main[data-page="online"] .heroart { object-position: center 10%; }
 main:has(.backdrop.none) { --hero: 208px; }
-.backdrop { position: absolute; inset: 0 0 auto; height: calc(var(--hero) + 110px); overflow: hidden; }
+.backdrop { position: absolute; z-index: -1; inset: calc(-1 * var(--pad-y)) calc(-1 * var(--pad-x)) auto; height: calc(var(--hero) + 110px); overflow: hidden; }
 .heroart { position: absolute; inset: 0 0 0 auto; width: min(76%, 980px); height: 100%; object-fit: cover; object-position: center 22%; opacity: 0; transition: opacity .7s var(--ease);
   -webkit-mask-image: linear-gradient(to bottom, #000 45%, transparent), linear-gradient(to right, var(--fade), #000 var(--clear)); -webkit-mask-composite: source-in;
   mask-image: linear-gradient(to bottom, #000 45%, transparent), linear-gradient(to right, var(--fade), #000 var(--clear)); mask-composite: intersect; }
 .heroart.shown { opacity: 1; }
-.hero { position: relative; display: grid; align-items: end; height: calc(var(--hero) - 28px); padding-bottom: 12px; }
-.page > .card { position: relative; }
+.hero { position: relative; display: grid; align-items: end; height: calc(var(--hero) - var(--pad-y)); padding-bottom: 12px; }
 /* dark in the light scheme too, since the pictures are made for it: a band with an edge, instead of melting into white */
 @media (prefers-color-scheme: light) {
   .backdrop { height: var(--hero); background: #130d0d; }
@@ -227,8 +228,8 @@ pre.log { white-space: pre-wrap; font: 11px/1.4 ui-monospace, Menlo, Consolas, m
 .banner.stack { display: grid; gap: 10px; }
 code { font: 12px ui-monospace, Menlo, Consolas, monospace; background: var(--bg); border-radius: 5px; padding: 1px 6px; }
 
-#updatehost { max-width: 1040px; }
-#updatehost:not(:empty) { margin-bottom: 20px; position: relative; z-index: 5; }
+#updatehost { max-width: 1120px; margin: 0 auto; }
+#updatehost:not(:empty) { margin-bottom: calc(var(--pad-y) + 16px); } /* a picture starts --pad-y above its page */
 
 .hostport { display: grid; grid-template-columns: 1fr 7.5em; gap: 12px; }
 
@@ -288,7 +289,7 @@ details[open] > :not(summary) { animation: rise .18s var(--ease); }
   .brand-text, .nav span, .side-foot { display: none; }
   .brand { padding: 0 0 16px; justify-content: center; }
   .nav { justify-content: center; padding: 0; }
-  main { padding: 20px; }
+  main { --pad-y: 20px; --pad-x: 20px; padding-bottom: 20px; }
   .grid2, .intro { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
@@ -300,7 +301,7 @@ details[open] > :not(summary) { animation: rise .18s var(--ease); }
 .page-status { min-height: 20px; margin: -16px 0; position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 2px 0; }
 /* Idle, the bar must not stay pinned: it would be an empty strip that content scrolls under. */
 .page-status:has(.live:empty) { position: static; background: none; }
-.page-status:first-child { margin: -28px 0 -8px; padding: 4px 0; }
+.page-status:first-child { margin: calc(-1 * var(--pad-y)) 0 -8px; padding: 4px 0; }
 .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--surface-2); border-top-color: var(--rose); animation: spin .8s linear infinite; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; border-top-color: var(--muted); } }

@@ -13,45 +13,65 @@
 <link rel="icon" href="img/logo.png">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="download.js"></script>
+<script type="module" src="site.js"></script>
 </head>
 <body>
 
-<header class="wrap top">
-  <a class="brand" href="./"><img src="img/logo.png" alt="" width="36" height="36">Rallypoint</a>
-  <nav aria-label="Main">
-    <a href="#install">Install</a>
-    <a href="#online">Play online</a>
-    <a href="https://github.com/michaelmurfy/rallypoint">GitHub</a>
-  </nav>
+<header class="top" id="top">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="img/logo.png" alt="" width="36" height="36">Rallypoint</a>
+    <nav aria-label="Main">
+      <a href="#install">Install</a>
+      <a href="#online">Play online</a>
+      <a class="wide" href="https://github.com/michaelmurfy/rallypoint">GitHub</a>
+    </nav>
+    <a class="button small" id="download-top" href="https://github.com/michaelmurfy/rallypoint/releases/latest">Download</a>
+  </div>
 </header>
 
 <main>
-  <section class="wrap hero">
-    <h1>Play Zero Hour and Red Alert 2 on Mac, Windows and Linux</h1>
-    <p class="lead">Any screen size, mods, maps, and online games with friends. Free, and you bring your own copy of the games.</p>
-
-    <div class="get">
-      <a class="button" id="download" href="https://github.com/michaelmurfy/rallypoint/releases/latest">Download Rallypoint</a>
-      <p id="download-note" aria-live="polite">For Mac, Windows and Linux.</p>
+  <section class="hero">
+    <div class="film">
+      <video class="zh" muted loop playsinline preload="none" poster="img/battle-zero-hour.jpg" src="img/battle-zero-hour.mp4" aria-label="Zero Hour: a US base holding off GLA tanks"></video>
+      <video class="ra2" muted loop playsinline preload="none" poster="img/battle-red-alert-2.jpg" src="img/battle-red-alert-2.mp4" aria-label="Yuri's Revenge: an Allied base with prism towers firing on Soviet tanks"></video>
     </div>
-    <p class="others" id="others"><a href="https://github.com/michaelmurfy/rallypoint/releases/latest">All downloads</a></p>
+    <div class="wrap">
+      <h1>Play Zero Hour and Red Alert 2 on Mac, Windows and Linux</h1>
+      <p class="lead">Any screen size, mods, maps, and online games with friends. Free, and you bring your own copy of the games.</p>
+      <div class="get">
+        <a class="button" id="download" href="https://github.com/michaelmurfy/rallypoint/releases/latest"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="arrow" d="M10 2.5v9M6 8l4 4 4-4"/><path d="M3.5 16.5h13"/></svg><span>Download Rallypoint</span></a>
+        <p id="download-note" aria-live="polite">For Mac, Windows and Linux.</p>
+      </div>
+      <p class="others" id="others"><a href="https://github.com/michaelmurfy/rallypoint/releases/latest">All downloads</a></p>
+      <div class="bar">
+        <fieldset class="switch">
+          <legend class="sr">Game to show on this page</legend>
+          <label><input type="radio" name="game" id="zh" checked> Zero Hour</label>
+          <label><input type="radio" name="game" id="ra2"> Red Alert 2</label>
+        </fieldset>
+        <button class="pause" id="pause" type="button" hidden>Pause</button>
+      </div>
+    </div>
+  </section>
 
-    <div class="games">
-      <fieldset class="switch">
-        <legend class="sr">Show screenshots of</legend>
-        <label><input type="radio" name="game" id="zh" checked> Zero Hour</label>
-        <label><input type="radio" name="game" id="ra2"> Red Alert 2</label>
-      </fieldset>
-      <div class="shots-zh">
-        <a href="img/zero-hour.jpg"><img src="img/zero-hour.jpg" width="1860" height="1046" alt="A US base under attack in Zero Hour, running in widescreen"></a>
-        <a href="img/launcher-zero-hour.webp"><img src="img/launcher-zero-hour.webp" width="1800" height="1260" alt="Rallypoint's Play page for Zero Hour, with the skirmish options"></a>
-        <a href="img/launcher-maps.webp"><img src="img/launcher-maps.webp" width="1800" height="1260" alt="Rallypoint's Maps page, showing pictures of the maps"></a>
+  <section class="wrap" id="tour">
+    <h2>Look around the launcher</h2>
+    <p class="intro">These are its real pages, and you can click through them.</p>
+    <div class="tour">
+      <div class="window">
+        <a class="zoom" id="tour-link" href="img/launcher-zh-play.webp"><img id="tour-img" src="img/launcher-zh-play.webp" width="1800" height="1240" alt="Rallypoint's Play page for Zero Hour"></a>
+        <button class="pick pick-zh" type="button" data-game="zh" aria-label="Show Zero Hour" hidden></button>
+        <button class="pick pick-ra2" type="button" data-game="ra2" aria-label="Show Red Alert 2" hidden></button>
       </div>
-      <div class="shots-ra2">
-        <a href="img/red-alert-2.jpg"><img src="img/red-alert-2.jpg" width="1920" height="1080" loading="lazy" alt="An Allied base on an island in Yuri's Revenge, running in widescreen"></a>
-        <a href="img/launcher-red-alert-2.webp"><img src="img/launcher-red-alert-2.webp" width="1800" height="1260" loading="lazy" alt="Rallypoint's Play page for Yuri's Revenge, with the skirmish options"></a>
-        <a href="img/launcher-red-alert-2-maps.webp"><img src="img/launcher-red-alert-2-maps.webp" width="1800" height="1260" loading="lazy" alt="Rallypoint's Maps page for Red Alert 2"></a>
+      <div class="pages" id="pages" role="group" aria-label="Launcher page" hidden>
+        <button type="button" data-page="play" aria-pressed="true">Play</button>
+        <button type="button" data-page="mods" aria-pressed="false">Mods</button>
+        <button type="button" data-page="maps" aria-pressed="false">Maps</button>
+        <button type="button" data-page="online" aria-pressed="false">Online</button>
+        <button type="button" data-page="music" aria-pressed="false">Music</button>
+        <button type="button" data-page="settings" aria-pressed="false">Settings</button>
       </div>
+      <p class="caption" id="tour-caption" aria-live="polite">Press Play for the full game, or set up a skirmish right here.</p>
     </div>
   </section>
 
@@ -107,9 +127,35 @@
           <li>Pick a map and sides, then one of you hosts.</li>
         </ol>
         <p>Mac, Windows and Linux players can share a room, and the traffic is encrypted.</p>
-        <p>One of you needs to run a server. The cheapest Linux machine you can rent is enough, and so is a Raspberry Pi. <a href="https://github.com/michaelmurfy/rallypoint#run-a-server">Set up a server</a></p>
       </div>
-      <a href="img/launcher-online.webp"><img src="img/launcher-online.webp" width="1800" height="1260" loading="lazy" alt="An online room in Rallypoint: two players and a computer player on the map Dark Mountain"></a>
+      <a class="zoom" href="img/launcher-room.webp"><img src="img/launcher-room.webp" width="1800" height="1260" loading="lazy" alt="An online room in Rallypoint: two players and a computer player on the map Dark Mountain"></a>
+    </div>
+    <div class="cols relay">
+      <svg viewBox="0 0 560 250" role="img" aria-label="A Mac, a Windows PC and a Linux PC each connect to one server, which passes the game between them">
+        <g class="wires"><path d="M92 168L254 72"/><path d="M280 176V88"/><path d="M468 168L306 72"/></g>
+        <g class="packets">
+          <circle class="p1 in"  r="5" style="offset-path:path('M92 168L254 72')"/>
+          <circle class="p1 out" r="5" style="offset-path:path('M280 88V176')"/>
+          <circle class="p1 out" r="5" style="offset-path:path('M306 72L468 168')"/>
+          <circle class="p2 in"  r="5" style="offset-path:path('M280 176V88')"/>
+          <circle class="p2 out" r="5" style="offset-path:path('M254 72L92 168')"/>
+          <circle class="p2 out" r="5" style="offset-path:path('M306 72L468 168')"/>
+          <circle class="p3 in"  r="5" style="offset-path:path('M468 168L306 72')"/>
+          <circle class="p3 out" r="5" style="offset-path:path('M254 72L92 168')"/>
+          <circle class="p3 out" r="5" style="offset-path:path('M280 88V176')"/>
+        </g>
+        <image href="img/logo.png" x="252" y="14" width="56" height="56"/>
+        <text x="322" y="47" class="start">Your server</text>
+        <g class="machines">
+          <path d="M44 176h56v36H44zM34 219h76"/><path d="M252 180h56v34h-56zM280 214v8M264 222h32"/><path d="M460 180h56v34h-56zM488 214v8M472 222h32"/>
+        </g>
+        <text x="72" y="244">Mac</text><text x="280" y="244">Windows</text><text x="488" y="244">Linux</text>
+      </svg>
+      <div>
+        <h3>One of you runs a server</h3>
+        <p>It passes the game between you, so nobody has to open ports at home. The cheapest Linux machine you can rent is enough, and so is a Raspberry Pi.</p>
+        <p><a href="https://github.com/michaelmurfy/rallypoint#run-a-server">Set up a server</a></p>
+      </div>
     </div>
   </section>
 
@@ -117,10 +163,15 @@
     <h2>Mods and maps</h2>
     <div class="cols">
       <div>
-        <p>Zero Hour mods: <b>Shockwave</b>, <b>Shockwave Chaos</b>, <b>Rise of the Reds</b> and <b>Cold War Crisis</b>. Download one from its own page, drop the file on Rallypoint, and pick it on the Play page.</p>
+        <p>Download a Zero Hour mod from its own page, drop the file on Rallypoint, and pick it on the Play page.</p>
         <p>Map packs for Zero Hour install in one click, and you can send a map to everyone in your room.</p>
       </div>
-      <a href="img/launcher-mods.webp"><img src="img/launcher-mods.webp" width="1800" height="1260" loading="lazy" alt="Rallypoint's Mods page, listing the mods it can install"></a>
+      <ul class="mods">
+        <li><a href="https://www.moddb.com/mods/cc-shockwave">Shockwave</a><span>New units, generals and balance.</span></li>
+        <li><a href="https://www.moddb.com/mods/cc-shockwave-chaos">Shockwave Chaos</a><span>An over-the-top add-on for Shockwave.</span></li>
+        <li><a href="https://www.moddb.com/mods/rise-of-the-reds/">Rise of the Reds</a><span>Adds Russia and Europe, with a tech tree and new maps.</span></li>
+        <li><a href="https://www.moddb.com/mods/cold-war-crisis">Cold War Crisis</a><span>A total conversion with its own movies.</span></li>
+      </ul>
     </div>
   </section>
 
@@ -138,6 +189,8 @@
   <p><a href="https://github.com/michaelmurfy/rallypoint">Source code</a> <a href="https://github.com/michaelmurfy/rallypoint/releases">Releases</a> <a href="https://github.com/michaelmurfy/rallypoint#credits-and-legal">Credits and licences</a></p>
   <p>Not endorsed by or affiliated with Electronic Arts. Command &amp; Conquer, Generals and Red Alert are trademarks of EA.</p>
 </footer>
+
+<dialog id="zoom" aria-label="Screenshot"><img alt=""></dialog>
 
 </body>
 </html>
