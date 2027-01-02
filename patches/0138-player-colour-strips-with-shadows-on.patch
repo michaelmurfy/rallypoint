@@ -1,0 +1,16 @@
+Enhanced renderer (Vulkan): with soft shadows on, the player colour strips on the USA war factory, barracks and other buildings were missing. The engine's stencil shadows are left out because the shadow map replaces them, and a shadow volume was recognised as a draw with stencil on and neither texture nor vertex colour. Models without a texture (the HOUSECOLOR meshes: position and normal, coloured by their material) match that too. A volume is a position and nothing else, so that is the test now. Metal has no such test. Picture only.
+
+--- a/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp
++++ b/Core/Libraries/Source/WWVegas/WW3D2/gfx_vulkan.cpp
+@@ -1914,9 +1914,9 @@
+ 		static const int dbg = getenv("GENERALS_SHDBG") ? atoi(getenv("GENERALS_SHDBG")) : 0;
+ 		if (!(dbg & 1) && m_renderStates[D3DRS_STENCILENABLE] && ShadowsEnabled() && B.stage == 0)
+ 		{
+-			// shadow volumes (no colour, or position only vertices) and the full screen darkening quad belong to the stencil shadows; models that only have stencil on stay
++			// shadow volumes (no colour, or nothing but a position: a model without a texture, like the player colour strips on buildings, has normals) and the full screen darkening quad belong to the stencil shadows; models that only have stencil on stay
+ 			const DWORD cm = m_renderStates[D3DRS_COLORWRITEENABLE];
+-			if ((cm & 0xF) == 0 || (m_vertexShader & 0xE) == 0x2 && !(m_vertexShader & 0x40) && !(m_vertexShader & 0xF00) || (m_vertexShader & 0xE) == 0x4 && numVertices == 4)
++			if ((cm & 0xF) == 0 || m_vertexShader == 0x2 || (m_vertexShader & 0xE) == 0x4 && numVertices == 4)
+ 				return D3D_OK;
+ 		}		// the engine's stencil shadows are replaced by the shadow map
+ 		static const bool noWater = getenv("GENERALS_NOWATER") != nullptr;
