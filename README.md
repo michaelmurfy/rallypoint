@@ -9,7 +9,7 @@ Play **Command & Conquer: Generals – Zero Hour** and **Red Alert 2 / Yuri's Re
 | Zero Hour | Red Alert 2 / Yuri's Revenge |
 |---|---|
 | ![A US base under attack in Zero Hour](site/img/zero-hour.jpg) | ![An Allied base in Yuri's Revenge](site/img/red-alert-2.jpg) |
-| ![The Play page for Zero Hour](site/img/launcher-zero-hour.webp) | ![The Play page for Yuri's Revenge](site/img/launcher-red-alert-2.webp) |
+| ![The Play page for Zero Hour](site/img/launcher-zh-play.webp) | ![The Play page for Yuri's Revenge](site/img/launcher-ra2-play.webp) |
 
 You need your own copy of each game (for example *C&C The Ultimate Collection* on Steam). Rallypoint ships no EA game data, and never will.
 
@@ -128,7 +128,7 @@ Rallypoint plays Red Alert 2 and Yuri's Revenge on a native port of the original
 2. Press **Choose file…** (`.zip`, `.7z`, `.rar`, `.tar.gz`, or an installer `.exe`) or **Choose folder…**. You can also drop it on the window.
 3. Pick it on the Play page.
 
-![The Mods page, with the mods Rallypoint can install](site/img/launcher-mods.webp)
+![The Mods page, with the mods Rallypoint can install](site/img/launcher-zh-mods.webp)
 
 Listed mods: **Shockwave**, its add-on **Shockwave Chaos** (played on top of Shockwave), **Rise of the Reds** with its official 1.86 patch (applied automatically once installed), and **Cold War Crisis**. Rise of the Reds and Cold War Crisis are total conversions: each plays on its own, not with Shockwave, Chaos or each other. Anything else you add shows up as a tick box on top of the game.
 
@@ -143,7 +143,7 @@ Mods live in the `Mods` folder of Rallypoint's data directory (macOS `~/Library/
 
 The **Maps** page has two parts.
 
-![The Maps page, with a picture of every map](site/img/launcher-maps.webp)
+![The Maps page, with a picture of every map](site/img/launcher-zh-maps.webp)
 
 - **Get more maps:** one-click packs from [GenTool](https://www.gentool.net/download/) (all ranked maps, or the 1v1, 2v2 or 3v3 set) and the [Epic Showdown 707 pack](https://www.moddb.com/mods/cc-epic-showdown-707-mappack) (download it, then choose the file). Any other archive or folder works too.
 - **Maps:** the skirmish maps that come with the game are listed too, tagged **Official**. They differ by game: Zero Hour shows its own (and the original Generals' maps), and a mod shows the ones it ships. They can't be switched off or deleted. Search, filter by pack (tick one or several) and player count, sort, and switch maps on or off. Big packs arrive switched off so they don't bury your list. Switched-off maps move to `<app data>/GeneralsZH/MapLibrary`; nothing is deleted until you delete it. Changes apply the next time the game starts.
@@ -158,7 +158,7 @@ You need a Rallypoint server for this. If a friend runs one, ask them for its ad
 2. Press **Join** (or Enter). Everyone in the room sees the same setup: the map, the game or mod, starting cash, the superweapon limit and any computer players. Each player picks their own general, team, start and colour (or clicks a free start on the map).
 3. Press **Host the game** or **Join the game**. The game opens its LAN lobby with all of that filled in: everyone accepts, then the host presses Start.
 
-![An online room with two players and a computer player](site/img/launcher-online.webp)
+![An online room with two players and a computer player](site/img/launcher-room.webp)
 
 - **Saved rooms:** a room you get into is kept on the Online page, so next time it's one click. Tick *Remember the password* to keep the password too (stored in Rallypoint's settings file, readable only by you, never shown again).
 - **Lock the setup** (bottom of the setup) stops the others changing it until you switch it off or leave.

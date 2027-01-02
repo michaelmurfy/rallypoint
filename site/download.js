@@ -20,13 +20,15 @@ export function detect(ua, touchPoints = 0) {
 function show() {
   const mine = FILES.find((f) => f.id === detect(navigator.userAgent, navigator.maxTouchPoints));
   const button = document.getElementById("download");
+  const label = button.querySelector("span");
+  const top = document.getElementById("download-top"); // the small one in the header
   const note = document.getElementById("download-note");
   if (mine) {
-    button.textContent = `Download for ${mine.name}`;
+    label.textContent = `Download for ${mine.name}`;
     note.textContent = mine.needs;
     document.getElementById(`os-${["mac", "windows"].includes(mine.id) ? mine.id : "linux"}`).open = true;
   } else {
-    button.textContent = "See all downloads";
+    label.textContent = "See all downloads";
     note.textContent = "Rallypoint runs on a Mac, a Windows PC or Linux. Open this page there to install it.";
   }
 
@@ -38,7 +40,8 @@ function show() {
         const asset = release.assets.find((a) => f.file.test(a.name));
         if (!asset) continue;
         if (f === mine) {
-          button.href = asset.browser_download_url;
+          button.href = top.href = asset.browser_download_url;
+          for (const b of [button, top]) b.addEventListener("click", () => started(note));
           note.textContent = `Version ${release.tag_name.replace(/^v/, "")}, ${Math.round(asset.size / 1e6)} MB. ${f.needs}`;
         } else {
           const a = document.createElement("a");
@@ -50,6 +53,14 @@ function show() {
       if (links.length) document.getElementById("others").replaceChildren(mine ? "Also for" : "Download for", ...links);
     })
     .catch(() => {}); // the links already on the page go to the releases page
+}
+
+/** The browser shows little when a download starts, so say what comes next. */
+function started(note) {
+  const a = document.createElement("a");
+  a.href = "#install";
+  a.textContent = "Here's how to install it";
+  note.replaceChildren("Your download has started. ", a);
 }
 
 if (typeof document !== "undefined") show();
