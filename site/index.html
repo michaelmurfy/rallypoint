@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rallypoint: Zero Hour and Red Alert 2 on Mac, Windows and Linux</title>
+<meta name="description" content="Play Command &amp; Conquer: Generals Zero Hour and Red Alert 2 / Yuri's Revenge on a Mac, a Windows PC or Linux, and online with friends.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#130d0d">
+<meta property="og:title" content="Rallypoint">
+<meta property="og:description" content="Zero Hour and Red Alert 2 on Mac, Windows and Linux.">
+<meta property="og:image" content="https://michaelmurfy.github.io/rallypoint/img/zero-hour.jpg">
+<link rel="icon" href="img/logo.png">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="download.js"></script>
+</head>
+<body>
+
+<header class="wrap top">
+  <a class="brand" href="./"><img src="img/logo.png" alt="" width="36" height="36">Rallypoint</a>
+  <nav aria-label="Main">
+    <a href="#install">Install</a>
+    <a href="#online">Play online</a>
+    <a href="https://github.com/michaelmurfy/rallypoint">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <section class="wrap hero">
+    <h1>Play Zero Hour and Red Alert 2 on Mac, Windows and Linux</h1>
+    <p class="lead">Any screen size, mods, maps, and online games with friends. Free, and you bring your own copy of the games.</p>
+
+    <div class="get">
+      <a class="button" id="download" href="https://github.com/michaelmurfy/rallypoint/releases/latest">Download Rallypoint</a>
+      <p id="download-note" aria-live="polite">For Mac, Windows and Linux.</p>
+    </div>
+    <p class="others" id="others"><a href="https://github.com/michaelmurfy/rallypoint/releases/latest">All downloads</a></p>
+
+    <div class="games">
+      <fieldset class="switch">
+        <legend class="sr">Show screenshots of</legend>
+        <label><input type="radio" name="game" id="zh" checked> Zero Hour</label>
+        <label><input type="radio" name="game" id="ra2"> Red Alert 2</label>
+      </fieldset>
+      <div class="shots-zh">
+        <a href="img/zero-hour.jpg"><img src="img/zero-hour.jpg" width="1860" height="1046" alt="A US base under attack in Zero Hour, running in widescreen"></a>
+        <a href="img/launcher-zero-hour.webp"><img src="img/launcher-zero-hour.webp" width="1800" height="1260" alt="Rallypoint's Play page for Zero Hour, with the skirmish options"></a>
+        <a href="img/launcher-maps.webp"><img src="img/launcher-maps.webp" width="1800" height="1260" alt="Rallypoint's Maps page, showing pictures of the maps"></a>
+      </div>
+      <div class="shots-ra2">
+        <a href="img/red-alert-2.jpg"><img src="img/red-alert-2.jpg" width="1920" height="1080" loading="lazy" alt="An Allied base on an island in Yuri's Revenge, running in widescreen"></a>
+        <a href="img/launcher-red-alert-2.webp"><img src="img/launcher-red-alert-2.webp" width="1800" height="1260" loading="lazy" alt="Rallypoint's Play page for Yuri's Revenge, with the skirmish options"></a>
+        <a href="img/launcher-red-alert-2-maps.webp"><img src="img/launcher-red-alert-2-maps.webp" width="1800" height="1260" loading="lazy" alt="Rallypoint's Maps page for Red Alert 2"></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap" id="install">
+    <h2>Install</h2>
+    <div class="cols">
+      <div class="systems">
+        <details name="os" id="os-mac">
+          <summary>Mac</summary>
+          <ol>
+            <li>Open the <code>.dmg</code> and drag Rallypoint to Applications.</li>
+            <li>macOS blocks the first launch. Go to System Settings, <b>Privacy &amp; Security</b>, and choose <b>Open Anyway</b>. Or run:
+              <pre><code>xattr -dr com.apple.quarantine /Applications/Rallypoint.app</code></pre></li>
+          </ol>
+          <p>Needs Apple Silicon (M1 or newer). Intel Macs aren't supported.</p>
+        </details>
+        <details name="os" id="os-windows">
+          <summary>Windows</summary>
+          <ol>
+            <li>Run the <code>-setup.exe</code>.</li>
+            <li>If SmartScreen warns you, choose <b>More info</b>, then <b>Run anyway</b>.</li>
+          </ol>
+        </details>
+        <details name="os" id="os-linux">
+          <summary>Linux</summary>
+          <p>Debian and Ubuntu:</p>
+          <pre><code>sudo apt install ./Rallypoint_*_amd64.deb</code></pre>
+          <p>Fedora:</p>
+          <pre><code>sudo dnf install ./Rallypoint-*.x86_64.rpm</code></pre>
+          <p>Arch and CachyOS (downloads it for you):</p>
+          <pre><code>curl -fsSL https://raw.githubusercontent.com/michaelmurfy/rallypoint/main/scripts/install-arch.sh | sh</code></pre>
+          <p>Needs a 64-bit PC, a Vulkan driver and glibc 2.39 or newer: Debian 13, Ubuntu 24.04, Fedora 40 or later.</p>
+        </details>
+      </div>
+      <div>
+        <h3>Then</h3>
+        <ol>
+          <li>Open Rallypoint. It finds your Steam copy on Windows and Linux. On a Mac, or if you don't have the files yet, it can download them with your Steam account.</li>
+          <li>Press <b>Play</b> for the full game, or <b>Start skirmish</b> to go straight into a match.</li>
+        </ol>
+        <p>No EA game files are included. <i>C&amp;C The Ultimate Collection</i> on Steam has both games.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap" id="online">
+    <h2>Play online</h2>
+    <div class="cols">
+      <div>
+        <ol>
+          <li>Open <b>Online</b>. Enter a room name, a password and the server's address.</li>
+          <li>Friends join with the same three things.</li>
+          <li>Pick a map and sides, then one of you hosts.</li>
+        </ol>
+        <p>Mac, Windows and Linux players can share a room, and the traffic is encrypted.</p>
+        <p>One of you needs to run a server. The cheapest Linux machine you can rent is enough, and so is a Raspberry Pi. <a href="https://github.com/michaelmurfy/rallypoint#run-a-server">Set up a server</a></p>
+      </div>
+      <a href="img/launcher-online.webp"><img src="img/launcher-online.webp" width="1800" height="1260" loading="lazy" alt="An online room in Rallypoint: two players and a computer player on the map Dark Mountain"></a>
+    </div>
+  </section>
+
+  <section class="wrap" id="mods">
+    <h2>Mods and maps</h2>
+    <div class="cols">
+      <div>
+        <p>Zero Hour mods: <b>Shockwave</b>, <b>Shockwave Chaos</b>, <b>Rise of the Reds</b> and <b>Cold War Crisis</b>. Download one from its own page, drop the file on Rallypoint, and pick it on the Play page.</p>
+        <p>Map packs for Zero Hour install in one click, and you can send a map to everyone in your room.</p>
+      </div>
+      <a href="img/launcher-mods.webp"><img src="img/launcher-mods.webp" width="1800" height="1260" loading="lazy" alt="Rallypoint's Mods page, listing the mods it can install"></a>
+    </div>
+  </section>
+
+  <section class="wrap" id="limits">
+    <h2>Good to know</h2>
+    <ul>
+      <li>Some long Zero Hour games online still drift out of sync. Rallypoint can record logs that help fix it.</li>
+      <li>You can't save and load online games yet.</li>
+      <li>Linux support is the newest. If something breaks, <a href="https://github.com/michaelmurfy/rallypoint/issues">report it</a>.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p><a href="https://github.com/michaelmurfy/rallypoint">Source code</a> <a href="https://github.com/michaelmurfy/rallypoint/releases">Releases</a> <a href="https://github.com/michaelmurfy/rallypoint#credits-and-legal">Credits and licences</a></p>
+  <p>Not endorsed by or affiliated with Electronic Arts. Command &amp; Conquer, Generals and Red Alert are trademarks of EA.</p>
+</footer>
+
+</body>
+</html>

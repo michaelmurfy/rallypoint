@@ -1,0 +1,95 @@
+/* The launcher's own colours (launcher/ui/style.css, DESIGN.md). Picking Red Alert 2 swaps them, as it does in the app. */
+:root {
+  color-scheme: dark;
+  --bg: #130d0d;
+  --surface: #1b1313;
+  --surface-2: #2a1f1f;
+  --line: rgba(255, 230, 226, .14);
+  --text: #f4eeec;
+  --muted: #b5a4a1;
+  --accent: #c9302c;
+  --accent-hover: #d8413c;
+  --link: #ec938c;
+}
+:root:has(#ra2:checked) {
+  --bg: #0a0f17;
+  --surface: #111925;
+  --surface-2: #1b2636;
+  --line: rgba(220, 232, 255, .14);
+  --text: #edf2f9;
+  --muted: #a3b1c4;
+  --accent: #2a68d0;
+  --accent-hover: #3a78e0;
+  --link: #8fb8f5;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+}
+.wrap { width: min(1160px, 100% - 40px); margin-inline: auto; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+h1, h2, h3, p, ol, ul { margin: 0; }
+h1 { max-width: 19ch; font-size: clamp(34px, 5.4vw, 60px); line-height: 1.08; font-weight: 600; letter-spacing: -.025em; text-wrap: balance; }
+h2 { margin-bottom: 24px; font-size: 30px; line-height: 1.2; font-weight: 600; letter-spacing: -.015em; }
+h3 { margin-bottom: 8px; font-size: 19px; font-weight: 600; }
+b { font-weight: 600; }
+p + p, ol + p, pre + p { margin-top: 14px; }
+ol, ul { padding-left: 1.3em; }
+li + li { margin-top: 8px; }
+a { color: var(--link); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; border-radius: 4px; }
+img { display: block; width: 100%; height: auto; border-radius: 8px; }
+code { font: .88em/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+pre { margin: 8px 0 0; padding: 12px 14px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface-2); border-radius: 8px; }
+
+.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; padding-block: 20px; }
+.brand { display: flex; align-items: center; gap: 12px; color: var(--text); font-size: 19px; font-weight: 600; text-decoration: none; }
+.brand img { width: 36px; }
+nav { display: flex; gap: 24px; }
+nav a { color: var(--muted); text-decoration: none; }
+nav a:hover { color: var(--text); }
+
+.hero { padding-top: clamp(32px, 6vw, 72px); }
+.lead { max-width: 54ch; margin-top: 20px; color: var(--muted); font-size: 20px; line-height: 1.5; }
+.get { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 32px; }
+.get p { color: var(--muted); }
+.button { padding: 14px 26px; background: var(--accent); color: #fff; border-radius: 8px; font-size: 18px; font-weight: 600; text-decoration: none; }
+.button:hover { background: var(--accent-hover); }
+.others { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 14px; font-size: 16px; }
+
+.games { margin-top: clamp(40px, 6vw, 64px); }
+.switch { display: inline-flex; gap: 4px; margin: 0 0 16px; padding: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.switch label { position: relative; padding: 8px 18px; border-radius: 7px; color: var(--muted); cursor: pointer; }
+.switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.switch label:has(:checked) { background: var(--accent); color: #fff; }
+.switch label:has(:focus-visible) { outline: 2px solid var(--link); outline-offset: 2px; }
+.shots-zh, .shots-ra2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.games a:first-child { grid-column: 1 / -1; }
+.shots-ra2, :root:has(#ra2:checked) .shots-zh { display: none; }
+:root:has(#ra2:checked) .shots-ra2 { display: grid; }
+
+main > section + section { padding-top: clamp(64px, 9vw, 104px); }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 56px; align-items: start; }
+.cols > * { min-width: 0; }
+.games img, .cols img { border: 1px solid var(--line); }
+.cols p, .cols ol, #limits li { max-width: 62ch; }
+
+details { border-bottom: 1px solid var(--line); }
+details:first-child { border-top: 1px solid var(--line); }
+summary { padding: 14px 0; font-size: 19px; font-weight: 600; cursor: pointer; }
+details[open] { padding-bottom: 20px; }
+
+footer { margin-top: clamp(64px, 9vw, 104px); padding-block: 28px 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 15px; }
+footer a { margin-right: 20px; }
+
+@media (max-width: 760px) {
+  .cols, .shots-zh, .shots-ra2 { grid-template-columns: 1fr; }
+  nav { gap: 18px; font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
