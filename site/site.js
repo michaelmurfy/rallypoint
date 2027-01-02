@@ -51,7 +51,6 @@ async function tour(next) {
   if (src !== `img/launcher-${game()}-${page}.webp`) return; // another page was picked meanwhile
   $("tour-img").src = src;
   $("tour-img").alt = `Rallypoint's ${buttons.find((b) => b.dataset.page === page).textContent} page for ${NAMES[game()]}`;
-  $("tour-link").href = src;
   $("tour-caption").textContent = CAPTIONS[page];
 }
 $("pages").hidden = false;
