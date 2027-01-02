@@ -34,8 +34,9 @@
     auto_reboot: false
     watchtower_image: nickfedor/watchtower:latest
     # Turn off password logins for SSH. The playbook refuses to do it unless you can log in with a key, so you can't lock yourself out.
+    # Read with `| bool`: a value from -e harden_ssh=false is text, which newer Ansible refuses in a `when`.
     harden_ssh: true
-    docker_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'armv7l': 'armhf'}[ansible_architecture] | default(ansible_architecture) }}"
+    docker_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64', 'armv7l': 'armhf'}[ansible_facts['architecture']] | default(ansible_facts['architecture']) }}"
 
   pre_tasks:
     # ---- who is running this, and can they sudo --------------------------------------------------------------------
@@ -88,14 +89,14 @@
 
     - name: Check this is Debian or Ubuntu
       ansible.builtin.assert:
-        that: ansible_distribution in ['Debian', 'Ubuntu']
-        fail_msg: "This playbook is for Debian or Ubuntu. {{ ansible_distribution }} isn't supported; use the plain Docker steps in the README instead."
+        that: ansible_facts['distribution'] in ['Debian', 'Ubuntu']
+        fail_msg: "This playbook is for Debian or Ubuntu. {{ ansible_facts['distribution'] }} isn't supported; use the Docker steps in the README instead."
 
     - name: Look for an SSH key that lets you in
       ansible.builtin.stat:
-        path: "{{ getent_passwd[whoami.stdout][4] }}/.ssh/authorized_keys"
+        path: "{{ ansible_facts['getent_passwd'][whoami.stdout][4] }}/.ssh/authorized_keys"
       register: login_keys
-      when: harden_ssh
+      when: harden_ssh | bool
 
     - name: Refuse to turn off SSH passwords if there is no key to log in with
       ansible.builtin.assert:
@@ -103,11 +104,11 @@
         fail_msg: >-
           There is no SSH key on this server for {{ whoami.stdout }}, so turning off password logins would lock you out.
           Add your key (ssh-copy-id), or run with -e harden_ssh=false.
-      when: harden_ssh
+      when: harden_ssh | bool
 
   tasks:
     # ---- the basics ------------------------------------------------------------------------------------------------
-    # A Docker repository set up by hand (docker.sources, or a list with another key) clashes with ours: apt refuses
+    # A Docker repository set up by hand, or by an older version of this playbook (docker.list), clashes with ours: apt refuses
     # two entries for one repository with different keys. Ours replaces them, and it has to happen before the first apt run, which fails on the clash.
     - name: Look for other Docker repository files
       ansible.builtin.find:
@@ -118,7 +119,7 @@
 
     - name: Remove them
       ansible.builtin.file: { path: "{{ item.path }}", state: absent }
-      loop: "{{ old_docker_sources.files | rejectattr('path', 'equalto', '/etc/apt/sources.list.d/docker.list') | list }}"
+      loop: "{{ old_docker_sources.files | rejectattr('path', 'equalto', '/etc/apt/sources.list.d/docker.sources') | list }}"
       loop_control: { label: "{{ item.path }}" }
 
     - name: Install the latest updates
@@ -144,7 +145,7 @@
         dest: /etc/apt/apt.conf.d/52rallypoint-reboot
         mode: "0644"
         content: |
-          Unattended-Upgrade::Automatic-Reboot "{{ 'true' if auto_reboot else 'false' }}";
+          Unattended-Upgrade::Automatic-Reboot "{{ 'true' if auto_reboot | bool else 'false' }}";
           Unattended-Upgrade::Automatic-Reboot-Time "04:00";
 
     # ---- Docker, from Docker's own repository ----------------------------------------------------------------------
@@ -153,17 +154,22 @@
 
     - name: Get Docker's signing key
       ansible.builtin.get_url:
-        url: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg"
+        url: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}/gpg"
         dest: /etc/apt/keyrings/docker.asc
         mode: "0644"
 
+    # Written as a file: apt_repository is deprecated, and its replacement is missing from Debian 12's Ansible.
     - name: Add Docker's repository
-      ansible.builtin.apt_repository:
-        repo: >-
-          deb [arch={{ docker_arch }} signed-by=/etc/apt/keyrings/docker.asc]
-          https://download.docker.com/linux/{{ ansible_distribution | lower }} {{ ansible_distribution_release }} stable
-        filename: docker
-        state: present
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/docker.sources
+        mode: "0644"
+        content: |
+          Types: deb
+          URIs: https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}
+          Suites: {{ ansible_facts['distribution_release'] }}
+          Components: stable
+          Architectures: {{ docker_arch }}
+          Signed-By: /etc/apt/keyrings/docker.asc
 
     - name: Install Docker
       ansible.builtin.apt:
@@ -218,7 +224,7 @@
         dest: /etc/ssh/sshd_config.d/10-rallypoint.conf
         mode: "0644"
         validate: /usr/sbin/sshd -t -f %s
-      when: harden_ssh
+      when: harden_ssh | bool
       notify: Reload SSH
 
     - name: Ban addresses that keep guessing SSH logins
@@ -335,7 +341,7 @@
           - "The server accepts IPv4 connections only for now, so give players the IPv4 address (or a name that points to it)."
           - "Log in over SSH and type `rallypoint help` to manage it."
 
-    - name: Say the docker group needs a new login
+    - name: Say the docker group needs a new login # noqa: no-handler (it belongs last, after the address)
       ansible.builtin.debug:
         msg: "{{ whoami.stdout }} was added to the docker group. Log out and back in to run docker without sudo."
       when: docker_group is changed
