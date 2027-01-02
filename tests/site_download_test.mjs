@@ -34,3 +34,11 @@ for (const [, page] of html.matchAll(/data-page="(\w+)"/g)) {
 }
 assert.ok(wanted.length > 15);
 for (const file of wanted) assert.ok(existsSync(new URL(file, site)), `${file} is missing`);
+
+// What search engines and link previews read: the structured data parses, and the preview picture is in the site.
+const home = "https://michaelmurfy.github.io/rallypoint/";
+const data = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
+const preview = html.match(/property="og:image" content="([^"]+)"/)[1];
+for (const url of [data.image, data.screenshot, preview]) {
+  assert.ok(url.startsWith(home) && existsSync(new URL(url.slice(home.length), site)), `${url} is missing`);
+}

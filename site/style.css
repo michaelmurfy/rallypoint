@@ -41,7 +41,7 @@ h1 { max-width: 15ch; font-size: clamp(36px, 5.2vw, 64px); line-height: 1.06; fo
 h2 { margin-bottom: 24px; font-size: clamp(28px, 3vw, 36px); line-height: 1.2; font-weight: 600; letter-spacing: -.018em; }
 h3 { margin-bottom: 8px; font-size: 19px; font-weight: 600; }
 b { font-weight: 600; }
-p + p, ol + p, pre + p { margin-top: 14px; }
+p + p, ol + p, ul + p, pre + p { margin-top: 14px; }
 ol, ul { padding-left: 1.3em; }
 li + li { margin-top: 8px; }
 a { color: var(--link); text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; transition: text-decoration-color .15s; }
@@ -130,6 +130,20 @@ main > section + section { padding-top: clamp(72px, 10vw, 120px); }
 }
 :root:has(#ra2:checked) [data-page=mods] { display: none; }
 
+/* Effects off and on: the same picture twice, the top one cut at --at, which the (invisible) slider over it moves */
+@property --at { syntax: "<percentage>"; inherits: true; initial-value: 50%; }
+.compare { position: relative; margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 30px 80px rgba(0, 0, 0, .5); }
+.compare .off { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--at)) 0 0); }
+.compare::after { content: ""; position: absolute; inset: 0 auto 0 var(--at); width: 2px; margin-left: -1px; background: #fff; pointer-events: none; }
+.compare input { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
+.compare:has(:focus-visible) { outline: 2px solid var(--link); outline-offset: 3px; }
+.compare figcaption { position: absolute; inset: auto 0 0; display: flex; justify-content: space-between; padding: 14px; pointer-events: none; }
+.compare figcaption span { padding: 5px 12px; background: rgba(0, 0, 0, .72); border-radius: 6px; font-size: 15px; }
+.compare.seen { animation: sweep 1.4s var(--ease); }
+@keyframes sweep { from { --at: 100%; } }
+.features { margin-top: 40px; }
+.note { color: var(--muted); font-size: 16px; }
+
 details { border-bottom: 1px solid var(--line); }
 details:first-child { border-top: 1px solid var(--line); }
 summary { display: flex; align-items: center; justify-content: space-between; padding: 16px 0; font-size: 19px; font-weight: 600; list-style: none; cursor: pointer; }
@@ -161,10 +175,11 @@ pre { position: relative; margin: 8px 0 0; padding: 12px 84px 12px 14px; white-s
   15%, 100% { offset-distance: 100%; opacity: 0; }
 }
 
+.questions { max-width: 760px; }
 .mods { padding: 0; list-style: none; }
 .mods li { display: grid; grid-template-columns: 11em 1fr; gap: 2px 20px; margin: 0; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .mods li:first-child { border-top: 1px solid var(--line); }
-.mods a { font-weight: 600; }
+.mods a, .mods b { font-weight: 600; }
 .mods span { color: var(--muted); }
 
 footer { margin-top: clamp(72px, 10vw, 120px); padding-block: 28px 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 15px; }
@@ -188,7 +203,7 @@ footer a { margin-right: 20px; }
   .top { height: 64px; }
   .top > .wrap, nav { gap: 18px; }
   nav { font-size: 16px; white-space: nowrap; }
-  .top.past nav { display: none; }
+  .top.past nav, .mid { display: none; }
   .top .button { margin-right: -18px; }
   .brand { gap: 10px; font-size: 18px; }
   .brand img { width: 32px; }

@@ -3,14 +3,41 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rallypoint: Zero Hour and Red Alert 2 on Mac, Windows and Linux</title>
-<meta name="description" content="Play Command &amp; Conquer: Generals Zero Hour and Red Alert 2 / Yuri's Revenge on a Mac, a Windows PC or Linux, and online with friends.">
+<title>Rallypoint: C&amp;C Generals and Red Alert 2 on Mac, Windows, Linux</title>
+<meta name="description" content="Play Command &amp; Conquer: Generals Zero Hour and Red Alert 2 / Yuri's Revenge on a Mac, Windows PC or Linux. 4K, better graphics, mods, maps and online games. Free.">
+<link rel="canonical" href="https://michaelmurfy.github.io/rallypoint/">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#130d0d">
-<meta property="og:title" content="Rallypoint">
-<meta property="og:description" content="Zero Hour and Red Alert 2 on Mac, Windows and Linux.">
-<meta property="og:image" content="https://michaelmurfy.github.io/rallypoint/img/zero-hour.jpg">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Rallypoint">
+<meta property="og:url" content="https://michaelmurfy.github.io/rallypoint/">
+<meta property="og:title" content="Play C&amp;C Generals Zero Hour and Red Alert 2 on Mac, Windows and Linux">
+<meta property="og:description" content="Any screen size, better graphics, mods, maps, and online games with friends. Free.">
+<meta property="og:image" content="https://michaelmurfy.github.io/rallypoint/img/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Rallypoint, over a battle in Zero Hour">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="img/logo.png">
+<link rel="apple-touch-icon" href="img/logo.png">
+<link rel="preload" as="image" href="img/battle-zero-hour.jpg" fetchpriority="high">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Rallypoint",
+  "url": "https://michaelmurfy.github.io/rallypoint/",
+  "description": "A launcher that runs Command & Conquer: Generals Zero Hour and Red Alert 2 / Yuri's Revenge on Mac, Windows and Linux, with mods, maps and online games.",
+  "applicationCategory": "GameApplication",
+  "operatingSystem": "macOS, Windows, Linux",
+  "image": "https://michaelmurfy.github.io/rallypoint/img/logo.png",
+  "screenshot": "https://michaelmurfy.github.io/rallypoint/img/launcher-zh-play.webp",
+  "downloadUrl": "https://github.com/michaelmurfy/rallypoint/releases/latest",
+  "sameAs": "https://github.com/michaelmurfy/rallypoint",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
 <link rel="stylesheet" href="style.css">
 <script type="module" src="download.js"></script>
 <script type="module" src="site.js"></script>
@@ -21,6 +48,7 @@
   <div class="wrap">
     <a class="brand" href="#top"><img src="img/logo.png" alt="" width="36" height="36">Rallypoint</a>
     <nav aria-label="Main">
+      <a class="mid" href="#graphics">Graphics</a>
       <a href="#install">Install</a>
       <a href="#online">Play online</a>
       <a class="wide" href="https://github.com/michaelmurfy/rallypoint">GitHub</a>
@@ -72,6 +100,39 @@
         <button type="button" data-page="settings" aria-pressed="false">Settings</button>
       </div>
       <p class="caption" id="tour-caption" aria-live="polite">Press Play for the full game, or set up a skirmish right here.</p>
+    </div>
+  </section>
+
+  <section class="wrap" id="graphics">
+    <h2>Better graphics, same game</h2>
+    <p class="intro">Zero Hour has a new renderer. Drag across the picture to see what it adds.</p>
+    <figure class="compare" id="compare">
+      <img src="img/effects-on.webp" width="1440" height="810" loading="lazy" alt="A US strategy center exploding in Zero Hour, with the effects on">
+      <img class="off" src="img/effects-off.webp" width="1440" height="810" loading="lazy" alt="The same moment with the effects off">
+      <input type="range" min="0" max="100" value="50" step="any" aria-label="Compare effects off and on">
+      <figcaption><span>Effects off</span><span>Effects on</span></figcaption>
+    </figure>
+    <div class="cols features">
+      <div>
+        <h3>Zero Hour</h3>
+        <ul>
+          <li>Runs on <b>Vulkan</b> on Windows and Linux, and on <b>Metal</b> on a Mac.</li>
+          <li>Glowing explosions that light up what's around them, shockwaves, shaded smoke and craters.</li>
+          <li>Soft shadows, water reflections and drifting cloud shadows on Windows and Linux.</li>
+          <li>Three presets, or a switch for each effect. Only the picture changes, so you can still play online with anyone.</li>
+        </ul>
+        <p class="note">The new renderer is in beta. On Windows and Mac, choose Enhanced in Settings, under Graphics. Windows needs a Vulkan 1.3 driver.</p>
+      </div>
+      <div>
+        <h3>Red Alert 2</h3>
+        <ul>
+          <li>4K and Retina screens get a doubled picture with crisp pixels, so nothing is tiny.</li>
+          <li><b>HD vehicles</b>: two or three times the detail on tanks, ships and aircraft.</li>
+          <li>Zoom the map with the mouse wheel.</li>
+          <li>Glow on lasers and explosions, and warm, cool or vivid colours.</li>
+        </ul>
+        <p class="note">The extras are off until you turn them on.</p>
+      </div>
     </div>
   </section>
 
@@ -172,6 +233,43 @@
         <li><a href="https://www.moddb.com/mods/rise-of-the-reds/">Rise of the Reds</a><span>Adds Russia and Europe, with a tech tree and new maps.</span></li>
         <li><a href="https://www.moddb.com/mods/cold-war-crisis">Cold War Crisis</a><span>A total conversion with its own movies.</span></li>
       </ul>
+    </div>
+  </section>
+
+  <section class="wrap" id="more">
+    <h2>Also in there</h2>
+    <ul class="mods">
+      <li><b>Widescreen</b><span>See more of the map, not a stretched one. The menus and text grow with your screen.</span></li>
+      <li><b>Your own skirmish</b><span>Set the teams, sides, start positions, money and game speed before the game opens.</span></li>
+      <li><b>Stronger AI</b><span>Three levels for when Brutal isn't enough.</span></li>
+      <li><b>Music player</b><span>Both soundtracks, played from your own game files.</span></li>
+      <li><b>World Builder</b><span>EA's map editor for Zero Hour, opened from the Maps page. Windows only.</span></li>
+    </ul>
+  </section>
+
+  <section class="wrap" id="questions">
+    <h2>Questions</h2>
+    <div class="questions">
+      <details name="question">
+        <summary>Can I play C&amp;C Generals or Red Alert 2 on an M1 Mac?</summary>
+        <p>Yes. Both run natively on Apple Silicon, M1 or newer. Intel Macs aren't supported.</p>
+      </details>
+      <details name="question">
+        <summary>Does it need Wine or Proton on Linux?</summary>
+        <p>No. Both games run natively.</p>
+      </details>
+      <details name="question">
+        <summary>Does it work with the Steam version?</summary>
+        <p>Yes. <i>C&amp;C The Ultimate Collection</i> has everything you need for both games.</p>
+      </details>
+      <details name="question">
+        <summary>Can Mac, Windows and Linux players play together?</summary>
+        <p>Yes, in the same room. Everyone needs the same game, mod and map.</p>
+      </details>
+      <details name="question">
+        <summary>Is it free?</summary>
+        <p>Yes, and the <a href="https://github.com/michaelmurfy/rallypoint">source code</a> is open. You need your own copy of the games.</p>
+      </details>
     </div>
   </section>
 </main>

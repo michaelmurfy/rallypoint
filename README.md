@@ -121,6 +121,7 @@ tar xzf rallypoint-<version>-linux-x86_64.tar.gz --strip-components=1 -C ~/.loca
 |---|:---:|:---:|:---:|
 | Launcher, engine, skirmish | ✅ | ✅ | ✅ |
 | Widescreen, 4K, HiDPI | ✅ | ✅ | ✅ |
+| Enhanced Zero Hour renderer (beta) | ✅ Metal | ✅ Vulkan, 64-bit | ✅ Vulkan |
 | Mods (Shockwave, Chaos, Rise of the Reds, Cold War Crisis) | ✅ | ✅ | ✅ |
 | Online through the relay | ✅ | ✅ | ✅ |
 | Red Alert 2 / Yuri's Revenge (skirmish, online) | ✅ | ✅ | ✅ |
@@ -152,6 +153,8 @@ Rallypoint passes it to the open-source [DepotDownloader](https://github.com/Ste
 - **Change,** on the line under Play, sets the screen size. It starts at your screen's own.
 
 **Widescreen and HiDPI are on by default.** Wide screens see more of the map instead of a zoomed-in one, and the menus, command bar and text scale together. Miss the stretched look? Set `GEN_STRETCH=1`.
+
+**Want it prettier?** The Enhanced renderer, in beta, adds soft shadows, glowing explosions, shaded smoke and water reflections ([see the difference](https://michaelmurfy.github.io/rallypoint/#graphics)). Switch it on under *Settings → Graphics*; Linux always uses it. Windows needs a Vulkan 1.3 driver, and a Mac leaves out the soft shadows and reflections. Only the picture changes, so online games don't care who has it on.
 
 *Settings → Graphics* has camera distance and the community's high-quality graphics settings. Your `Options.ini` is backed up first.
 
