@@ -29,7 +29,7 @@ State colors stay off the red scale on purpose, so "installed", "waiting" and "f
 
 - Radii by role: fields and buttons 8px, panels 12px, floating dialogs 16px.
 - Panels have a hairline border and no shadow. Shadows are for things that float: dialogs and toasts.
-- The ground is flat. The backdrop picture lies on it, never under a card's text.
+- The ground is flat. The backdrop picture lies on it, never under a card's text. It starts below the update banner and sits at the back of `#pagehost`, so it can never cover anything.
 - No colored side stripes, no glass.
 - **Spacing** is on a 4px scale: 16 between cards, 20 inside them, 12 above and below a setting row. An empty status line takes no room.
 
